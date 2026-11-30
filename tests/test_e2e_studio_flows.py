@@ -470,6 +470,18 @@ class StudioEndToEndFlows(support.StudioE2E):
                   seconds=60, section="Compare two runs")
         self.assertIn("paired by task",
                       self.js("document.querySelector('caption')?.textContent || ''"))
+        self.assert_verdicts_whole()
+
+    def assert_verdicts_whole(self) -> None:
+        """Every compare verdict badge shows its whole word, at the default desktop width."""
+        self.viewport(1280, 800, "dark")
+        badges = self.js("[...document.querySelectorAll('.compare-verdict .mantine-Badge-root')]"
+                         ".map(badge => badge.querySelector('.mantine-Badge-label'))"
+                         ".map(label => ({ text: label.textContent, needed: label.scrollWidth,"
+                         " shown: label.clientWidth }))")
+        self.assertTrue(badges, "the comparison showed no verdict badge")
+        clipped = [item for item in badges if item["needed"] > item["shown"]]
+        self.assertEqual(clipped, [], "a verdict badge is cut short")
 
     def test_apply_a_draft_then_roll_it_back_from_hooks(self):
         """Flow 3 (#978/#979): review, confirm and apply; then preview and roll back."""

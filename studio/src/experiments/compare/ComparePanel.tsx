@@ -3,6 +3,7 @@ import {
 } from "@mantine/core";
 import { useState } from "react";
 
+import "../experiments.css";
 import { analysisLines, engineLeaves } from "../replay/model";
 import { compareRuns } from "./api";
 import {
@@ -62,7 +63,7 @@ export function CompareReport({ result }: { result: CompareResult }) {
         <Table striped>
           <Table.Caption>{`${headlines[0].arm} against ${result.control}, paired by task (${result.engine}). Each reading is the engine's; an interval spanning no effect reads inconclusive.`}</Table.Caption>
           <Table.Tbody>{headlines.map((item) => <Table.Tr key={`${item.arm}:${item.key}`}>
-            <Table.Td><Badge {...verdictStyle(item.direction)}>{item.verdict}</Badge></Table.Td>
+            <Table.Td className="compare-verdict"><Badge {...verdictStyle(item.direction)}>{item.verdict}</Badge></Table.Td>
             <Table.Td><Text size="sm">{item.line}</Text></Table.Td>
           </Table.Tr>)}</Table.Tbody>
         </Table>
