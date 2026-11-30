@@ -80,11 +80,6 @@ export type TryWithoutResult = {
 export const NOT_MEASURED = "not measured";
 export const UNAVAILABLE = "unavailable";
 
-/** Tone per coverage state; the state's word is always printed beside it, never colour alone. */
-export function stateTone(state: RuleState): EvidenceTone {
-  return state === "measured" ? "success" : state === "dark" ? "neutral" : "warning";
-}
-
 function percent(share: number): string {
   return `${(share * 100).toLocaleString("en-US", { maximumFractionDigits: 1 })}%`;
 }
@@ -135,13 +130,6 @@ export function reliability(hits: RuleHits): { label: string; tone: EvidenceTone
     : { label: "unreliable", tone: "danger", reason: hits.reason };
 }
 
-export function precisionText(detector: DetectorPrecision, floor: number | null): string {
-  if (detector.status === "unavailable") return `${detector.id}: ${detector.reason}`;
-  if (detector.status !== "measured" || detector.precision === null) return `${detector.id}: precision ${NOT_MEASURED} (${detector.reason})`;
-  const under = detector.below_floor ? `, below the engine's ${floor ?? "?"} floor` : "";
-  return `${detector.id}: precision ${detector.precision}, recall ${detector.recall ?? NOT_MEASURED}${under}`;
-}
-
 export function tokensText(tokens: RuleRow["tokens"]): string {
   return tokens.status === "measured" ? `${tokens.tokens.toLocaleString("en-US")} tokens (${tokens.estimand})` : `${NOT_MEASURED}: ${tokens.reason}`;
 }
@@ -151,10 +139,6 @@ export function effectText(effect: RuleRow["effect"]): string {
   const value = effect.effect === null ? "undefined" : `${effect.effect > 0 ? "+" : ""}${(effect.effect * 100).toFixed(1)}%`;
   const span = effect.interval ? ` [${(effect.interval[0] * 100).toFixed(1)}%, ${(effect.interval[1] * 100).toFixed(1)}%]` : "";
   return `cost ${value}${span}, n ${effect.n ?? "?"}, ${effect.reading}${effect.exploratory ? ", exploratory" : ""} (arm ${effect.arm})`;
-}
-
-export function adviceText(advice: RuleRow["advice"]): string {
-  return advice.status === "measured" ? `${advice.groups.length} recommendation group(s) from the adherence report` : `${NOT_MEASURED}: ${advice.reason}`;
 }
 
 /** Rules that cost context yet never fired in the widest window come first: the pruning candidates. */

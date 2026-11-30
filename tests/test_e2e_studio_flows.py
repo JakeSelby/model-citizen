@@ -194,21 +194,32 @@ class StudioEndToEndFlows(support.StudioE2E):
         self.assertIn("Installed system", self.js("document.querySelector('main').textContent"))
 
     def test_old_bookmarks_land_on_their_new_page(self):
-        """#1336: each old top-level path still in bookmarks lands on its page, query kept; a
-        retired deep path or an unknown route lands on Home."""
+        """#1320, #1336: every old top-level path still in bookmarks lands on its page, query
+        kept; a retired deep path or an unknown route lands on Home."""
         self.open("#/home")
-        redirects = (("#/", "#/home", "Home"),
-                     ("#/setup", "#/baseline", "Baseline"),
-                     ("#/configure", "#/changes", "Changes"),
+        # Every entry of OLD_PATHS in studio/src/navigation.ts, each with a query to carry over.
+        redirects = (("#/?from=old", "#/home?from=old", "Home"),
+                     ("#/setup?from=old", "#/baseline?from=old", "Baseline"),
+                     ("#/configure?from=old", "#/changes?from=old", "Changes"),
+                     ("#/configure?draft=no-such-draft#drafts", "#/changes?draft=no-such-draft#drafts",
+                      "Changes"),
                      ("#/library?path=rules/a.md", "#/harness/sources/modules?path=rules/a.md", "Sources"),
-                     ("#/experiments", "#/evals", "Evals"),
-                     ("#/activity", "#/harness/hooks?tab=log", "Hooks"),
-                     ("#/reports", "#/evals", "Evals"),
-                     ("#/reports/rules", "#/harness/rules", "Rules"),
-                     ("#/reports/usage", "#/sessions", "Sessions"),
-                     ("#/reports/trends", "#/evals/trends", "Evals"),
+                     ("#/experiments?from=old", "#/evals?from=old", "Evals"),
+                     ("#/activity?from=old", "#/harness/hooks?from=old&tab=log", "Hooks"),
+                     ("#/reports?from=old", "#/evals?from=old", "Evals"),
+                     ("#/reports/rules?from=old", "#/harness/rules?from=old", "Rules"),
+                     ("#/reports/usage?from=old", "#/sessions?from=old", "Sessions"),
+                     ("#/reports/trends?from=old", "#/evals/trends?from=old", "Evals"),
                      ("#/experiments/runs/no-such-run", "#/home", "Home"),
-                     ("#/not-a-route", "#/home", "Home"))
+                     ("#/not-a-route?from=old", "#/home?from=old", "Home"))
+        old_paths = {old.split("?")[0] for old, _new, _label in redirects[:-2]}
+        navigation = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir,
+                                  "studio", "src", "navigation.ts")
+        with open(navigation, encoding="utf-8") as handle:
+            table = handle.read().split("export const OLD_PATHS")[1].split("};")[0]
+        listed = {"#" + line.strip().split('"')[1] for line in table.splitlines()
+                  if line.strip().startswith('"/')}
+        self.assertEqual(old_paths, listed, "the test covers every old address in OLD_PATHS")
         for old, new, label in redirects:
             with self.subTest(route=old):
                 # Start from a page neither route names, so every hop is a real navigation.

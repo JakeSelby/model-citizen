@@ -1,4 +1,4 @@
-import { Button, Loader, Text, Title } from "@mantine/core";
+import { Button, Loader, Text } from "@mantine/core";
 import { createContext, useContext, useId, useState, type ReactNode } from "react";
 import { compareLines, intervalSummary, type EvidenceTone } from "./evidence";
 
@@ -74,8 +74,4 @@ export function CommandChip({ command, label = "CLI equivalent" }: { command: st
     }
   }
   return <div className="command-chip"><div className="command-heading"><Text size="sm" fw={650}>{label}</Text><Button variant="subtle" size="compact-sm" loading={copying} aria-label={`Copy command: ${label}`} onClick={copy}>Copy command</Button></div><CodeView label={label}>{command}</CodeView></div>;
-}
-
-export function SectionHeading({ title, children }: { title: string; children?: ReactNode }) {
-  return <div className="section-heading"><Title order={2}>{title}</Title>{children}</div>;
 }
