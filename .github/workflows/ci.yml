@@ -52,7 +52,10 @@ jobs:
 
   test:
     name: test
-    runs-on: ubuntu-latest
+    # Pinned, not `ubuntu-latest`: setup-python has no 3.9 build for Ubuntu 26.04, so the floor
+    # interpreter below fails to install there. Move this and `test-py39` together, and only to
+    # an image that still has a 3.9 build, or once the floor itself is raised.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -83,7 +86,8 @@ jobs:
 
   test-py39:
     name: test-py39
-    runs-on: ubuntu-latest
+    # Pinned for the same reason as `test`: no Python 3.9 build exists for Ubuntu 26.04.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

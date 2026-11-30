@@ -98,6 +98,14 @@ class FloorJobTests(unittest.TestCase):
         self.assertRegex(job, r'(?m)^          python-version: "3\.9"$')
         self.assertRegex(job, r"(?m)^        run: python -m unittest discover -s tests -v$")
 
+    def test_both_floor_jobs_run_on_a_pinned_image(self):
+        # `ubuntu-latest` moved to an image with no Python 3.9 build and both jobs went red on
+        # every pull request; a named image only changes when this file does.
+        for name in ("test", "test-py39"):
+            with self.subTest(job=name):
+                _, job = self.job(name)
+                self.assertRegex(job, r"(?m)^    runs-on: ubuntu-\d\d\.\d\d$")
+
     def test_the_interpreter_action_is_pinned_by_full_sha(self):
         _, job = self.job()
         self.assertRegex(job, r"(?m)^      - uses: actions/setup-python@[0-9a-f]{40} # v\d")
