@@ -17,6 +17,9 @@ Two routines are defined, and nothing else can be named:
 agent per installed routine to `<home>/Library/LaunchAgents/com.agent-harness.routine.<name>.plist`,
 following `remote_control.py`, that runs `citizen studio routine run <name> --scheduled` every
 `interval_seconds`. `launchctl` is a parameter everywhere it is called, so tests pass a fake.
+The live launchd test also passes `label_suffix` and `interval_seconds` to load a disposable agent
+under its own label; both are refused unless a `launchctl` is passed too, which no Studio route or
+CLI command does, so a production install always gets the routine's own label and schedule.
 
 **Why not `RunSupervisor`.** A supervised run builds its target, a clone of the checkout and a
 synced profile, and its worker runs with `HOME` set to that profile (`run_worker.py`), so an audit
@@ -36,6 +39,7 @@ import json
 import os
 import plistlib
 import pwd
+import re
 import subprocess
 import sys
 import uuid
@@ -179,8 +183,10 @@ def agents_dir(home: Path) -> Path:
     return Path(home) / "Library" / "LaunchAgents"
 
 
-def label(name: str) -> str:
-    return LABEL_PREFIX + name
+def label(name: str, suffix: Optional[str] = None) -> str:
+    """The agent's launchd label; a `suffix` adds a further dot-separated part, which no routine
+    name has, so a suffixed label can never be a routine's own."""
+    return LABEL_PREFIX + name + ("." + suffix if suffix else "")
 
 
 def plist_path(home: Path, name: str) -> Path:
@@ -404,16 +410,38 @@ def program(name: str, *, python: Optional[str] = None, repo: Optional[Path] = N
             "studio", "routine", "run", name, "--scheduled", "--json"]
 
 
+_SUFFIX = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
+
+
+def _overrides(launchctl: Optional[Launchctl], label_suffix: Optional[str],
+               interval_seconds: Optional[int]) -> None:
+    """Refuse a label or interval override unless the caller passed its own `launchctl`, as the
+    live launchd test does; the Studio and the CLI never do, so they never reach one."""
+    if label_suffix is None and interval_seconds is None:
+        return
+    if launchctl is None:
+        raise RoutineError("invalid_request", "a label or interval override needs an explicit "
+                                              "launchctl")
+    if label_suffix is not None and (not isinstance(label_suffix, str)
+                                     or not _SUFFIX.match(label_suffix)):
+        raise RoutineError("invalid_request", "a label suffix is lowercase letters, digits and -")
+    if interval_seconds is not None and (isinstance(interval_seconds, bool)
+                                         or not isinstance(interval_seconds, int)
+                                         or interval_seconds < 1):
+        raise RoutineError("invalid_request", "an interval is a positive whole number of seconds")
+
+
 def plist(home: Path, name: str, *, python: Optional[str] = None,
-          repo: Optional[Path] = None) -> Dict[str, Any]:
+          repo: Optional[Path] = None, label_suffix: Optional[str] = None,
+          interval_seconds: Optional[int] = None) -> Dict[str, Any]:
     spec = definition(name)
     log = str(log_path(home, name))
     return {
-        "Label": label(name),
+        "Label": label(name, label_suffix),
         "ProgramArguments": program(name, python=python, repo=repo),
         "WorkingDirectory": str(Path(repo or REPO)),
         "EnvironmentVariables": {"HOME": str(home), "PATH": ":".join(SYSTEM_PATH)},
-        "StartInterval": spec["interval_seconds"],
+        "StartInterval": interval_seconds or spec["interval_seconds"],
         "RunAtLoad": False,
         "ProcessType": "Background",
         "StandardOutPath": log,
@@ -426,20 +454,23 @@ def render(home: Path, name: str, **kwargs: Any) -> bytes:
 
 
 def install(home: Path, name: str, *, launchctl: Optional[Launchctl] = None,
-            now: Optional[dt.datetime] = None, **kwargs: Any) -> Dict[str, Any]:
+            now: Optional[dt.datetime] = None, label_suffix: Optional[str] = None,
+            interval_seconds: Optional[int] = None, **kwargs: Any) -> Dict[str, Any]:
     """Write the routine's launchd agent and load it; reloads one already installed. A refused
     load removes the file again, so `installed` never reports an agent launchd does not hold."""
     definition(name)
+    _overrides(launchctl, label_suffix, interval_seconds)
     if launchctl is None:
         _own_home(home)
     launchctl = launchctl or run_launchctl
     path = plist_path(home, name)
     path.parent.mkdir(parents=True, exist_ok=True)
     log_path(home, name).parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    target = "%s/%s" % (domain(), label(name))
+    target = "%s/%s" % (domain(), label(name, label_suffix))
     try:
         launchctl(["bootout", target])
-        path.write_bytes(render(home, name, **kwargs))
+        path.write_bytes(render(home, name, label_suffix=label_suffix,
+                               interval_seconds=interval_seconds, **kwargs))
         loaded = launchctl(["bootstrap", domain(), str(path)])
     except (OSError, subprocess.SubprocessError) as exc:
         _unlink(path)
@@ -469,15 +500,17 @@ def preflight(home: Path, name: Any) -> None:
 
 
 def remove(home: Path, name: str, *, launchctl: Optional[Launchctl] = None,
-           now: Optional[dt.datetime] = None) -> Dict[str, Any]:
+           now: Optional[dt.datetime] = None,
+           label_suffix: Optional[str] = None) -> Dict[str, Any]:
     """Unload the routine's agent and delete its file; removing one not installed is a no-op."""
     definition(name)
+    _overrides(launchctl, label_suffix, None)
     if launchctl is None:
         _own_home(home)
     launchctl = launchctl or run_launchctl
     path = plist_path(home, name)
     try:
-        launchctl(["bootout", "%s/%s" % (domain(), label(name))])
+        launchctl(["bootout", "%s/%s" % (domain(), label(name, label_suffix))])
     except (OSError, subprocess.SubprocessError):
         pass  # nothing loaded, or no launchctl: the file is still removed
     _unlink(path)

@@ -92,7 +92,10 @@ command, the command its evidence comes from, so every page can be repeated in a
   daily rule adherence audit, which reads new transcripts with the rule detectors and makes no
   model call, and the hourly hook liveness check. `citizen studio routine install NAME` and
   `citizen studio routine remove NAME` add and remove a routine's per-user launchd agent, and
-  `citizen studio routine run NAME` runs one now.
+  `citizen studio routine run NAME` runs one now. Home lists a routine only when its last run failed
+  or it is overdue. The unit tests drive a fake `launchctl`; with `STUDIO_LAUNCHD_LIVE=1` on macOS,
+  `tests/test_studio_routines_launchd_live.py` loads a disposable agent into launchd, waits for it
+  to fire and removes it.
 - **Changes** (`/#/changes`, `citizen draft list`): every draft, waiting or applied, with the
   history of applies and rollbacks, the draft editor, review, apply and roll back. Nothing applies
   until you approve it. See [Drafts](#drafts).
