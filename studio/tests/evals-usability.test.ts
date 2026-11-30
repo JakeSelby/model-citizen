@@ -1,7 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { createElement as h } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { MantineProvider } from "@mantine/core";
+import { MemoryRouter } from "react-router-dom";
+
+import { PreregisteredTable } from "../src/evals/EvalsPage.tsx";
+import { codeSpans, type Preregistrations } from "../src/evals/model.ts";
 import { liveControl } from "../src/experiments/model.ts";
+
+function wrap(node: ReturnType<typeof h>): string {
+  return renderToStaticMarkup(h(MantineProvider, {}, h(MemoryRouter, {}, node)));
+}
 
 test("Pause updates shows only while the run is still running", () => {
   for (const status of ["queued", "admitted", "starting", "running", "cancel_requested"]) {
@@ -13,4 +24,25 @@ test("Pause updates shows only while the run is still running", () => {
   // Held updates can always be read back, even after the run ended.
   assert.equal(liveControl("running", true), "resume");
   assert.equal(liveControl("cancelled", true), "resume");
+});
+
+test("backtick-quoted spans split into code, and an unpaired backtick stays as written", () => {
+  assert.deepEqual(codeSpans("Does `delegation-nudge` cut cost?"), [
+    { code: false, text: "Does " }, { code: true, text: "delegation-nudge" }, { code: false, text: " cut cost?" },
+  ]);
+  assert.deepEqual(codeSpans("`a` and `b`"), [
+    { code: true, text: "a" }, { code: false, text: " and " }, { code: true, text: "b" },
+  ]);
+  assert.deepEqual(codeSpans("one ` stray"), [{ code: false, text: "one ` stray" }]);
+  assert.deepEqual(codeSpans(""), []);
+});
+
+test("a pre-registration question shows its quoted names as inline code, never as markup", () => {
+  const data: Preregistrations = { schema_version: 1, directory: "benchmarks/preregistrations", items: [{
+    path: "benchmarks/preregistrations/x.md", file: "x.md", title: "Nudge", date: null, status: null,
+    question: "Does `delegation-nudge` beat `<b>bare</b>`?", deviations: 0, label: "pre-registered",
+  }] };
+  const html = wrap(h(PreregisteredTable, { data, lines: [] }));
+  assert.ok(html.includes("Does <code>delegation-nudge</code> beat <code>&lt;b&gt;bare&lt;/b&gt;</code>?"), html);
+  assert.ok(!html.includes("`"), "no literal backtick is shown");
 });
