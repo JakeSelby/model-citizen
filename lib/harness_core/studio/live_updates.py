@@ -23,6 +23,10 @@ MAX_WATCHED_PATHS = 4096
 OVERFLOW_PATH = "<studio-watch-overflow>"
 ALL_TOPICS = ("activity", "configure", "library", "library-index", "overview", "reports",
               "runs", "selection")
+# The Changes inbox listens for "configure" (`studio/src/changes/api.ts`).
+DRAFT_TOPICS = ("configure",)
+# A draft's state file inside its worktree's git admin directory (`drafts.STATE_DIR`).
+DRAFT_STATE = os.path.join("agent-harness-draft", "state.json")
 Fingerprint = Optional[Tuple[object, ...]]
 Snapshot = Dict[str, Tuple[Fingerprint, Tuple[str, ...]]]
 
@@ -43,6 +47,28 @@ class OverflowAggregate:
 
     def fingerprint(self) -> Tuple[object, ...]:
         return ("overflow", self.count, self._hasher.hexdigest())
+
+
+def _worktrees_dir(repo_root: Path) -> Optional[Path]:
+    """The shared ``worktrees`` directory of ``repo_root``'s git directory, which holds one admin
+    directory per linked worktree, every draft among them; None outside a git checkout."""
+    dot_git = repo_root / ".git"
+    try:
+        if dot_git.is_dir():
+            common = dot_git
+        elif dot_git.is_file():
+            text = dot_git.read_text(encoding="utf-8").strip()
+            if not text.startswith("gitdir:"):
+                return None
+            git_dir = (repo_root / text[len("gitdir:"):].strip()).resolve()
+            pointer = git_dir / "commondir"
+            common = ((git_dir / pointer.read_text(encoding="utf-8").strip()).resolve()
+                      if pointer.is_file() else git_dir)
+        else:
+            return None
+    except (OSError, UnicodeError):
+        return None
+    return common / "worktrees"
 
 
 def _within(path: Path, root: Path) -> bool:
@@ -131,6 +157,7 @@ class WatchScanner:
         self.environ = dict(os.environ if environ is None else environ)
         self._overflow = OverflowAggregate()
         self._scan_lock = threading.Lock()
+        self.worktrees = _worktrees_dir(self.repo_root)
 
     def _record(self, snapshot: Snapshot, path: Path | str, topics: Tuple[str, ...],
                 allowed_root: Optional[Path] = None,
@@ -253,6 +280,22 @@ class WatchScanner:
             self._record(snapshot, path, topics)
             self._record(snapshot, path / "run.json", topics)
 
+    def _drafts(self, snapshot: Snapshot) -> None:
+        """A draft made, saved or discarded from the CLI: its worktree is added or removed under
+        the repository's ``worktrees`` directory, and each save rewrites its state file."""
+        if self.worktrees is None:
+            return
+        self._record(snapshot, self.worktrees, DRAFT_TOPICS)
+        try:
+            admins = sorted(entry.path for entry in os.scandir(str(self.worktrees))
+                            if entry.is_dir(follow_symlinks=False))
+        except OSError:
+            admins = []
+        for admin in admins:
+            state = Path(admin) / DRAFT_STATE
+            if state.is_file():
+                self._record(snapshot, state, DRAFT_TOPICS)
+
     def _scan(self) -> Snapshot:
         snapshot: Snapshot = {}
         self._overflow = OverflowAggregate()
@@ -265,6 +308,7 @@ class WatchScanner:
         self._record(snapshot, observer.ledger_path(self.environ), ledger_topics)
         self._record(snapshot, observer.errors_path(self.environ), ledger_topics)
         self._runs(snapshot)
+        self._drafts(snapshot)
         if self._overflow.count:
             snapshot[OVERFLOW_PATH] = (self._overflow.fingerprint(),
                                        tuple(sorted(self._overflow.topics)))
