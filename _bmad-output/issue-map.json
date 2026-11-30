@@ -5,7 +5,7 @@
   "generated_at": "2026-09-22",
   "next_ids": {
     "bug": 190,
-    "chore": 114,
+    "chore": 117,
     "decision": 15,
     "epic": 30,
     "spike": 22,
@@ -9992,6 +9992,19 @@
       "type": "bug",
       "native_type": "Bug",
       "artifact_path": "_bmad-output/implementation-artifacts/AH-B189.md",
+      "parent_bmad_id": null,
+      "parent_github_number": null,
+      "lifecycle": "active",
+      "provenance": "authored"
+    },
+    {
+      "bmad_id": "AH-C116",
+      "github_number": 1358,
+      "github_url": "https://github.com/JakeSelby/model-citizen/issues/1358",
+      "title": "Land the Citizen Studio on main for v0.16.0",
+      "type": "chore",
+      "native_type": "Task",
+      "artifact_path": "_bmad-output/implementation-artifacts/AH-C116.md",
       "parent_bmad_id": null,
       "parent_github_number": null,
       "lifecycle": "active",

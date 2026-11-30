@@ -5,7 +5,7 @@
 # depth check. backlog: any other open item. An open epic is in-progress when any child
 # is done, ready or in progress, and backlog otherwise.
 
-generated: "2026-10-15"
+generated: "2026-11-30"
 project: agent-harness
 project_key: AH
 tracking_system: github-issues
@@ -678,6 +678,7 @@ development_status:
   ah-c111-qualify-and-publish-v0-15-0: ready-for-dev
   ah-c112-reopen-the-freeze-record-after-v0-15-0: ready-for-dev
   ah-c113-file-the-studio-redesign-epic-spike-and-stories: ready-for-dev
+  ah-c116-land-the-citizen-studio-on-main-for-v0-16-0: ready-for-dev
   ah-d001-docs-bmad-decide-the-builder-routing-follow-up: done
   ah-d003-decide-whether-the-credential-probe-names-the: done
   ah-d004-decide-whether-repeated-agent-pairs-get-an: done
