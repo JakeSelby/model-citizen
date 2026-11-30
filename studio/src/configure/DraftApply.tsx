@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { CommandChip } from "../components/StudioKit";
 import { applyDraft, recoverApply, reviewDraftApply } from "./api";
+import { EngineMessage } from "./EngineMessage";
 import {
   applyBlocker, budgetDelta, canApply, canRecover, changedLive, coreFiles, outcomeAction, personalFiles,
   resultHeadline, shown,
@@ -20,7 +21,7 @@ export function ApplyReviewDetails({ review }: { review: ApplyReview }) {
       {review.refusals.length > 0 && (
         <Alert color="red" title="Apply is refused; nothing will change">
           <ul className="message-list">{review.refusals.map((item) =>
-            <li key={`${item.code}:${item.message}`}><Code>{item.code}</Code> {item.message}</li>)}</ul>
+            <li key={`${item.code}:${item.message}`}><Code>{item.code}</Code> <EngineMessage text={item.message} /></li>)}</ul>
         </Alert>
       )}
       <div>
@@ -75,10 +76,10 @@ export function ApplyOutcome({ result }: { result: ApplyResult }) {
     : changedLive(result) || result.status === "abandoned" ? "blue" : "red";
   return (
     <Alert color={color} title={resultHeadline(result)}>
-      <Text size="sm">{result.message}</Text>
+      <Text size="sm"><EngineMessage text={result.message} /></Text>
       {result.doctor.checks.filter((check) => check.status === "attention").length > 0 && (
         <ul className="message-list">{result.doctor.checks.filter((check) => check.status === "attention")
-          .map((check) => <li key={check.id}>{check.message}</li>)}</ul>
+          .map((check) => <li key={check.id}><EngineMessage text={check.message} /></li>)}</ul>
       )}
     </Alert>
   );
@@ -243,7 +244,7 @@ export function DraftApply({ draft, revision, onApplied }: Props) {
           <CommandChip command={`citizen draft review ${draft} --json`} label="Review from the CLI" />
         </Group>
         <div aria-live="polite" role="status">
-          {message ? <Text size="sm">{message}</Text> : null}
+          {message ? <Text size="sm"><EngineMessage text={message} /></Text> : null}
           {result ? <ApplyOutcome result={result} /> : null}
         </div>
         {review?.interrupted && (
