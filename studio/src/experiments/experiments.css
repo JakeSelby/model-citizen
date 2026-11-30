@@ -3,3 +3,5 @@
 .compare-verdict { width: 1%; white-space: nowrap; }
 .compare-verdict .mantine-Badge-root { max-width: none; flex-shrink: 0; }
 .compare-verdict .mantine-Badge-label { overflow: visible; text-overflow: clip; }
+/* A section brought into view on request starts below the fixed header, not under it. */
+.reveal-target { scroll-margin-top: calc(var(--studio-header-height) + var(--studio-space-4)); }

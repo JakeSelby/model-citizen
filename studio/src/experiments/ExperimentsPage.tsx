@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { NavLink } from "react-router-dom";
 
 import { EvidenceState, StatusBadge } from "../components/StudioKit";
+import "./experiments.css";
 import { cancelRun, loadCatalog, startRun, streamRun } from "./api";
 import { NativeAcceptancePanel } from "./native-acceptance/NativeAcceptancePanel";
 import {
@@ -21,6 +22,7 @@ import type { EvalCatalog } from "./evals/model";
 import type { CompareInput } from "./compare/model";
 import { ReplayPanel } from "./replay/ReplayPanel";
 import { RunHistoryPanel } from "./history/RunHistoryPanel";
+import { reveal } from "./reveal";
 import { loadReplayCatalog, loadReplayResult } from "./replay/api";
 import type { ReplayCatalog, ReplayRunResult } from "./replay/model";
 import {
@@ -55,6 +57,10 @@ export function ExperimentsPage({ embedded = false }: { embedded?: boolean } = {
   const [queuedUpdates, setQueuedUpdates] = useState(0);
   const pending = useRef<RunUpdate | null>(null);
   const pausedRef = useRef(false);
+  // The run this person just started; its panel is revealed once, when it first renders.
+  const startedRun = useRef<string | null>(null);
+  const runPanel = useRef<HTMLDivElement>(null);
+  const runHeading = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => {
     let active = true;
@@ -115,6 +121,12 @@ export function ExperimentsPage({ embedded = false }: { embedded?: boolean } = {
   }, [replayRunId]);
 
   useEffect(() => {
+    if (!update || startedRun.current !== update.run.run_id) return;
+    startedRun.current = null;
+    reveal(runPanel.current, runHeading.current);
+  }, [update?.run.run_id]);
+
+  useEffect(() => {
     if (!update || terminal(update.run.status)) return;
     let active = true;
     let outCursor = update.stdout.cursor;
@@ -162,6 +174,7 @@ export function ExperimentsPage({ embedded = false }: { embedded?: boolean } = {
     pausedRef.current = false; setPaused(false);
     try {
       const run = await startRun(selected.id, selected.parameters.root, selectedCase);
+      startedRun.current = run.run_id;
       setUpdate({ run, stdout: { chunk: "", cursor: 0, eof: false },
         stderr: { chunk: "", cursor: 0, eof: false },
         progress: { completed: 0, eligible: run.case_identities.length, cases: [], lint_findings: [] } });
@@ -262,9 +275,9 @@ export function ExperimentsPage({ embedded = false }: { embedded?: boolean } = {
 
       <ComparePanel key={compareInitial ? JSON.stringify(compareInitial) : "empty"} initial={compareInitial} />
 
-      {update && <Paper className="run-console">
+      {update && <Paper className="run-console reveal-target" ref={runPanel}>
         <Stack gap="md">
-          <Group justify="space-between"><div><Text className="eyebrow">Run detail</Text><Title order={2}>{update.run.suite_id}</Title></div><StatusBadge>{update.run.status}</StatusBadge></Group>
+          <Group justify="space-between"><div><Text className="eyebrow">Run detail</Text><Title order={2} ref={runHeading} tabIndex={-1}>{update.run.suite_id}</Title></div><StatusBadge>{update.run.status}</StatusBadge></Group>
           <Text size="sm"><Code>{update.run.exact_command}</Code></Text>
           <Progress aria-label="Run progress" value={update.progress.eligible ? update.progress.completed / update.progress.eligible * 100 : 0} />
           <Text aria-live="polite" size="sm">{update.progress.completed} of {update.progress.eligible} completed</Text>

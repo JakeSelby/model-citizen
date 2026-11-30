@@ -11,6 +11,7 @@ import { codeSpans, type BeforeAfter, type Preregistrations } from "../src/evals
 import { CompareReport } from "../src/experiments/compare/ComparePanel.tsx";
 import { measureHeadlines, directionsFor, type CompareResult } from "../src/experiments/compare/model.ts";
 import { liveControl } from "../src/experiments/model.ts";
+import { reveal, type Revealable } from "../src/experiments/reveal.ts";
 
 function wrap(node: ReturnType<typeof h>): string {
   return renderToStaticMarkup(h(MantineProvider, {}, h(MemoryRouter, {}, node)));
@@ -82,4 +83,35 @@ test("each compare verdict badge sits in a cell that fits its whole word", () =>
   const css = readFileSync(new URL("../src/experiments/experiments.css", import.meta.url), "utf8");
   assert.match(css, /\.compare-verdict \{ width: 1%; white-space: nowrap; \}/);
   assert.match(css, /\.compare-verdict \.mantine-Badge-label \{ overflow: visible; text-overflow: clip; \}/);
+});
+
+function standIn(log: string[], name: string): Revealable {
+  return {
+    focus: (options?: FocusOptions) => { log.push(`${name} focus ${JSON.stringify(options)}`); },
+    scrollIntoView: (options?: boolean | ScrollIntoViewOptions) => { log.push(`${name} scroll ${JSON.stringify(options)}`); },
+  };
+}
+
+test("revealing a started run scrolls its panel once and focuses its heading without a second scroll", () => {
+  const log: string[] = [];
+  reveal(standIn(log, "panel"), standIn(log, "heading"), false);
+  assert.deepEqual(log, [
+    'panel scroll {"block":"start","behavior":"smooth"}',
+    'heading focus {"preventScroll":true}',
+  ]);
+});
+
+test("reduced motion jumps instead of animating, and a missing panel moves nothing", () => {
+  const log: string[] = [];
+  reveal(standIn(log, "panel"), standIn(log, "heading"), true);
+  assert.equal(log[0], 'panel scroll {"block":"start","behavior":"auto"}');
+  const none: string[] = [];
+  reveal(null, standIn(none, "heading"), true);
+  reveal(standIn(none, "panel"), null, true);
+  assert.deepEqual(none, []);
+});
+
+test("the run panel starts below the fixed header when revealed", () => {
+  const css = readFileSync(new URL("../src/experiments/experiments.css", import.meta.url), "utf8");
+  assert.match(css, /\.reveal-target \{ scroll-margin-top: calc\(var\(--studio-header-height\) \+ var\(--studio-space-4\)\); \}/);
 });
