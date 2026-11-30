@@ -74,7 +74,7 @@ export function RollbackControls({ preview, confirmation, busy, describedBy, onC
 type ResultProps = { notice: RollbackNotice | null; onDismiss: () => void; dismissRef?: Ref<HTMLButtonElement> };
 
 /**
- * The finished rollback, kept above the Activity list until it is dismissed. The status region is
+ * The finished rollback, kept above the Safety log entries until it is dismissed. The status region is
  * always mounted, so the result is announced once when it arrives and not again when the list
  * behind it refreshes; the dismiss control sits outside it, so it is not read as part of the news.
  */

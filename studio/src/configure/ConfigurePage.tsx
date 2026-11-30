@@ -272,7 +272,7 @@ export function ConfigurePage({ embedded = false }: { embedded?: boolean } = {})
         <div>
           {embedded
             ? <Title id="configure-embedded-title" order={2}>Edit a draft's settings</Title>
-            : <><Text className="eyebrow">Studio / Configure</Text><Title order={1}>See what is in force. Change it in a draft.</Title></>}
+            : <><Text className="eyebrow">Studio / Changes</Text><Title order={1}>See what is in force. Change it in a draft.</Title></>}
           <Text c="dimmed" mt="xs">Trace every selected value to its layer, then preview and validate changes before a checkpoint is written.</Text>
         </div>
         <Badge color={status === "ready" ? "teal" : status === "error" ? "red" : "gray"} variant="light">{status}</Badge>

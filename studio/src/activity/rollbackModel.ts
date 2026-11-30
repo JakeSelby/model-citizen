@@ -86,7 +86,7 @@ export function rollbackHeadline(result: RollbackResult): string {
 export type RollbackNotice = { applyId: string; draft: string; result: RollbackResult | null; error: string };
 
 export function rollbackNotice(applyId: string, draft: string, result: RollbackResult | null, error = ""): RollbackNotice {
-  return { applyId, draft, result, error: result ? "" : error || "The rollback did not report a result. Check Activity before retrying." };
+  return { applyId, draft, result, error: result ? "" : error || "The rollback did not report a result. Check the Safety log before retrying." };
 }
 
 /** The one line the status region announces for a notice. */

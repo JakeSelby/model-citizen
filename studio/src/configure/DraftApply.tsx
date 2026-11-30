@@ -203,7 +203,7 @@ export function DraftApply({ draft, revision, onApplied }: Props) {
       if (changedLive(outcome)) setReview(null);
     } catch (reason) {
       if (current !== generation.current) return;
-      setMessage(reason instanceof Error ? reason.message : "The apply did not report a result. Check Activity before retrying.");
+      setMessage(reason instanceof Error ? reason.message : "The apply did not report a result. Check the Safety log before retrying.");
     } finally {
       setBusy("");
     }
