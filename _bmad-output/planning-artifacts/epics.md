@@ -2,7 +2,7 @@
 title: Agent Harness epics
 status: active
 created: 2026-09-19
-updated: 2026-09-28
+updated: 2026-11-30
 inputDocuments:
   - prds/prd-agent-harness-2026-09-23/prd.md
   - architecture-spines/architecture-agent-harness-2026-09-23/ARCHITECTURE-SPINE.md
@@ -49,7 +49,7 @@ How to read it:
 | Session operations (FR-8, FR-59 to FR-63) | AH-E001, AH-E002, AH-E015, AH-E017, AH-E018 |
 | Public planning (FR-9, FR-64, FR-65) | AH-E004, AH-E012, AH-E016 |
 | Unattended maintenance (FR-71 to FR-74) | AH-E021 |
-| Studio (FR-75 to FR-84) | AH-E022, AH-E023, AH-E024, AH-E025, AH-E026 |
+| Studio (FR-75 to FR-84, FR-86 to FR-90) | AH-E022, AH-E023, AH-E024, AH-E025, AH-E026, AH-E029 |
 
 ## Epics
 
@@ -552,6 +552,33 @@ How to read it:
   - AH-S317 [#1001](https://github.com/JakeSelby/model-citizen/issues/1001): Document the Studio and add it to the product copy (open)
   - AH-S318 [#1002](https://github.com/JakeSelby/model-citizen/issues/1002): Qualify the Studio in every release (open)
   - AH-SP018 [#1003](https://github.com/JakeSelby/model-citizen/issues/1003): Spike: reach the Studio from a phone without opening it to the network (open)
+
+### AH-E029: Organize the Studio around the user's questions ([#1318](https://github.com/JakeSelby/model-citizen/issues/1318), open)
+
+- **Milestones:** v0.16.0
+- **Goal:** The Studio is organized by the user's questions, not by the harness's parts: Home, Sessions, seven Harness pages with Efficacy and Settings tabs, Routines, Changes, Evals and Baseline. Every new signal is computed when the page loads, from logs the harness already writes, and each efficacy row is stamped with the setting in effect at the time.
+- **Covers:** FR-77, FR-78, FR-79, FR-80, FR-82, FR-83, FR-86, FR-87, FR-88, FR-89, FR-90
+- **Note:** This epic replaced the pages several AH-E022 to AH-E026 stories are named after (Overview, Library and Activity among them); those stories keep their titles as filed, and an old address still opens its new page (`docs/studio.md`).
+- **Stories:**
+  - AH-SP021 [#1319](https://github.com/JakeSelby/model-citizen/issues/1319): Spike: derive setting periods from usage rows (open)
+  - AH-S368 [#1320](https://github.com/JakeSelby/model-citizen/issues/1320): IA shell: new nav, old-route redirects and the mock visual system in the theme (open)
+  - AH-S369 [#1321](https://github.com/JakeSelby/model-citizen/issues/1321): Setting periods API: periods.py and /api/harness/periods (open)
+  - AH-S370 [#1322](https://github.com/JakeSelby/model-citizen/issues/1322): Two-tab Harness frame: Efficacy and Settings (open)
+  - AH-S371 [#1323](https://github.com/JakeSelby/model-citizen/issues/1323): Rules page (open)
+  - AH-S372 [#1324](https://github.com/JakeSelby/model-citizen/issues/1324): Hooks page with liveness (open)
+  - AH-S373 [#1325](https://github.com/JakeSelby/model-citizen/issues/1325): Stances page (open)
+  - AH-S374 [#1326](https://github.com/JakeSelby/model-citizen/issues/1326): Roles and Workflows pages (open)
+  - AH-S375 [#1327](https://github.com/JakeSelby/model-citizen/issues/1327): Sources page with source labels (open)
+  - AH-S376 [#1328](https://github.com/JakeSelby/model-citizen/issues/1328): Transcript index: per-call context and cost, reset and reseed events, skill calls (open)
+  - AH-S377 [#1329](https://github.com/JakeSelby/model-citizen/issues/1329): Sessions page (open)
+  - AH-S378 [#1330](https://github.com/JakeSelby/model-citizen/issues/1330): Skills page: loaded versus invoked (open)
+  - AH-S379 [#1331](https://github.com/JakeSelby/model-citizen/issues/1331): Changes inbox: draft-list and rollback-history routes (open)
+  - AH-S380 [#1332](https://github.com/JakeSelby/model-citizen/issues/1332): Home: daily digest and attention queue (open)
+  - AH-S381 [#1333](https://github.com/JakeSelby/model-citizen/issues/1333): Evals page (open)
+  - AH-S382 [#1334](https://github.com/JakeSelby/model-citizen/issues/1334): Baseline: start from what you have (open)
+  - AH-S383 [#1335](https://github.com/JakeSelby/model-citizen/issues/1335): Routines: launchd scheduler, definitions, run history and two routines (open)
+  - AH-S384 [#1336](https://github.com/JakeSelby/model-citizen/issues/1336): Retire the old Studio pages and ship the redesign (open)
+  - AH-T041 [#1337](https://github.com/JakeSelby/model-citizen/issues/1337): Run five IA sessions with solo and small-team developers (open)
 
 ## Completed work with no epic
 

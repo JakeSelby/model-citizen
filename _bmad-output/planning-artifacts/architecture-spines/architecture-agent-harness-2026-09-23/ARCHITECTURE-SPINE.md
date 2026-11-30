@@ -7,9 +7,9 @@ paradigm: 'policy kernel with ports and adapters, enforced at hook ports'
 scope: 'the harness CLI, its primitive catalog, policy kernel, hook dispatch, adapters, measurement, integrations and planning traceability'
 status: final
 created: '2026-09-23'
-updated: '2026-09-27'
+updated: '2026-11-30'
 supersedes: '../architecture-agent-harness-2026-09-19/ARCHITECTURE-SPINE.md'
-binds: [FR-1, FR-2, FR-3, FR-4, FR-5, FR-6, FR-7, FR-8, FR-9, FR-10, FR-11, FR-12, FR-13, FR-14, FR-15, FR-16, FR-17, FR-18, FR-19, FR-20, FR-21, FR-22, FR-23, FR-24, FR-25, FR-26, FR-27, FR-28, FR-29, FR-30, FR-31, FR-32, FR-33, FR-34, FR-35, FR-36, FR-37, FR-38, FR-39, FR-40, FR-41, FR-42, FR-43, FR-44, FR-45, FR-46, FR-47, FR-48, FR-49, FR-50, FR-51, FR-52, FR-53, FR-54, FR-55, FR-56, FR-57, FR-58, FR-59, FR-60, FR-61, FR-62, FR-63, FR-64, FR-65, FR-66, FR-67, FR-68, FR-69, FR-70, FR-75, FR-76, FR-77, FR-78, FR-79, FR-80, FR-81, FR-82, FR-83, FR-84, FR-85]
+binds: [FR-1, FR-2, FR-3, FR-4, FR-5, FR-6, FR-7, FR-8, FR-9, FR-10, FR-11, FR-12, FR-13, FR-14, FR-15, FR-16, FR-17, FR-18, FR-19, FR-20, FR-21, FR-22, FR-23, FR-24, FR-25, FR-26, FR-27, FR-28, FR-29, FR-30, FR-31, FR-32, FR-33, FR-34, FR-35, FR-36, FR-37, FR-38, FR-39, FR-40, FR-41, FR-42, FR-43, FR-44, FR-45, FR-46, FR-47, FR-48, FR-49, FR-50, FR-51, FR-52, FR-53, FR-54, FR-55, FR-56, FR-57, FR-58, FR-59, FR-60, FR-61, FR-62, FR-63, FR-64, FR-65, FR-66, FR-67, FR-68, FR-69, FR-70, FR-75, FR-76, FR-77, FR-78, FR-79, FR-80, FR-81, FR-82, FR-83, FR-84, FR-85, FR-86, FR-87, FR-88, FR-89, FR-90]
 sources:
   - ../../prds/prd-agent-harness-2026-09-23/prd.md
   - ../../research/technical-runtime-platform-limits-and-qualification-2026-09-23/research.md
@@ -744,6 +744,99 @@ flowchart TB
   generated claims without evidence links; replacing the last good assessment with an error or fabricated
   fallback; an inherited developer shell environment or check-then-charge budget race.
 
+### AD-33: Setting periods are derived from logs the harness already writes [ADOPTED 2026-11-30: built for v0.16.0, #1321]
+
+- **Binds:** FR-77, FR-83, FR-88, FR-89; every Harness page's Efficacy tab, the Evals before-and-after reading
+  and Baseline.
+- **Prevents:** a new hook-side recorder for setting history; a profile fingerprint change, or two
+  profiles running side by side, read as a setting change; a page showing an efficacy figure without the
+  setting it ran under.
+- **Rule:**
+  - Periods are computed at request time and every source is only read. A boundary comes from a
+    completed apply in the Studio's apply journal (exact time, prior value from its `prior_config`), a
+    commit of the user's `config.json` when that file is tracked in git, usage rows stamped with the
+    item's value, or a baseline recorded from the Baseline page.
+  - Usage values are compared within one profile stream. A change from A to B counts only when A stops
+    appearing before B starts, within the module's tolerance; when both stay live it is overlap and starts
+    no period. The profile fingerprint is never a boundary.
+  - A surface with no boundary in the window answers one period per item and a note saying so. A period
+    that started under seven days ago is still measuring.
+  - Each surface is a provider module under `lib/harness_core/studio/surfaces/` that registers itself on
+    import; `GET /api/harness/periods` and `citizen harness periods` answer from the same code.
+
+### AD-34: The transcript index reads the runtime's own transcripts, cached by file stamp [ADOPTED 2026-11-30: built for v0.16.0, #1328]
+
+- **Binds:** FR-77, FR-86, FR-90; Sessions, Skills, Home and Evals.
+- **Prevents:** a hook recording what the transcripts already hold; streamed partial output counted twice;
+  an unpriceable call read as free; a page blocked by a cold read of a month of transcripts.
+- **Rule:**
+  - The index reads Claude Code's session transcripts and their subagent transcripts under
+    `~/.claude/projects/` and never writes them.
+  - Calls are deduplicated by message id (or request id), keeping each field's largest figure. A call's
+    context is input plus cache read plus cache write; its cost comes from the kernel's pricing. An
+    unpriceable call has no cost and marks its session's cost incomplete, never low.
+  - A reset is a compaction boundary record and a reseed is the harness's SessionStart context carrying
+    its reset mark; each is stamped on the next main-thread call. Loaded skills are the skill-listing
+    attachments; invoked skills are Skill tool calls and slash commands naming a loaded skill.
+  - Each transcript's index is cached as JSON under the Studio state directory, keyed on the mtime and
+    size of the transcript and its subagent files and on the price table. Pages read a snapshot that
+    answers from the cache at once and warms the rest on a background thread.
+
+### AD-35: Routines are per-user launchd agents that only read [ADOPTED 2026-11-30: built for v0.16.0, #1335]
+
+- **Binds:** FR-87; the Routines page, `citizen studio routine` and Home's routine items.
+- **Prevents:** a scheduled job changing the developer's setup; an audit reading an isolated, empty
+  profile; an interrupted run shown as running forever; a test agent's label or schedule reaching a real
+  install.
+- **Rule:**
+  - Only the defined routines can be named: the rule adherence audit, which runs the rule detectors
+    offline over new transcripts with no model call, and the hook liveness check, which uses the Hooks
+    page's own computation so the two never disagree. A routine reads and never changes the setup.
+  - Installing a routine writes one per-user launchd agent,
+    `~/Library/LaunchAgents/com.agent-harness.routine.<name>.plist`, that runs
+    `citizen studio routine run <name> --scheduled` on the routine's interval. Install and remove name
+    the routine twice and need the person's confirmation at the Mac.
+  - Routine runs do not go through the run supervisor: a supervised run's worker runs with `HOME` set to
+    its target's synced profile, where the transcripts and decision log the routine audits do not exist.
+    Each run keeps its own record, one JSON file per run under the Studio state directory, written
+    atomically, and holds a per-routine run lock; a `running` record whose lock nobody holds reads as
+    failed.
+  - `launchctl` is injectable for tests. A label suffix or interval override is refused unless a
+    `launchctl` is passed, which no route or CLI command does.
+
+### AD-36: Home is an attention queue that acts on nothing itself [ADOPTED 2026-11-30: built for v0.16.0, #1332]
+
+- **Binds:** FR-90; `GET /api/home`, `citizen home` and every attention source.
+- **Prevents:** one failing source blanking Home; Home blocking on the doctor or the usage engines; Home
+  syncing or changing anything without review.
+- **Rule:**
+  - Home shows a digest of the last day of sessions from the transcript index, projection drift and a
+    queue of at most five items, each with one action. Sources register under
+    `lib/harness_core/studio/attention_sources/` on import; the queue orders by severity, then newest,
+    then id.
+  - A source that raises or returns a malformed item is dropped and reported as `error`; one still warming
+    is reported as `pending`. The HTTP route never waits and answers from cached reads, warming the rest
+    in the background; `citizen home --json` waits for every read.
+  - Home updates and syncs nothing. A drift fix goes through a reviewed `citizen sync --dry-run` on
+    Changes. Its cost and context figures are observational readings of the user's own transcripts,
+    never evidence.
+
+### AD-37: The definitive launch reads its budget only from a committed pre-registration [ADOPTED 2026-11-30: built for v0.16.0, #1208]
+
+- **Binds:** FR-81, FR-82; the Studio's definitive-evaluation action on the replay path.
+- **Prevents:** a definitive run's ceiling coming from plan prose, a default or the launch form rather
+  than its registration; a confirmation from a plain replay preview starting a definitive run, or the reverse.
+- **Rule:**
+  - The budget is the structured `Definitive budget` field of the one pre-registration committed under
+    `benchmarks/preregistrations/` that declares it, read by the engine's own reader, and the launch must
+    name that plan. No such plan, more than one, a launch naming another, or a missing or malformed amount
+    is refused with its own code at preview and at confirm, and the refusal says what to add and where.
+    Plan prose is never read and there is no default budget.
+  - A per-run budget or spend cap above the registered one is refused, as is an estimate above the
+    whole-run cap or no estimate, at preview and again at start under the supervisor's lock.
+  - Only a request carrying `definitive: true` takes this path. The flag is bound into the confirmation
+    digest, so a token from one path never starts the other.
+
 ## Consistency Conventions
 
 | Concern | Convention |
@@ -908,3 +1001,79 @@ AD-12 reads "the ablation manifest lists arms". A design manifest (`benchmarks/u
 declares factors instead, and the runner derives the arms from them. For the unit-by-economy
 two-by-two these are bare plus four cells, each a declared-selection image. Parity is checked on the
 resolved selections, edge by edge, before any spend. The decision's other invariants are unchanged.
+
+## Amendment — 2026-11-30: the Studio as built for v0.16.0 (#1358)
+
+The Studio is built and ships in v0.16.0, not v0.18.0, and its pages were reorganized around the
+user's questions (epic #1318; the pre-redesign pages were retired on 2026-10-15, #1336). Read the
+"planned for v0.18.0, not implemented" sentence under Design Paradigm, the `[PLANNED: v0.18.0, …]`
+tags on AD-25 to AD-32, AD-21's 2026-09-27 "planned Studio" amendment, the "planned Studio" Stack rows,
+and the "proposed" Structural Seed lines and capability-map rows as the plan of record at their dates;
+this amendment gives their status. The code lives at `lib/harness_core/studio/` (server, routes,
+drafts, runs, run store, periods, transcript index, routines, Home and the surfaces), `studio/` and
+`studio/dist/`. Browser and platform support is the Studio entry of the compatibility catalog
+(`compatibility/studio.json`).
+
+**Status of AD-21 and AD-25 to AD-32 for v0.16.0**, each checked against the code:
+
+- **AD-21 (the browser-code exception):** adopted as built. `studio/dist/` carries the committed
+  bundle with `third-party.json` and `THIRD_PARTY_NOTICES.txt`, and the bundle reproduction workflow
+  rebuilds and compares it.
+- **AD-25 (one core, two faces):** adopted with one deviation. The route registry requires a CLI
+  command or a named parity exemption on every route, and the paid actions with no older command run
+  their route's own handler from `citizen runs replay|eval|native|draft-test`. The exemptions are the
+  five the rule names plus a sixth, `ui-preferences`, for the UI preference read and write routes,
+  which have no `citizen` equivalent.
+- **AD-26 (standard-library server and SSE):** adopted with one deviation. The server is a threaded
+  standard-library `http.server` with an `(instance_epoch, sequence)` event broker, and domain
+  mutations go through one executor. The routine routes are the exception: a routine run executes on
+  its request thread, because an audit may read for minutes and must not hold other requests, and
+  routine install and remove also call the scheduler directly (AD-35).
+- **AD-27 (the private API answers only its launcher):** adopted as built: nonce `.localhost` host,
+  one-use POST bootstrap from a private local form, `HttpOnly`, `SameSite=Strict` session cookie, CSRF
+  and Origin on every change, and the CSP baseline verbatim. Built in addition, with no AD: a spend,
+  an apply and a routine install or remove also need the person's presence at the Mac, confirmed
+  through macOS LocalAuthentication (Touch ID or the login password), since a session or token proves
+  a browser and not a person (#1271, #1284). Where presence cannot be checked the action is refused.
+- **AD-28 (committed React, TypeScript, Vite and Mantine bundle):** adopted as built. The shipped
+  lockfile pins Vite 7.3.7 against the Stack table's 7.3.6, and adds CodeMirror 6 packages,
+  `@tanstack/react-query` 5.104.0 and `react-router-dom` 7.18.4 (`studio/package.json`).
+- **AD-29 (drafts are managed worktrees):** adopted as built: managed worktrees on `draft/<name>`
+  branches, checkpoint commits, base revision and idempotency key on every save, recovery of an
+  interrupted save, structured forms checkpointing 750 ms after the last change, text editors only on
+  an explicit save, and rollback refusing a later edit. Settings tabs on the Harness pages save into a
+  draft and route to Changes.
+- **AD-30 (files authoritative, SQLite a rebuildable index):** adopted with one deviation. Studio
+  runs keep hash-chained sidecars and `run-index.sqlite3` is rebuilt by `citizen runs reindex`.
+  Routine runs are outside it: each keeps its own JSON record, which the run store does not index
+  (AD-35).
+- **AD-31 (one recoverable instance per user):** adopted as built: descriptor-anchored state opened
+  without following symlinks, pid plus start identity, a versioned control protocol with its own
+  credential, and orphaned runs recovered at startup.
+- **AD-32 (provider-neutral AI health assessment):** not built for v0.16.0. The AI overview (#1275)
+  is open; its story still names the retired Hub, and Home is the page that now carries the
+  attention queue (AD-36). The decision stands for that work.
+
+**Invariants the redesign introduced.** This spine records a new invariant as a new AD with
+Binds, Prevents and Rule, so these are AD-33 to AD-37 under Invariants & Rules, not amendment text:
+
+- AD-33: setting periods derived from applies, config history, usage rows and baselines, with a
+  one-period fallback and a note.
+- AD-34: the per-call transcript index and its stamp-keyed cache.
+- AD-35: routines as per-user launchd agents that only read, outside the run supervisor.
+- AD-36: Home as an attention queue that acts on nothing itself.
+- AD-37: the definitive launch's budget read only from a committed pre-registration's structured
+  field, never prose.
+
+**FR references.** The PRD uses FR-85 twice: §4.5's soft-estimate report and §4.16's AI health
+overview. AD-32 binds the §4.16 one; the "Ledgers, pricing, telemetry" capability-map row binds the
+§4.5 one. The PRD's 2026-11-30 amendment records the collision and adds FR-86 to FR-90, which AD-33
+to AD-37 bind.
+
+**Capability map, as built.** The four Studio rows read `lib/harness_core/studio/`, `studio/` and
+`studio/dist/` in place of "proposed". Two rows are added:
+
+| Capability / Area | Lives in | Governed by |
+| --- | --- | --- |
+| Studio signals: setting periods, transcript index, Home and Baseline (FR-86, FR-88 to FR-90) | `lib/harness_core/studio/periods.py`, `surfaces/`, `transcripts.py`, `home.py`, `attention.py`, `attention_sources/`, `baseline.py`, `evals.py` | AD-11, AD-33, AD-34, AD-36 |
+| Studio routines (FR-87) | `lib/harness_core/studio/routines.py`; per-user launchd agents | AD-35 |
