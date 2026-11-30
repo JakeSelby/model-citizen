@@ -245,6 +245,7 @@ export function draftTestErrorMessage(code: string): string {
     draft_test_variance_undeclared: "No planning variance is declared: run an exploratory pilot, size it with scripts/replay_power.py --pilot, and declare its coefficient of variation as planning in benchmarks/ablations.json.",
     draft_test_cv_not_declared: "A registration plans from the repository's declared variance; clear the coefficient of variation.",
     draft_test_registration_subset: "Only the whole task set can be registered; choose every task.",
+    replay_budget_over_cap: "The draft test was refused: lower the per-run budget or raise the whole test cap.",
     replay_target_busy: "The draft is being saved; try again in a moment.",
     replay_target_config_pair: "Compare an edited configuration against its base commit or a release.",
     replay_target_config_invalid: "The engine refused this draft's configuration: it is not a JSON object of finite values.",

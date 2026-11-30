@@ -214,6 +214,7 @@ const refusals: Record<string, string> = {
   replay_worktree_dirty:
     "A worktree target has uncommitted changes. Commit them or checkpoint them as a draft first.",
   replay_refused: "The replay was refused. Check both targets, the tasks and the caps.",
+  replay_budget_over_cap: "The replay was refused: lower the per-run budget or raise the spend cap.",
   definitive_budget_unregistered:
     "No committed pre-registration declares the definitive run's budget, so the definitive launch is refused. Add \"- **Definitive budget:** per_run_usd=AMOUNT, whole_run_cap_usd=AMOUNT\" under Guardrails in the definitive run's plan in benchmarks/preregistrations/ and merge it; the Studio assumes no budget.",
   definitive_budget_ambiguous:
@@ -343,10 +344,14 @@ export function comparisonLine(item: DraftComparison): string {
 }
 
 /** The form's message for a failed preview or start: the refusal's plain words, or a fallback. */
+/** Refusals whose reason the Studio's server writes from the request's own figures, not the engine. */
+const STUDIO_REASONS = new Set(["replay_budget_over_cap"]);
+
 /** The sentence for a refusal, followed by the engine's own reason when it gave one. */
 export function withEngineReason(message: string, error: unknown): string {
   const reason = error instanceof Error ? (error as Error & { reason?: unknown }).reason : undefined;
-  return typeof reason === "string" && reason ? `${message} Engine: ${reason}` : message;
+  if (typeof reason !== "string" || !reason) return message;
+  return STUDIO_REASONS.has((error as Error).message) ? `${message} ${reason}` : `${message} Engine: ${reason}`;
 }
 
 export function failureMessage(error: unknown, fallback: string): string {

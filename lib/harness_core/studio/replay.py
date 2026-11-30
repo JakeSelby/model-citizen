@@ -87,8 +87,9 @@ class ReplayRefusal(ReplayError):
     def __init__(self, code: str, message: str, reason: Optional[str] = None):
         super().__init__(message)
         self.code = code
-        # Text the person sees beside the code: only an engine's refusal of a configuration, or
-        # its reading of the definitive run's registered budget (`definitive_launch`).
+        # Text the person sees beside the code: an engine's refusal of a configuration, its
+        # reading of the definitive run's registered budget (`definitive_launch`), or the
+        # figures of a per-run budget over the spend cap.
         self.reason = reason
 
 
@@ -231,7 +232,11 @@ class ReplayRequest:
         maximum = _money(value.get("max_budget_usd"), "--max-budget-usd")
         cap = _money(value.get("spend_cap_usd"), "--spend-cap")
         if Decimal(maximum) > Decimal(cap):
-            raise ReplayError("--max-budget-usd cannot exceed --spend-cap")
+            over = format((Decimal(maximum) - Decimal(cap)).normalize(), "f")
+            raise ReplayRefusal(
+                "replay_budget_over_cap", "--max-budget-usd cannot exceed --spend-cap",
+                "The per-run budget of ${} is over the spend cap of ${} by ${}.".format(
+                    maximum, cap, over))
         registration = value.get("pre_registration")
         if registration is not None and (not isinstance(registration, str) or not registration
                                           or "\0" in registration):
