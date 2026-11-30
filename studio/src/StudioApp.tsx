@@ -9,6 +9,7 @@ import { type ChangeEvent, type MouseEvent, useEffect, useState } from "react";
 import { Navigate, NavLink, Route, Routes, useLocation } from "react-router-dom";
 
 import { documentTitle, fallbackLocation, pageCommand, pageTitle } from "./navigation";
+import { useChangesLiveRefresh } from "./changes/api";
 import { ChangesPage } from "./changes/ChangesPage";
 import { ToastProvider } from "./components/StudioKit";
 import { LibraryPage } from "./library/LibraryPage";
@@ -45,6 +46,7 @@ function StudioFrame() {
   const command = pageCommand(location.pathname);
   const { colorScheme, setColorScheme } = useMantineColorScheme();
   const [themeReady, setThemeReady] = useState(false);
+  useChangesLiveRefresh();
 
   function skipNavigation(event: MouseEvent<HTMLAnchorElement>) {
     event.preventDefault();

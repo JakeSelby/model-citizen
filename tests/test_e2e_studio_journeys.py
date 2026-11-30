@@ -4,11 +4,11 @@
 Where ``test_e2e_studio_flows`` proves each page works, each test here follows one journey a
 user takes across pages, with real clicks, and checks what the user sees at every step: a
 setting saved into a draft; a draft opened, tested, applied, seen in history and rolled back; a
-free suite paused and cancelled; Sources drilled down to a module's layer; and a setting sent to
-Changes with no draft picked. The fixture and its seals are described in ``studio_e2e_support``;
-the module runs only with ``STUDIO_E2E=1``, which ``.github/workflows/studio-e2e.yml`` sets.
-Every test ends by proving the tab requested nothing outside the Studio's loopback origin and no
-model client ran.
+free suite paused and cancelled; Sources drilled down to a module's layer; a setting sent to
+Changes with no draft picked; and a rollback seen in Changes history. The fixture and its seals
+are described in ``studio_e2e_support``; the module runs only with ``STUDIO_E2E=1``, which
+``.github/workflows/studio-e2e.yml`` sets. Every test ends by proving the tab requested nothing
+outside the Studio's loopback origin and no model client ran.
 """
 from __future__ import annotations
 
@@ -80,6 +80,10 @@ class StudioJourneys(support.StudioE2E):
     def waiting_card(self, draft: str) -> str:
         return ("document.querySelector('section[aria-labelledby=changes-waiting] "
                 "[data-draft=%s]')" % json.dumps(draft))
+
+    def history_table(self) -> str:
+        return ("document.querySelector('section[aria-labelledby=changes-history-title]')"
+                "?.querySelector('table')")
 
     def rule_switch_on(self, rule: str) -> bool:
         return self.js(_switch("Rules: settings", rule) + ".checked")
@@ -381,6 +385,42 @@ class StudioJourneys(support.StudioE2E):
         self.assertTrue(any(RULE in key and key.rstrip().endswith("off") for key in keys),
                         "the review did not show %s switched off: %s" % (RULE, keys))
         self.assertEqual(self.config_path.read_bytes(), live_before, "review changed live config")
+
+    # Journey 7.
+    def test_a_rollback_from_the_log_shows_in_changes_history(self):
+        """A draft applied in Changes and rolled back from the Hooks log appears in Changes
+        history as rolled back, with no reload of the page."""
+        made = self.cli_json("draft", "try-without", RULE, timeout=120)
+        draft = made["draft"]["name"]
+        self.discard_after(draft)
+        self.open("#/changes")
+        self.wait(self.waiting_card(draft) + " != null", "Changes did not list " + draft,
+                  seconds=60)
+        self.click("Open " + draft)
+        self.review_passes()
+        self.js("__setLabelValue('Confirm the draft to apply', %s)" % json.dumps(draft))
+        self.click("Apply " + draft)
+        self.wait("!__has('under the sync lock')", "apply did not finish", seconds=180)
+        history = self.history_table()
+        self.wait("[...(%s?.querySelectorAll('tbody tr') ?? [])].some(row =>"
+                  " row.textContent.includes(%s))" % (history, json.dumps("Applied " + draft)),
+                  "Changes history did not show the apply", seconds=60)
+
+        self.js("location.hash = '#/harness/hooks?tab=log'")
+        self.wait("%s === 'Safety log'" % _selected_tab("Hooks"), "the Hooks log did not open")
+        self.click("Preview rollback", seconds=60)
+        self.wait("__has('Preview ready. Nothing has changed.')", "rollback preview failed",
+                  seconds=60)
+        self.js("__setLabelValue('Confirm the applied draft to roll back', %s)" % json.dumps(draft))
+        self.click("Roll back " + draft)
+        self.wait("__has(%s)" % json.dumps("Rollback of " + draft),
+                  "the log showed no rollback result", seconds=180)
+
+        self.js("location.hash = '#/changes'")
+        self.wait_against("[...(%s?.querySelectorAll('tbody tr') ?? [])].some(row =>"
+                          " row.textContent.includes('Rolled back')"
+                          " && row.textContent.includes(%s))" % (history, json.dumps(draft)),
+                          "Changes history did not show the rollback", "/api/changes/history")
 
 
 if __name__ == "__main__":
