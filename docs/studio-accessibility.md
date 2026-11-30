@@ -6,19 +6,22 @@ This page records how that is checked, what the checks found, and what is still 
 ## Automated checks
 
 `tests/test_studio_accessibility_browser.py` drives headless Chrome over the served Studio and runs
-the rule set in `tests/studio_a11y_checks.js` on every routed screen: the Hub, first run at
-`/setup`, Configure, Library, Experiments, a run page, Activity, Reports, rule health, usage and
-trends. Each screen is checked at 320, 390 and 1280 pixels wide in both themes. These populated
-states are checked the same way, each served from a committed fixture under `studio/tests/fixtures/`
-through one fetch stub:
+the rule set in `tests/studio_a11y_checks.js` on every routed screen: Home, Sessions, the seven
+Harness pages (Rules, Stances, Skills, Hooks, Roles, Workflows, Sources), the Hooks Safety log,
+Routines, Changes, Evals, a run page, Trends and Baseline, and the Settings tab of each Harness
+page, which mounts only when chosen. Each screen is checked at 320, 390 and 1280 pixels wide in both
+themes. These populated states are checked the same way, each served from a committed fixture under
+`studio/tests/fixtures/` through one fetch stub, except Sessions, which reads transcripts seeded
+into the test home:
 
-- the three report screens;
-- on Experiments: compare, the hook matrix, a paid tier's analysis, native acceptance progress, and
-  a live replay with its progress table, result table and engine analysis;
-- a run page with its exact command, cases and case evidence;
-- Configure with a real draft loaded, its draft-test verdicts, the apply review and the apply
-  result;
-- Activity with an apply entry, its rollback preview, and the engine's busy refusal of a rollback;
+- Trends, Rules and Sessions with their charts, tables and legends;
+- on Evals: compare, the hook matrix, a paid tier's analysis, native acceptance progress, and a
+  live replay with its progress table, result table and engine analysis;
+- a run page with its exact command, cases and case evidence, and the definitive evaluation's
+  engine row, layer scorecard and judge;
+- Changes with a real draft loaded, its draft-test verdicts, the apply review and the apply result;
+- the Hooks Safety log with an apply entry, its rollback preview, the engine's busy refusal of a
+  rollback, and a completed rollback's result;
 - the replay launch's spend preview, with its exploratory alert and resolved target revisions.
 
 Engine payloads are the files the frontend unit tests read; the other states are in
@@ -80,11 +83,11 @@ under AA.
 | Flow | Keyboard | Screen reader |
 |---|---|---|
 | 1. Open the Studio | Not completed by a person. Automated: every screen's controls reached by `Tab` with visible focus | Not yet run |
-| 2. Tune a draft | Not completed by a person. Automated: Configure reached by `Tab` empty and with a reviewed draft | Not yet run |
-| 3. Apply and roll back | Not completed by a person. Automated: the apply review and the rollback preview reached by `Tab`; the apply and refused-rollback results audited | Not yet run |
-| 4. Run a suite | Not completed by a person. Automated: populated Experiments panels and a populated run page reached by `Tab` | Not yet run |
+| 2. Tune a draft | Not completed by a person. Automated: each Harness page's Settings tab reached by `Tab`; Changes reached empty and with a reviewed draft | Not yet run |
+| 3. Apply and roll back | Not completed by a person. Automated: the apply review and the rollback preview reached by `Tab`; the apply, refused-rollback and completed-rollback results audited, and focus lands on the result's dismiss control | Not yet run |
+| 4. Run a suite | Not completed by a person. Automated: populated Evals panels and a populated run page reached by `Tab`; a started run takes focus | Not yet run |
 | 5. Judge a change | Not completed by a person. Automated: the populated comparison audited and walked at 320 px | Not yet run |
-| 6. First run | Not completed by a person. Automated: `/setup` reached by `Tab` | Not yet run |
+| 6. First run | Not completed by a person. Automated: Baseline and its guided first run reached by `Tab` | Not yet run |
 
 The automated column records reach and visible focus, not completion: the Tab walk proves every
 control on a screen can be reached and seen, not that a flow can be finished. A flow counts as
@@ -95,8 +98,9 @@ columns stay open until that pass is recorded here.
 
 - The checks enforce the AA target floor of 24 px. The UX specification asks for 44 px at every
   width; links and buttons have a 44 px minimum height, but no check enforces 44 px yet.
-- AC 1 remains open for two states. A completed rollback's result view is never audited, because
-  the Activity timeline reloads at once and replaces it, so the refused result stands in. The
-  draft-test plan, which needs a planned paired test, is not reached either.
-- The populated states are fixtures, not engine runs; flow 3 runs against the real engine only in
-  `tests/test_e2e_studio_flows.py`, without the accessibility rules.
+- One state is not audited: the draft-test plan, which needs a planned paired test.
+- The populated states are fixtures, not engine runs; the flows run against the real engine only in
+  `tests/test_e2e_studio_flows.py` and `tests/test_e2e_studio_journeys.py`, without the
+  accessibility rules.
+- A Harness page's Settings tab is audited as it opens; an edited row, the save bar's result and
+  the draft it makes are covered by the journey tests, not by the rule set.
