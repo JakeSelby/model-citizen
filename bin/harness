@@ -2599,7 +2599,10 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                           if stale else "set"))
     lines = _diff_lines()
     say("  drift: " + ("none" if not lines else f"{len(lines)} item(s), run `citizen diff`"))
-    if shutil.which("claude") and keychain.missing():
+    if not getattr(args, "client_doctor", True):
+        say("  claude doctor: not run here, because it launches the client; run it yourself to "
+            "check the client")
+    elif shutil.which("claude") and keychain.missing():
         say("  claude doctor: skipped, this HOME has no default keychain and a client launch "
             "would raise a macOS dialog")
     elif shutil.which("claude"):
@@ -4032,9 +4035,10 @@ def _draft_apply_operations(log: List[str]) -> "studio_apply.Operations":
             log.extend(output.getvalue().splitlines())
 
     def doctor() -> List[str]:
+        # Without `claude doctor`, for the reason `_studio_doctor_lines` gives.
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
-            cmd_doctor(argparse.Namespace())
+            cmd_doctor(argparse.Namespace(client_doctor=False))
         return output.getvalue().splitlines()
 
     def record(row: Dict[str, Any]) -> None:
@@ -5544,9 +5548,11 @@ def _studio_report(result: Dict[str, Any], as_json: bool) -> None:
 
 
 def _studio_doctor_lines() -> List[str]:
+    """`citizen doctor` without `claude doctor`: that is a client launch that inspects its own
+    installation and update state and cannot be held offline, so no Studio flow runs it."""
     output = io.StringIO()
     with contextlib.redirect_stdout(output):
-        if cmd_doctor(argparse.Namespace()) != 0:
+        if cmd_doctor(argparse.Namespace(client_doctor=False)) != 0:
             raise ValueError("doctor query failed")
     return output.getvalue().splitlines()
 

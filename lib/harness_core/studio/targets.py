@@ -328,7 +328,10 @@ def _sync_command() -> List[str]:
         unshare = shutil.which("unshare", path="/usr/sbin:/usr/bin:/sbin:/bin")
         if unshare is None:
             raise TargetError("target sync requires network namespace isolation on Linux")
-        return [unshare, "--net", "--"] + command
+        # A network namespace alone needs CAP_SYS_ADMIN, so `unshare --net` fails for every
+        # user but root; inside a user namespace it does not. Mapping the current user keeps the
+        # uid the sync sees, and so every path it derives from it, the caller's own.
+        return [unshare, "--map-current-user", "--net", "--"] + command
     return command
 
 
