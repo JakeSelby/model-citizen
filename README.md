@@ -97,7 +97,7 @@ Reasonable developers disagree about testing, autonomy and how much to delegate.
 
 A local browser view over the same commands the CLI runs. Edits stay in a draft until you apply them, and every run keeps the native result files as its record.
 
-- [One local dashboard](docs/studio.md): `citizen studio` opens a loopback-only, launcher-authenticated view of health, configuration, modules, experiments and activity that refreshes as files change.
+- [Pages by the question they answer](docs/studio.md): `citizen studio` opens a loopback-only view: Home, Sessions, seven Harness pages with efficacy per setting, Routines, Changes, Evals and Baseline.
 - [Experiments down to one test](docs/studio.md): Run a suite or one test against the installed version, a release, a branch or a draft, each in its own profile, with history, reruns and flaky marks.
 - [Hand-edit in a draft](lib/harness_core/studio/module_editing.py): Edit a rule, skill or stance in a draft with live lint, context budget and runtime projection, then save an explicit checkpoint.
 - [Templates and forks](lib/harness_core/studio/module_authoring.py): Add your own module from a template, or fork a core one into your root; the draft switches the original off and shows its upstream diff.

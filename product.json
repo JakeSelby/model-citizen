@@ -233,8 +233,8 @@
       "pitch": "A local browser view over the same commands the CLI runs. Edits stay in a draft until you apply them, and every run keeps the native result files as its record.",
       "features": [
         {
-          "name": "One local dashboard",
-          "line": "`citizen studio` opens a loopback-only, launcher-authenticated view of health, configuration, modules, experiments and activity that refreshes as files change.",
+          "name": "Pages by the question they answer",
+          "line": "`citizen studio` opens a loopback-only view: Home, Sessions, seven Harness pages with efficacy per setting, Routines, Changes, Evals and Baseline.",
           "doc": "docs/studio.md"
         },
         {
