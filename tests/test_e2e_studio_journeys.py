@@ -5,20 +5,23 @@ Where ``test_e2e_studio_flows`` proves each page works, each test here follows o
 user takes across pages, with real clicks, and checks what the user sees at every step: a
 setting saved into a draft; a draft opened, tested, applied, seen in history and rolled back; a
 free suite paused and cancelled; Sources drilled down to a module's layer; a setting sent to
-Changes with no draft picked; and a rollback seen in Changes history. The fixture and its seals
-are described in ``studio_e2e_support``; the module runs only with ``STUDIO_E2E=1``, which
-``.github/workflows/studio-e2e.yml`` sets. Every test ends by proving the tab requested nothing
-outside the Studio's loopback origin and no model client ran.
+Changes with no draft picked; a rollback seen in Changes history; and a hook's detail opened
+into its Safety log. The fixture and its seals are described in ``studio_e2e_support``; the
+module runs only with ``STUDIO_E2E=1``, which ``.github/workflows/studio-e2e.yml`` sets. Every
+test ends by proving the tab requested nothing outside the Studio's loopback origin and no model
+client ran.
 """
 from __future__ import annotations
 
+import datetime
 import json
 import time
 import unittest
 
 import draft_support
 import studio_e2e_support as support
-from harness_core.studio import runs
+from harness_core.studio import periods, runs
+from test_studio_surface_hooks import decision
 
 RULE = "cache-hygiene"
 OTHER_RULE = "secrets"
@@ -51,6 +54,13 @@ class StudioJourneys(support.StudioE2E):
             config = json.loads(self.config_path.read_text(encoding="utf-8"))
             config.setdefault("rules", {})[RULE] = "off"
             self.config_path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+        now = datetime.datetime.now(datetime.timezone.utc)
+        if self._testMethodName == "test_a_hook_detail_opens_its_safety_log":
+            row = decision(now - datetime.timedelta(hours=1), "grade-bash", "deny",
+                           session_id="e2e-journey", input_sha256="cd" * 32, input="x")
+            log = periods.state_dir(self.home) / "decisions.jsonl"
+            log.parent.mkdir(parents=True, exist_ok=True)
+            log.write_text(json.dumps(row) + "\n", encoding="utf-8")
 
     # Helpers.
     def nav(self, label: str) -> None:
@@ -421,6 +431,24 @@ class StudioJourneys(support.StudioE2E):
                           " row.textContent.includes('Rolled back')"
                           " && row.textContent.includes(%s))" % (history, json.dumps(draft)),
                           "Changes history did not show the rollback", "/api/changes/history")
+
+    # Journey 8.
+    def test_a_hook_detail_opens_its_safety_log(self):
+        """Hooks > a hook's detail page > "All blocks in the Safety log" opens the log tab."""
+        self.open("#/harness/hooks")
+        link = "document.querySelector('a[data-hook=\"grade-bash\"]')"
+        self.wait(link + " !== null", "the Hooks page listed no grade-bash detail link", seconds=60)
+        self.js(link + ".click()")
+        self.wait("location.hash === '#/harness/hooks/grade-bash'", "the hook did not open")
+        self.wait("document.querySelector('h1')?.textContent === 'Command grader'",
+                  "the detail did not render", seconds=60)
+        self.follow_link("All blocks in the Safety log")
+        self.wait("location.hash === '#/harness/hooks?tab=log'", "the link did not open the log")
+        self.wait("%s === 'Safety log'" % _selected_tab("Hooks"),
+                  "'All blocks in the Safety log' did not open the Safety log tab", seconds=15)
+        self.wait("document.querySelector('table[aria-label=\"Safety log, worst first\"]"
+                  " tr[data-outcome=refused]') !== null",
+                  "the Safety log did not list the hook's block", seconds=60)
 
 
 if __name__ == "__main__":

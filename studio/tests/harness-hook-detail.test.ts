@@ -55,6 +55,13 @@ test("the page shows liveness, figures, decisions by day, recent decisions and s
   assert.match(settings, /href="\/harness\/hooks\?tab=settings"/);
 });
 
+test("the Safety log link opens the Hooks page on its log tab", () => {
+  const html = wrap(h(HookDetailView, { detail: DETAIL }));
+  const links = [...html.matchAll(/<a [^>]*href="([^"]*)"[^>]*>([^<]*)<\/a>/g)];
+  const safety = links.find((m) => m[2] === "All blocks in the Safety log");
+  assert.equal(safety?.[1], "/harness/hooks?tab=log", "the link must open the log, not Efficacy");
+});
+
 test("outcome totals add each day's counts", () => {
   assert.deepEqual(outcomeTotals(DETAIL.by_day), { block: 1, warn: 1, allow: 2, error: 1 });
 });

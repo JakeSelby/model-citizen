@@ -123,7 +123,7 @@ export function RecentDecisions({ rows }: { rows: HookDecision[] }) {
   return <Stack gap="xs" component="section" aria-label="Recent decisions">
     <Group justify="space-between">
       <Title order={2} size="h4">Recent decisions</Title>
-      <Anchor component={Link} to="/harness/hooks" size="sm">All blocks in the Safety log</Anchor>
+      <Anchor component={Link} to="/harness/hooks?tab=log" size="sm">All blocks in the Safety log</Anchor>
     </Group>
     {rows.length === 0
       ? <EvidenceState kind="empty" title="No decisions in this window">This hook wrote nothing to the decision log in the window.</EvidenceState>
