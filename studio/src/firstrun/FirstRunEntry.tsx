@@ -12,7 +12,7 @@ export function FirstRunBanner({ status }: { status: FirstRunStatus }) {
   return (
     <Alert className="first-run-banner" color={status.state === "interrupted" ? "yellow" : "blue"} title={copy.title}>
       {copy.body}{" "}
-      <Button component={NavLink} mt="sm" size="compact-md" to="/baseline">{copy.action}</Button>
+      <Button component={NavLink} mt="sm" size="compact-md" to={FIRST_RUN_HREF}>{copy.action}</Button>
     </Alert>
   );
 }

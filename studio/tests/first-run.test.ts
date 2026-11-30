@@ -98,7 +98,7 @@ test("the Hub says nothing live changed and offers to resume a kept draft", () =
   assert.match(liveChangeNotice(KEPT), /Setup has changed nothing live\. Draft first-run is kept/);
   const html = render(h(FirstRunBanner, { status: KEPT }));
   assert.match(html, /Setup is waiting for you/);
-  assert.match(html, /href="\/baseline"/);
+  assert.match(html, /href="\/baseline\?guide=first-run"/, "the banner opens the guide, not plain Baseline");
   assert.doesNotMatch(render(h(FirstRunBanner, { status: DONE })), /setup/i);
 });
 
