@@ -90,13 +90,32 @@ export const OLD_PATHS: Readonly<Record<string, string>> = {
 // The old Activity page lives on as the Hooks page's safety log tab.
 const OLD_TABS: Readonly<Record<string, string>> = { "/activity": "log" };
 
-// Where an old or unknown location lands: its new page, or Home.
+// Old sub-paths with a page of their own today, the trailing segment carried over. The old router's
+// only one was a run's detail page; any other address under an old path lands on that path's page.
+export const OLD_SUB_PATHS: Readonly<Record<string, string>> = {
+  "/experiments/runs/": "/evals/runs/",
+};
+
+// The old page an address sits under: itself, or its longest old parent ("/" only for itself).
+function oldParent(pathname: string): string | undefined {
+  if (Object.hasOwn(OLD_PATHS, pathname)) return pathname;
+  return Object.keys(OLD_PATHS)
+    .filter((path) => path !== "/" && pathname.startsWith(`${path}/`))
+    .sort((a, b) => b.length - a.length)[0];
+}
+
+// Where an old or unknown location lands: its new page, the new page's same sub-path, or Home.
 export function fallbackLocation({ pathname, search, hash }: { pathname: string; search: string; hash: string }) {
-  const tab = OLD_TABS[pathname];
+  for (const [from, to] of Object.entries(OLD_SUB_PATHS)) {
+    const rest = pathname.startsWith(from) ? pathname.slice(from.length) : "";
+    if (rest && !rest.includes("/")) return { pathname: to + rest, search, hash };
+  }
+  const parent = oldParent(pathname);
+  const tab = parent === undefined ? undefined : OLD_TABS[parent];
   if (tab) {
     const params = new URLSearchParams(search);
     if (!params.has("tab")) params.set("tab", tab);
     search = `?${params.toString()}`;
   }
-  return { pathname: Object.hasOwn(OLD_PATHS, pathname) ? OLD_PATHS[pathname] : HOME_PATH, search, hash };
+  return { pathname: parent === undefined ? HOME_PATH : OLD_PATHS[parent], search, hash };
 }

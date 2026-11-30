@@ -13,6 +13,7 @@ import {
   NAVIGATION,
   NAVIGATION_GROUPS,
   OLD_PATHS,
+  OLD_SUB_PATHS,
   pageCommand,
   pageTitle,
 } from "../src/navigation.ts";
@@ -72,10 +73,35 @@ test("only the old top-level paths still found in bookmarks map to a new page", 
   // Every target is a page the Studio routes.
   const routed = [...NAVIGATION.map((item) => item.path), "/harness/sources/modules", "/evals/trends"];
   for (const to of Object.values(expected)) assert.ok(routed.includes(to), to);
-  // Retired deep paths, prototype keys and unknown routes all land on Home.
-  for (const pathname of ["/experiments/runs/run-7", "/reports/spend", "/toString", "/not-a-route"]) {
+  // Prototype keys and unknown routes land on Home.
+  for (const pathname of ["/toString", "/not-a-route", "/toString/x", "/homeless"]) {
     assert.equal(fallbackLocation({ pathname, ...empty }).pathname, "/home", pathname);
   }
+});
+
+test("an old run-detail link opens that run, query and fragment kept", () => {
+  assert.deepEqual(OLD_SUB_PATHS, { "/experiments/runs/": "/evals/runs/" });
+  assert.deepEqual(fallbackLocation({ pathname: "/experiments/runs/run-7", search: "?case=c2", hash: "#cases" }),
+    { pathname: "/evals/runs/run-7", search: "?case=c2", hash: "#cases" });
+  assert.equal(fallbackLocation({ pathname: "/experiments/runs/a1b2", search: "", hash: "" }).pathname, "/evals/runs/a1b2");
+});
+
+test("an old sub-path with no page of its own lands on its old parent's page, not Home", () => {
+  const empty = { search: "", hash: "" };
+  for (const [pathname, to] of [
+    ["/experiments/runs", "/evals"],
+    ["/experiments/runs/", "/evals"],
+    ["/experiments/runs/run-7/cases", "/evals"],
+    ["/experiments/other", "/evals"],
+    ["/reports/spend", "/evals"],
+    ["/reports/rules/secrets", "/harness/rules"],
+    ["/library/rules", "/harness/sources/modules"],
+    ["/setup/step-2", "/baseline"],
+  ]) {
+    assert.equal(fallbackLocation({ pathname, ...empty }).pathname, to, pathname);
+  }
+  assert.deepEqual(fallbackLocation({ pathname: "/activity/old", search: "?apply=a1", hash: "#x" }),
+    { pathname: "/harness/hooks", search: "?apply=a1&tab=log", hash: "#x" });
 });
 
 test("an old bookmark keeps its query and fragment, and Activity opens the safety log", () => {

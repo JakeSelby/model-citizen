@@ -153,7 +153,8 @@ class StudioEndToEndFlows(support.StudioE2E):
         super().tearDown()
 
     def prepare_home(self):
-        if self._testMethodName == "test_compare_two_finished_replays_from_the_compare_panel":
+        if self._testMethodName in ("test_compare_two_finished_replays_from_the_compare_panel",
+                                    "test_old_bookmarks_land_on_their_new_page"):
             self.run_ids = seed_finished_replays(self.home, self.checkout.root)
         if self._testMethodName in ("test_roles_page_reads_efficacy_and_settings",
                                     "test_workflows_page_reads_efficacy_and_settings"):
@@ -195,7 +196,8 @@ class StudioEndToEndFlows(support.StudioE2E):
 
     def test_old_bookmarks_land_on_their_new_page(self):
         """#1320, #1336: every old top-level path still in bookmarks lands on its page, query
-        kept; a retired deep path or an unknown route lands on Home."""
+        kept; an old run-detail link opens that run, another old sub-path its old parent's page,
+        and an unknown route Home."""
         self.open("#/home")
         # Every entry of OLD_PATHS in studio/src/navigation.ts, each with a query to carry over.
         redirects = (("#/?from=old", "#/home?from=old", "Home"),
@@ -210,9 +212,8 @@ class StudioEndToEndFlows(support.StudioE2E):
                      ("#/reports/rules?from=old", "#/harness/rules?from=old", "Rules"),
                      ("#/reports/usage?from=old", "#/sessions?from=old", "Sessions"),
                      ("#/reports/trends?from=old", "#/evals/trends?from=old", "Evals"),
-                     ("#/experiments/runs/no-such-run", "#/home", "Home"),
                      ("#/not-a-route?from=old", "#/home?from=old", "Home"))
-        old_paths = {old.split("?")[0] for old, _new, _label in redirects[:-2]}
+        old_paths = {old.split("?")[0] for old, _new, _label in redirects[:-1]}
         navigation = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir,
                                   "studio", "src", "navigation.ts")
         with open(navigation, encoding="utf-8") as handle:
@@ -220,6 +221,12 @@ class StudioEndToEndFlows(support.StudioE2E):
         listed = {"#" + line.strip().split('"')[1] for line in table.splitlines()
                   if line.strip().startswith('"/')}
         self.assertEqual(old_paths, listed, "the test covers every old address in OLD_PATHS")
+        run = self.run_ids[0]
+        # OLD_SUB_PATHS: a run's old detail address opens the same run, query and fragment kept;
+        # an old sub-path with no page of its own opens its old parent's page.
+        redirects += (("#/experiments/runs/%s?from=old#cases" % run,
+                       "#/evals/runs/%s?from=old#cases" % run, "Evals"),
+                      ("#/reports/spend?from=old", "#/evals?from=old", "Evals"))
         for old, new, label in redirects:
             with self.subTest(route=old):
                 # Start from a page neither route names, so every hop is a real navigation.
@@ -237,6 +244,11 @@ class StudioEndToEndFlows(support.StudioE2E):
                               old + " did not open the module browser")
                     self.wait("document.querySelector('input[aria-label=\"Search modules\"]')?.value"
                               " === 'rules/a.md'", old + " did not focus its module")
+                if old.startswith("#/experiments/runs/"):
+                    # The run's own page, read from the run store, not a not-found state.
+                    self.wait("[...document.querySelectorAll('h1')].some(h => h.textContent === 'Run detail')"
+                              " && [...document.querySelectorAll('h2')].some(h => h.textContent === 'Cases')",
+                              old + " did not open its run", seconds=60)
 
     def harness_page_flow(self, surface: str) -> None:
         """#1320: a rebuilt Harness page opens on Efficacy, shows its CLI command in the header,

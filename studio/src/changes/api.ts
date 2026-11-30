@@ -1,4 +1,6 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
+
+import { useLiveUpdates } from "../live/LiveUpdates";
 
 import type { ChangesDraft, DraftsResponse, HistoryResponse } from "./model";
 
@@ -44,6 +46,27 @@ export const historyQuery = {
   staleTime: 10_000,
 };
 
+/**
+ * The live-update topic an apply or a rollback raises, from the Studio or the CLI alike: both
+ * rewrite the live configuration. The watcher sees no draft worktree, so a page that makes or
+ * saves a draft calls `refreshChanges` itself.
+ */
+export const CHANGES_LIVE_TOPICS = ["configure"];
+
+/** Mark the drafts and history stale: a mounted list reads again, any other on its next mount. */
+export async function refreshChanges(queries: QueryClient): Promise<void> {
+  await Promise.all([
+    queries.invalidateQueries({ queryKey: draftsQuery.queryKey }),
+    queries.invalidateQueries({ queryKey: historyQuery.queryKey }),
+  ]);
+}
+
+/** Keep the Changes reads current on the Studio's live updates; mounted once, in the frame. */
+export function useChangesLiveRefresh(): void {
+  const queries = useQueryClient();
+  useLiveUpdates(CHANGES_LIVE_TOPICS, () => { void refreshChanges(queries); });
+}
+
 export type DraftsState = {
   drafts: ChangesDraft[];
   status: "loading" | "error" | "ready";
@@ -61,10 +84,7 @@ export type DraftsState = {
 export function useDrafts(): DraftsState {
   const queries = useQueryClient();
   const read = useQuery(draftsQuery);
-  async function refresh() {
-    await queries.invalidateQueries({ queryKey: draftsQuery.queryKey });
-    await queries.invalidateQueries({ queryKey: historyQuery.queryKey });
-  }
+  const refresh = () => refreshChanges(queries);
   return {
     drafts: read.data?.drafts ?? [],
     status: read.isError ? "error" : read.isPending ? "loading" : "ready",

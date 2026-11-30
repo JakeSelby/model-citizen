@@ -1,7 +1,8 @@
 import { Stack, Text } from "@mantine/core";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
+import { refreshChanges } from "../../changes/api";
 import { usePeriods } from "../../harness/api";
 import { HarnessPage, type SettingsState } from "../../harness/HarnessPage";
 import type { DraftChange, PeriodRow } from "../../harness/model";
@@ -53,13 +54,19 @@ export function RulesPage() {
   const selection = useQuery(ruleSelectionQuery);
   const periods = usePeriods(RULES_SURFACE);
   const [tried, setTried] = useState<TryWithoutResult[]>([]);
+  const queries = useQueryClient();
 
   async function onDraft(changes: DraftChange[], draft: string) {
     setTried([]);
-    if (draft) return saveSelectionToDraft(draft, ruleSelectionChanges(changes));
-    const { results, error } = await draftRuleChanges(changes, tryWithout);
-    setTried(results);
-    if (error) throw new Error(error);
+    try {
+      if (draft) return await saveSelectionToDraft(draft, ruleSelectionChanges(changes));
+      const { results, error } = await draftRuleChanges(changes, tryWithout);
+      setTried(results);
+      if (error) throw new Error(error);
+    } finally {
+      // Even a refused save can leave a draft it made, so the list is read again either way.
+      await refreshChanges(queries);
+    }
   }
 
   return <Stack gap="lg">

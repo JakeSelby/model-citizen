@@ -4,20 +4,25 @@
 Where ``test_e2e_studio_flows`` proves each page works, each test here follows one journey a
 user takes across pages, with real clicks, and checks what the user sees at every step: a
 setting saved into a draft; a draft opened, tested, applied, seen in history and rolled back; a
-free suite paused and cancelled; and Sources drilled down to a module's layer. The fixture and
-its seals are described in ``studio_e2e_support``; the module runs only with ``STUDIO_E2E=1``,
-which ``.github/workflows/studio-e2e.yml`` sets. Every test ends by proving the tab requested
-nothing outside the Studio's loopback origin and no model client ran.
+free suite paused and cancelled; Sources drilled down to a module's layer; a setting sent to
+Changes with no draft picked; a rollback seen in Changes history; a hook's detail opened into
+its Safety log; and an overdue routine followed from Home to its row in Routines. The fixture
+and its seals are described in ``studio_e2e_support``; the module runs only with
+``STUDIO_E2E=1``, which ``.github/workflows/studio-e2e.yml`` sets. Every test ends by proving
+the tab requested nothing outside the Studio's loopback origin and no model client ran.
 """
 from __future__ import annotations
 
+import datetime
 import json
+import os
 import time
 import unittest
 
 import draft_support
 import studio_e2e_support as support
-from harness_core.studio import runs
+from harness_core.studio import periods, routines, runs
+from test_studio_surface_hooks import decision
 
 RULE = "cache-hygiene"
 OTHER_RULE = "secrets"
@@ -50,6 +55,29 @@ class StudioJourneys(support.StudioE2E):
             config = json.loads(self.config_path.read_text(encoding="utf-8"))
             config.setdefault("rules", {})[RULE] = "off"
             self.config_path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+        now = datetime.datetime.now(datetime.timezone.utc)
+        if self._testMethodName == "test_a_hook_detail_opens_its_safety_log":
+            row = decision(now - datetime.timedelta(hours=1), "grade-bash", "deny",
+                           session_id="e2e-journey", input_sha256="cd" * 32, input="x")
+            log = periods.state_dir(self.home) / "decisions.jsonl"
+            log.parent.mkdir(parents=True, exist_ok=True)
+            log.write_text(json.dumps(row) + "\n", encoding="utf-8")
+        if self._testMethodName == "test_an_overdue_routine_on_home_opens_at_its_row":
+            routines.agents_dir(self.home).mkdir(parents=True)
+            for name in ("rule-adherence", "hook-liveness"):
+                routines.plist_path(self.home, name).write_text("<plist/>\n", encoding="utf-8")
+            # Daily rule-adherence installed three days ago and never run: overdue.
+            old = (now - datetime.timedelta(days=3)).timestamp()
+            os.utime(str(routines.plist_path(self.home, "rule-adherence")), (old, old))
+            # Hourly hook-liveness ran fine a minute ago: healthy, and listed first.
+            runs_dir = routines.runs_dir(self.home, "hook-liveness")
+            runs_dir.mkdir(parents=True)
+            started = now - datetime.timedelta(minutes=1)
+            stamp = started.isoformat().replace("+00:00", "Z")
+            (runs_dir / ("%s-r1.json" % started.strftime("%Y%m%dT%H%M%S%fZ"))).write_text(json.dumps({
+                "run_id": "r1", "routine": "hook-liveness", "trigger": "citizen",
+                "started_at": stamp, "finished_at": stamp, "outcome": "ok",
+                "summary": "every hook answered", "details": {}}), encoding="utf-8")
 
     # Helpers.
     def nav(self, label: str) -> None:
@@ -79,6 +107,10 @@ class StudioJourneys(support.StudioE2E):
     def waiting_card(self, draft: str) -> str:
         return ("document.querySelector('section[aria-labelledby=changes-waiting] "
                 "[data-draft=%s]')" % json.dumps(draft))
+
+    def history_table(self) -> str:
+        return ("document.querySelector('section[aria-labelledby=changes-history-title]')"
+                "?.querySelector('table')")
 
     def rule_switch_on(self, rule: str) -> bool:
         return self.js(_switch("Rules: settings", rule) + ".checked")
@@ -337,6 +369,123 @@ class StudioJourneys(support.StudioE2E):
         self.wait(module + ".open === true", "the module did not open")
         shown = self.js(module + ".innerText")
         self.assertIn("State provenance: %s" % switched["layer"], shown)
+
+    # Journey 6.
+    def test_a_settings_edit_sent_with_no_draft_opens_its_draft_in_changes(self):
+        """Rules > Settings, no draft picked: the save makes a draft; its link opens that draft in
+        Changes, listed as waiting and marked as coming from Rules."""
+        live_before = self.config_path.read_bytes()
+        self.open("#/harness/rules?tab=settings")
+        self.open_rules_settings()
+        self.assertTrue(self.rule_switch_on(RULE), RULE + " is not on before the edit")
+
+        self.js(_switch("Rules: settings", RULE) + ".click()")
+        self.wait("%s.dataset.draft === 'true'" % _row("Rules: settings", RULE),
+                  "the edited row was not marked as drafted")
+        self.assertFalse(self.rule_switch_on(RULE))
+        self.assertIn("Draft, not applied", self.js(_row("Rules: settings", RULE) + ".textContent"))
+        self.assertTrue(self.js("__has('1 change in draft')"), "the footer did not count the edit")
+        self.click("Send to Changes")
+
+        self.wait("__has('1 draft made; nothing live changed.')", "the save made no draft",
+                  seconds=120)
+        heading = ("[...document.querySelectorAll('h2')].map(h => h.textContent)"
+                   ".find(text => text.startsWith('Draft without-%s-'))" % RULE)
+        self.wait(heading, "the saved draft was not named", seconds=30)
+        draft = self.js(heading)[len("Draft "):]
+        self.discard_after(draft)
+        self.assertEqual(self.config_path.read_bytes(), live_before, "saving changed live config")
+        # The edit left the tab; the live setting it shows is still on.
+        self.wait(_switch("Rules: settings", RULE) + "?.checked === true",
+                  "the Settings tab no longer shows the live setting")
+
+        self.follow_link("Review %s in Changes" % draft)
+        self.wait("location.hash === %s" % json.dumps("#/changes?draft=" + draft),
+                  "the link did not open the draft in Changes")
+        self.wait_against(self.waiting_card(draft) + " != null",
+                          "Changes did not list %s as waiting" % draft, "/api/changes/drafts")
+        self.assertIn("From rules", self.js(self.waiting_card(draft) + ".textContent"))
+        self.wait("document.getElementById('change-detail-title')?.textContent === %s"
+                  % json.dumps(draft), "the draft did not open")
+        self.review_passes()
+        keys = self.js("[...document.querySelectorAll('#draft-apply li')].map(li => li.textContent)")
+        self.assertTrue(any(RULE in key and key.rstrip().endswith("off") for key in keys),
+                        "the review did not show %s switched off: %s" % (RULE, keys))
+        self.assertEqual(self.config_path.read_bytes(), live_before, "review changed live config")
+
+    # Journey 7.
+    def test_a_rollback_from_the_log_shows_in_changes_history(self):
+        """A draft applied in Changes and rolled back from the Hooks log appears in Changes
+        history as rolled back, with no reload of the page."""
+        made = self.cli_json("draft", "try-without", RULE, timeout=120)
+        draft = made["draft"]["name"]
+        self.discard_after(draft)
+        self.open("#/changes")
+        self.wait(self.waiting_card(draft) + " != null", "Changes did not list " + draft,
+                  seconds=60)
+        self.click("Open " + draft)
+        self.review_passes()
+        self.js("__setLabelValue('Confirm the draft to apply', %s)" % json.dumps(draft))
+        self.click("Apply " + draft)
+        self.wait("!__has('under the sync lock')", "apply did not finish", seconds=180)
+        history = self.history_table()
+        self.wait("[...(%s?.querySelectorAll('tbody tr') ?? [])].some(row =>"
+                  " row.textContent.includes(%s))" % (history, json.dumps("Applied " + draft)),
+                  "Changes history did not show the apply", seconds=60)
+
+        self.js("location.hash = '#/harness/hooks?tab=log'")
+        self.wait("%s === 'Safety log'" % _selected_tab("Hooks"), "the Hooks log did not open")
+        self.click("Preview rollback", seconds=60)
+        self.wait("__has('Preview ready. Nothing has changed.')", "rollback preview failed",
+                  seconds=60)
+        self.js("__setLabelValue('Confirm the applied draft to roll back', %s)" % json.dumps(draft))
+        self.click("Roll back " + draft)
+        self.wait("__has(%s)" % json.dumps("Rollback of " + draft),
+                  "the log showed no rollback result", seconds=180)
+
+        self.js("location.hash = '#/changes'")
+        self.wait_against("[...(%s?.querySelectorAll('tbody tr') ?? [])].some(row =>"
+                          " row.textContent.includes('Rolled back')"
+                          " && row.textContent.includes(%s))" % (history, json.dumps(draft)),
+                          "Changes history did not show the rollback", "/api/changes/history")
+
+    # Journey 8.
+    def test_a_hook_detail_opens_its_safety_log(self):
+        """Hooks > a hook's detail page > "All blocks in the Safety log" opens the log tab."""
+        self.open("#/harness/hooks")
+        link = "document.querySelector('a[data-hook=\"grade-bash\"]')"
+        self.wait(link + " !== null", "the Hooks page listed no grade-bash detail link", seconds=60)
+        self.js(link + ".click()")
+        self.wait("location.hash === '#/harness/hooks/grade-bash'", "the hook did not open")
+        self.wait("document.querySelector('h1')?.textContent === 'Command grader'",
+                  "the detail did not render", seconds=60)
+        self.follow_link("All blocks in the Safety log")
+        self.wait("location.hash === '#/harness/hooks?tab=log'", "the link did not open the log")
+        self.wait("%s === 'Safety log'" % _selected_tab("Hooks"),
+                  "'All blocks in the Safety log' did not open the Safety log tab", seconds=15)
+        self.wait("document.querySelector('table[aria-label=\"Safety log, worst first\"]"
+                  " tr[data-outcome=refused]') !== null",
+                  "the Safety log did not list the hook's block", seconds=60)
+
+    # Journey 9.
+    def test_an_overdue_routine_on_home_opens_at_its_row(self):
+        """Home lists an overdue routine as one item; its action opens Routines at that routine,
+        not at the first row."""
+        self.open("#/home")
+        item = "document.querySelector('tr[data-item-id=\"routines:rule-adherence:overdue\"]')"
+        self.wait(item + " !== null", "Home's queue did not list the overdue routine", seconds=180)
+        self.assertEqual(self.js(item + ".querySelectorAll('a').length"), 1)
+        self.assertEqual(self.js("[...document.querySelectorAll("
+                                 "'tr[data-item-id^=\"routines:hook-liveness\"]')].length"), 0,
+                         "the healthy routine was listed")
+        self.js(item + ".querySelector('a').click()")
+        self.wait("location.hash === '#/routines?routine=rule-adherence'",
+                  "the action did not open Routines at the routine")
+        self.wait("document.querySelector('tr[data-routine=\"rule-adherence\"]') !== null",
+                  "Routines did not render", seconds=60)
+        self.wait("document.querySelector('tr[aria-current=true]')?.dataset.routine"
+                  " === 'rule-adherence'", "Routines did not land at the overdue routine",
+                  seconds=10)
 
 
 if __name__ == "__main__":

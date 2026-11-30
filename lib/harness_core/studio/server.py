@@ -2356,9 +2356,13 @@ def _changes_create(handler: Handler, route: Route) -> None:
     handler._json(200, payload)
 
 
+RULE_DRAFT_SOURCE = "rules"
+
+
 def _create_rule_draft(repo_root: Path, name: str) -> str:
-    """`citizen draft create` for "Try without it"; "" or the failure code."""
-    failure = _run_draft_create(repo_root, name)
+    """`citizen draft create` for "Try without it"; "" or the failure code. The draft records
+    the Rules page as its source, which Changes shows on its card."""
+    failure = _run_draft_create(repo_root, name, RULE_DRAFT_SOURCE)
     if failure:
         # A create killed partway leaves a branch with no draft state; never one that holds work.
         first_run.clear_partial(repo_root, name)
