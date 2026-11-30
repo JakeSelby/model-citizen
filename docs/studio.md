@@ -279,6 +279,16 @@ studio-loop skill's [request reference](../primitives/skills/studio-loop/request
 `--confirm-spend`, but every suite in today's catalog that spends usage is refused there before
 its spend guard runs, so those flags apply to none of them; a free suite starts at once.
 
+**Preview definitive evaluation** on the replay form holds the launch to the definitive run's
+registered budget as well. The budget is the structured **Definitive budget** field of the one
+pre-registration committed under `benchmarks/preregistrations/` that declares it, written
+`per_run_usd=AMOUNT, whole_run_cap_usd=AMOUNT` as the
+[template](pre-registration-template.md#guardrails) shows, and the launch must name that plan as
+its pre-registration. A per-run budget, spend cap or estimate above it is refused; so is a launch
+when no plan declares the field, more than one does, or the field lacks an amount or holds a
+malformed one, and the refusal says what to add and where. The Spend prose is never read, and
+there is no default budget.
+
 ### Native acceptance
 
 Pick the cases a change touches; only those run, against the target, and each verdict shows with

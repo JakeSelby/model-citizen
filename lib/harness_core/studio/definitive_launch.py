@@ -2,9 +2,12 @@
 
 The run's design and budget are the engine's to register (#1187). The budget comes from one
 injectable provider, `engine_budget`, which answers `{per_run_usd, whole_run_cap_usd}` for a
-resolved request or None. No engine reader exists yet, so in production it answers None and every
-definitive launch is refused at preview and at confirm with `definitive_budget_unregistered`.
-The Studio parses no plan text and has no default budget.
+resolved request. In production it is the engine's own reader, `experiment_protocol`: the one
+pre-registration committed at HEAD whose structured `Definitive budget` field declares the run's
+caps, and which the request must name. No such plan, more than one, a request naming another, or a
+declaration with a missing or malformed amount is refused with its own code, at preview and at
+confirm, and the refusal's reason says what to add and where. The Studio reads no plan prose and
+has no default budget.
 
 With a budget, a launch whose per-run budget or spend cap is above it is refused, as is one whose
 spend-guard estimate is above the whole-run cap or that has no estimate at all: at preview, and
@@ -24,6 +27,10 @@ from typing import Any, Callable, Dict, Mapping, Optional
 from . import replay, runs, spend_guard
 
 UNREGISTERED = "definitive_budget_unregistered"
+AMBIGUOUS = "definitive_budget_ambiguous"
+MISMATCH = "definitive_registration_mismatch"
+INCOMPLETE = "definitive_budget_incomplete"
+MALFORMED = "definitive_budget_malformed"
 EXCEEDED = "definitive_budget_exceeded"
 UNESTIMATED = "definitive_budget_unestimated"
 NOT_DEFINITIVE = "definitive_flag_missing"
@@ -34,9 +41,41 @@ BUDGET_KEYS = frozenset(("per_run_usd", "whole_run_cap_usd"))
 BudgetProvider = Callable[[Path, "replay.ReplayRequest"], Optional[Mapping[str, Any]]]
 
 
+def _refused(code: str, message: str) -> "replay.ReplayRefusal":
+    # The engine's reading of the plan goes beside the code, so the form can say what to add.
+    return replay.ReplayRefusal(code, message, reason=message)
+
+
 def engine_budget(repository: Path, request: "replay.ReplayRequest") -> Optional[Mapping[str, Any]]:
-    """The engine's registered budget for this run. No engine reader exists yet (#1187), so none."""
-    return None
+    """The registered budget of the definitive run, read by the engine's `experiment_protocol`
+    from the committed pre-registration that declares one, or a typed refusal naming what to add.
+    It never guesses a budget and has no default."""
+    protocol = replay._engine_module("experiment_protocol")
+    shape = "- **Definitive budget:** %s" % protocol.BUDGET_SHAPE
+    declared = protocol.definitive_plans(repository)
+    if not declared:
+        raise _refused(UNREGISTERED, "no pre-registration committed under %s declares the definitive "
+                       "run's budget; add `%s` under Guardrails in the definitive run's plan and "
+                       "merge it" % (protocol.DIRECTORY.as_posix(), shape))
+    if len(declared) > 1:
+        raise _refused(AMBIGUOUS, "more than one committed pre-registration declares a definitive "
+                       "budget (%s); keep the field in the definitive run's plan alone and set the "
+                       "others to none" % ", ".join(rel for rel, _text in declared))
+    rel, text = declared[0]
+    named = (protocol.locate(request.pre_registration, repository, repository)
+             if request.pre_registration else None)
+    if named is None or named.as_posix() != rel:
+        raise _refused(MISMATCH, "the definitive run is pre-registered in %s; name that file as "
+                       "this launch's pre-registration" % rel)
+    budget, missing, malformed = protocol.parse_budget(protocol.budget_declaration(text))
+    if malformed:
+        raise _refused(MALFORMED, "the Definitive budget in %s must read `%s`, each a positive "
+                       "USD amount: %s" % (rel, protocol.BUDGET_SHAPE, "; ".join(malformed)))
+    if missing:
+        raise _refused(INCOMPLETE, "the Definitive budget in %s lacks %s; add %s to it"
+                       % (rel, " and ".join(missing),
+                          ", ".join("%s=AMOUNT" % key for key in missing)))
+    return budget
 
 
 class DefinitiveLaunch:
@@ -53,8 +92,7 @@ class DefinitiveLaunch:
         found = provider(self.admission.repository, request)
         if found is None:
             raise replay.ReplayRefusal(
-                UNREGISTERED, "the engine has no registered budget for this run; the definitive "
-                "launch waits on an engine budget reader (#1187)")
+                UNREGISTERED, "the budget provider registered no budget for this run")
         if not isinstance(found, Mapping) or set(found) != BUDGET_KEYS or not all(
                 spend_guard.valid_money_text(found[key]) for key in BUDGET_KEYS):
             raise replay.ReplayError("the engine's registered budget is malformed")
