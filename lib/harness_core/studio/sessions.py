@@ -78,6 +78,8 @@ def overview(home: Path, *, days: int = DEFAULT_DAYS,
     events: List[Dict[str, Any]] = []
     rows = []
     for one in snap["sessions"]:
+        if not one["calls"]:
+            continue  # a transcript with no call (unreadable, or no reply yet) is not a session
         calls.extend(c for c in one["calls"] if not c["sidechain"] and inside(c["ts"]))
         turn_costs.extend(t["cost"] for t in one["turns"]
                           if t["cost"] is not None and t["calls"] and inside(t["ts"]))

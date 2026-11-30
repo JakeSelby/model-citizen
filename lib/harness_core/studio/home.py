@@ -162,7 +162,8 @@ def _median(values: List[int]) -> Optional[int]:
 def digest(home: Path, *, now: Optional[dt.datetime] = None) -> Dict[str, Any]:
     """The last day of sessions as the index already holds it; never parses on this thread."""
     snap = transcripts.snapshot(home, days=DIGEST_DAYS, now=now)
-    sessions = snap["sessions"]
+    # As the Sessions page counts them: a transcript with no call is not a session.
+    sessions = [session for session in snap["sessions"] if session.get("calls")]
     calls = [call for session in sessions for call in session.get("calls") or ()]
     contexts = [int(call.get("context_tokens") or 0) for call in calls if not call.get("sidechain")]
     priced = [session["cost"] for session in sessions if isinstance(session.get("cost"), (int, float))]
