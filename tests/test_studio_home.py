@@ -240,6 +240,13 @@ class DigestAndCapTests(HomeCase):
         self.assertIn("observational reading", digest["basis"])
         self.assertIn("not evidence", digest["basis"])
 
+    def test_the_digest_counts_no_transcript_without_a_call(self):
+        self.transcript("big", [500000])
+        self.transcript("junk", [])
+        self.warm()
+        digest = studio_home.report(self.home.root)["digest"]
+        self.assertEqual((digest["sessions"], digest["calls"]), (1, 1))
+
     def test_a_failing_digest_leaves_the_queue(self):
         self.drafts["drafts"] = [{"name": "keep", "status": "open"}]
         with mock.patch.object(studio_home, "digest", side_effect=OSError("no index")):

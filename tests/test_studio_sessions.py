@@ -110,6 +110,14 @@ class OverviewTests(unittest.TestCase):
         warmed = sessions.overview(self.home.root, days=30, now=NOW)
         self.assertEqual((warmed["indexing"], warmed["pending"], len(warmed["sessions"])), (False, 0, 1))
 
+    def test_a_transcript_with_no_call_is_not_listed_or_counted(self):
+        self.files.write("busy", busy_session())
+        self.files.write("junk", [], raw_lines=["{not json", "null"])
+        self.files.write("waiting", [tx.prompt(0)])
+        found = self.overview()
+        self.assertEqual([row["session_id"] for row in found["sessions"]], ["busy"])
+        self.assertEqual(found["summary"]["sessions"], 1)
+
     def test_an_empty_home_answers_with_no_sessions(self):
         found = sessions.overview(self.home.root, days=30, now=NOW)
         self.assertEqual((found["sessions"], found["summary"]["median_context"], found["indexing"]),
