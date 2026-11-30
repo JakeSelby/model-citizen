@@ -4,7 +4,7 @@
   "native_type_projection": "labels-only",
   "generated_at": "2026-09-22",
   "next_ids": {
-    "bug": 190,
+    "bug": 193,
     "chore": 116,
     "decision": 15,
     "epic": 30,
@@ -9888,6 +9888,19 @@
       "type": "chore",
       "native_type": "Task",
       "artifact_path": "_bmad-output/implementation-artifacts/AH-C115.md",
+      "parent_bmad_id": null,
+      "parent_github_number": null,
+      "lifecycle": "active",
+      "provenance": "authored"
+    },
+    {
+      "bmad_id": "AH-B192",
+      "github_number": 1355,
+      "github_url": "https://github.com/JakeSelby/model-citizen/issues/1355",
+      "title": "CI: test and test-py39 fail because ubuntu-latest has no Python 3.9",
+      "type": "bug",
+      "native_type": "Bug",
+      "artifact_path": "_bmad-output/implementation-artifacts/AH-B192.md",
       "parent_bmad_id": null,
       "parent_github_number": null,
       "lifecycle": "active",
