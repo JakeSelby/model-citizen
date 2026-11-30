@@ -171,7 +171,15 @@ class ListenerScopeTests(PhoneTransportFixture):
             probe.close()
         if not address or address.startswith("127."):
             self.skipTest("no routable IPv4 address on this machine")
-        with self.assertRaises(ConnectionRefusedError):
+        # A control listener on the same address proves the route answers, so the Studio port's
+        # failure is the Studio's own: refused, or timed out where a host firewall drops the
+        # reset (macOS stealth mode) instead of sending it.
+        control = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.addCleanup(control.close)
+        control.bind((address, 0))
+        control.listen(1)
+        socket.create_connection((address, control.getsockname()[1]), timeout=2).close()
+        with self.assertRaises((ConnectionRefusedError, socket.timeout)):
             socket.create_connection((address, self.started["port"]), timeout=2).close()
         status, _, _ = self.via(self.started["port"], "GET", "/api/session",
                                 {"Host": self.record["host"]})
