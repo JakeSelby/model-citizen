@@ -1,5 +1,5 @@
 import { Badge, Button, Group, NativeSelect, Stack, Switch, Table, Text } from "@mantine/core";
-import type { ReactNode } from "react";
+import type { FocusEvent, ReactNode } from "react";
 
 import { EvidenceState } from "../components/StudioKit";
 import "./harness.css";
@@ -22,6 +22,13 @@ function InfoIcon() {
     strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
     <circle cx="12" cy="12" r="9" /><path d="M12 11v5" /><path d="M12 8h.01" />
   </svg>;
+}
+
+/** Brings a control that takes focus in a sideways-scrolled table wholly into view. Chrome leaves
+ *  a control it can show a sliver of where it is, so its focus ring would be clipped at the edge. */
+export function revealFocused(event: Pick<FocusEvent<HTMLElement>, "target" | "currentTarget">): void {
+  if (event.target === event.currentTarget) return;
+  event.target.scrollIntoView({ block: "nearest", inline: "nearest" });
 }
 
 /** An empty value reads as a dash, and as "not set" to a screen reader. */
@@ -64,7 +71,7 @@ export function SettingsTable({ caption, rows, fields, edits, onEdit, onDiscard,
     </div>
     <div className="harness-panel">
       <Table.ScrollContainer minWidth={640}
-        scrollAreaProps={{ type: "auto", offsetScrollbars: false, viewportProps: { role: "region", "aria-label": caption, tabIndex: 0 } }}>
+        scrollAreaProps={{ type: "auto", offsetScrollbars: false, viewportProps: { role: "region", "aria-label": caption, tabIndex: 0, onFocus: revealFocused } }}>
         <Table verticalSpacing="sm" aria-label={caption} className="data-table harness-table">
           <Table.Caption className="visually-hidden">{caption}</Table.Caption>
           <Table.Thead>
