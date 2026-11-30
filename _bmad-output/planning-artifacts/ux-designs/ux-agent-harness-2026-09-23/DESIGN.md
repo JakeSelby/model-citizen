@@ -3,7 +3,7 @@ name: Model Citizen
 description: A direct, inspectable harness with a clean, bright operational Studio.
 status: final
 created: 2026-09-23
-updated: 2026-09-27
+updated: 2026-11-30
 supersedes: ../ux-agent-harness-2026-09-19/DESIGN.md
 sources:
   - ../../prds/prd-agent-harness-2026-09-23/prd.md
@@ -210,6 +210,8 @@ components:
 ---
 
 > Current delivery assignments: [Delivery annotations — 2026-09-28](../../roadmap-2026-09-28.md). Earlier dates below remain historical.
+>
+> As built for v0.16.0: [Amendment — 2026-11-30: the as-built Studio](#amendment--2026-11-30-the-as-built-studio) supersedes the Studio navigation, pages and flows below.
 
 # Model Citizen design contract
 
@@ -447,3 +449,56 @@ Inter and JetBrains Mono are named first in their stacks, with system fallbacks.
 ### Implementation
 
 `studio/src/theme.ts` carries the accent, the type scale and the tighter spacing scale; `studio/src/styles.css` carries the tokens above, the shell, the hairline sections and the compact rows. The accessibility suite (#999) and the bundle budgets (#1000) hold unchanged.
+
+## Amendment — 2026-11-30: the as-built Studio
+
+This amendment records the Studio's navigation, page frame and component status as they ship in v0.16.0 (#1358). The 2026-10-06 amendment said "Only the look changes. Routes, data, workflows and product copy are as they were." That statement was superseded on 2026-10-15, when the Studio was rebuilt around the questions a user brings to it: the routes, the navigation and the page set changed, and the Hub, Configure, Library, Experiments, Reports, Activity and Setup pages were retired. The look chosen on 2026-10-06 (the shell dimensions, colour, type, density and hairline sections) is unchanged and still governs. The pages, flows and old addresses are in EXPERIENCE.md under the same date.
+
+### Navigation
+
+- A vertical navbar inside the 220 px static `AppShell`, rendered by `StudioNav` from one definition in `studio/src/navigation.ts`. Under the brand mark come Home and Sessions, ungrouped; then the **Harness** group (Rules, Stances, Skills, Hooks, Roles, Workflows, Sources), the **Operate** group (Routines, Changes) and the **Measure** group (Evals). Baseline is pinned to the foot of the nav, apart from the groups.
+- Each group is a labelled `role="group"`; each item is an icon and its label. The current page carries `aria-current="page"` and the accent wash. A sub-page, such as a run under `/evals/runs/` or the module browser under `/harness/sources/`, keeps its parent current.
+
+### Header
+
+- At least 52 px, as on 2026-10-06. On the left, the page title (the current nav label) over `Studio VERSION · Personal workspace / local`. On the right, the page's `citizen` command in monospace, the live-updates state (`Live`, `Connecting` or `Stale`) with Pause and Resume, the theme picker (system, light, dark), and a **Drafts** control that opens the drafts on Changes.
+- The command is the one the page's evidence comes from; a page with none of its own shows `citizen doctor`. The document title is `PAGE · Model Citizen Studio`, and a **Skip navigation** link precedes the nav.
+
+### Page frame
+
+- Every page opens on one `h1` and one muted line stating the question it answers. No breadcrumb row; the header already names the page.
+- **The two-tab Harness frame.** All seven Harness pages share `HarnessFrame` (`studio/src/harness/HarnessPage.tsx`). Two tabs, **Efficacy** (the default) and **Settings**, each tab label carrying a one-line summary under its name; `?tab=settings` selects Settings. Hooks adds a third tab, **Safety log**, at `?tab=log`.
+  - Efficacy is a table captioned `PAGE: efficacy by setting period`, one row group per item and one row per setting period, with a note under it on how periods split. With no periods it reads `No measurement periods yet`.
+  - Settings is a table captioned `PAGE: settings`. An edited row reads `Draft, not applied`; the footer counts the changes in the draft and holds the draft picker (**Save into draft**) and the send action. A save answers `Saved to draft NAME. Nothing is live until you apply it.` with a link to the draft in Changes. No Settings control looks as though it changes live state.
+- **The attention queue.** Home stacks three sections in one column: the **Last 24 hours** digest strip, the **Needs you** queue and **Projection drift**.
+  - The digest strip is four linked figures (sessions, spend, median context per call, calls past the context limit), each with a label, a value and a detail line; a figure past its line is marked.
+  - The queue is a compact table with Urgency, What and Action columns: at most five rows, most pressing first. Urgency is a text badge (`Act now`, `Worth a look`, `When you can`), with colour as reinforcement only. Each row names its source and carries exactly one action button. Sources still being read or that failed are named in a status line under the table; an empty queue reads `Nothing needs you`.
+  - Projection drift carries a literal state badge (`Current`, `Drifted`, `Still checking`, `Unavailable`) and, when drifted, the governed repair command.
+- The Hub's number strip of 2026-10-06 is retired with the Hub. The installed system, doctor checks, projection drift and release line now open Baseline under **What you have now**.
+
+### Component status
+
+Status as built in v0.16.0 for the Studio rows of the Components table. The rows above keep their original status text as the record of the 2026-09-23 design.
+
+| Component | Status in v0.16.0 | As built |
+|---|---|---|
+| studio-navigation | Retired | The horizontal Hub, Configure, Experiments, Reports, Activity bar is replaced by the grouped vertical navbar, `StudioNav`. |
+| studio-panel | Superseded | Pages use the 2026-10-06 hairline sections rather than raised bordered panels. |
+| status-badge | Built | `StatusBadge` in `studio/src/components/StudioKit.tsx`, and Mantine `Badge` with literal text for urgency, drift and routine states. |
+| report-card | Not built as specified | Home's digest figure carries a label, value, detail line and drill-down link; no figure carries counts, window, provenance class or snapshot ID. |
+| ai-overview-card | Retired | Retired with the Hub. The AI overview (#1275) is deferred to v0.17.0 and re-homed to Home. |
+| ai-settings-form | Deferred | Goes with the AI overview, #1275. |
+| investigation-row | Deferred | Goes with the AI overview, #1275. |
+| notification-row | Not built | Transient confirmations are toasts from `ToastProvider`; no persistent notification list ships. |
+| draft-workspace | Built, renamed | The draft editor on Changes (`/changes#drafts`), with the draft's identity, checkpoints and `Nothing applied`. |
+| module-editor | Built | `ModuleEditor`: lint, context budget and projection preview, saved explicitly. |
+| governed-action-review | Built, renamed | **Review draft** on Changes (`DraftApply`): changed files and keys, checks, exact commands, then a typed-name confirmation before **Apply NAME**. |
+| evidence-chart | Built | Local SVG charts on a session's page and on Trends, each with an accessible name; Trends pairs each chart with its table, and the session page pairs its chart with a per-turn table. |
+| run-console | Built | The run console on the Experiments tab of Evals: suite, status, exact command, a progress bar with `N of M completed`, **Pause updates** with the queued count and **Cancel**; the full record is the run detail page. |
+| progress-indicator | Built | Mantine `Progress` in the run console (with its completed count in text), native acceptance and the selection panel's context budget. |
+| comparison-report | Built, renamed | The **Compare two runs, paired by task.** panel on the Experiments tab of Evals. |
+| proposal-card | Retired from v0.16.0 | Stance proposals and `Try in draft` are #996, planned for v0.18.0. |
+| activity-row | Retired as a page | The Activity page is retired; its rows live on as the entries of the Hooks Safety log, where an apply is rolled back. |
+| studio-dialog | Not built | No Modal or Drawer ships; governed confirmations are inline typed-name fields beside their action. |
+
+The rebuild added components the 2026-09-23 table does not name: the Harness frame (`HarnessFrame`, `EfficacyTable`, `SettingsTable`), the draft picker (`DraftPicker`), Home's `DigestStrip`, `AttentionQueue` and `DriftSection`, the context charts on Sessions, and the header's page command. They follow the 2026-10-06 visual rules.
