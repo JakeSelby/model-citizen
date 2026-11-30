@@ -14,7 +14,7 @@ import { loadOverview } from "../overview/api";
 import { attentionCount, type Overview } from "../overview/model";
 import { afterApply, beginSetup, loadStatus, saveIdentity } from "./flow";
 import {
-  doctorPassed, errorMessage, FIRST_RUN_DRAFT, liveChangeNotice, nextStep, resumeStep, stepReachable,
+  checkEndedMessage, doctorPassed, errorMessage, FIRST_RUN_DRAFT, liveChangeNotice, nextStep, resumeStep, stepReachable,
   type FirstRunStatus, type StepId,
 } from "./model";
 import "./firstrun.css";
@@ -99,7 +99,7 @@ export function DoneSummary({ status, overview }: { status: FirstRunStatus; over
     <Stack gap="md">
       <Alert color={passed ? "teal" : "yellow"} title={passed ? "Setup applied and the doctor checks passed" : "Setup applied; the doctor has items to review"}>
         Draft {status.draft_name} was applied
-        {status.applied.revision ? ` at ${status.applied.revision.slice(0, 12)}` : ""}. Activity records the governed decision.
+        {status.applied.revision ? ` at ${status.applied.revision.slice(0, 12)}` : ""}. The Hooks Safety log records the governed decision.
       </Alert>
       <HealthSummary overview={overview} />
       <Group>
@@ -215,7 +215,7 @@ function CheckStep({ onDone }: { onDone: () => void }) {
         if (events.some(streamComplete) || terminal(current.run.status)) break;
         await new Promise((resolve) => setTimeout(resolve, POLL_MS));
       }
-      setMessage(current.run.status === "succeeded" ? "The free check passed." : `The free check ended ${current.run.status}. Read its findings in Experiments.`);
+      setMessage(checkEndedMessage(current.run.status));
     } catch (reason) {
       setMessage(reason instanceof Error ? reason.message : "The check could not start.");
     }

@@ -198,7 +198,7 @@ export function LibraryPage() {
     <Stack gap="xl">
       <Group align="flex-end" className="page-heading" justify="space-between">
         <div>
-          <Text className="eyebrow">Studio / Library</Text>
+          <Text className="eyebrow">Sources / Module browser</Text>
           <Title order={1}>Every module, from source to runtime.</Title>
           <Text c="dimmed" mt="xs">Inspect ownership, selection provenance, projections, and static context cost.</Text>
         </div>

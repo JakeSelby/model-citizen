@@ -86,6 +86,11 @@ export function liveChangeNotice(status: FirstRunStatus): string {
     : "Nothing changes live until you review and apply.";
 }
 
+/** What the guide says when its free check stops; findings are read on the Evals page. */
+export function checkEndedMessage(status: string): string {
+  return status === "succeeded" ? "The free check passed." : `The free check ended ${status}. Read its findings in Evals.`;
+}
+
 export function doctorPassed(status: FirstRunStatus): boolean {
   return status.state === "complete" && status.applied.doctor === "passed";
 }
