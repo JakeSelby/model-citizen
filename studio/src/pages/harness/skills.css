@@ -48,13 +48,5 @@
   color: var(--studio-ink-secondary);
 }
 
-/* Both tables: when a table is wider than its panel, a shade on the clipped edge says it scrolls.
-   The covers travel with the content and hide the shade once that edge is reached. */
-.skills-page .harness-panel .mantine-ScrollArea-viewport {
-  background:
-    linear-gradient(to left, var(--studio-surface-raised) 40%, transparent) right center / var(--studio-space-10) 100% no-repeat local,
-    linear-gradient(to left, color-mix(in srgb, var(--studio-ink-primary) 14%, transparent), transparent) right center / var(--studio-space-3) 100% no-repeat scroll;
-}
-
 /* The Load select keeps its longest option whole when a phone narrows the column. */
 .skills-page table[aria-label="Skills: settings"] select { min-width: calc(var(--studio-space-10) * 2.5); }
