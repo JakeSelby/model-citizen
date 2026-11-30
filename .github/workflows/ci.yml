@@ -32,7 +32,7 @@ jobs:
       # Advisory: this job is deliberately absent from the branch ruleset's required checks
       # while it is decided whether a red tier may block a freeze. The credential probe is left
       # out because this runner holds no client credential; it belongs on the host that will run
-      # a qualification round. It runs the runner's system Python, as `test` does; `test-py39`
+      # a qualification round. It runs the runner's system Python; `test-py39`
       # holds the 3.9 floor.
       - name: Deterministic pre-qualification checks
         run: python3 scripts/smoke_tier.py --skip credentials
@@ -61,8 +61,8 @@ jobs:
         with:
           fetch-depth: 0
       # The floor parse runs under a real 3.9: a newer parser honours `feature_version` only in
-      # part (3.12's f-string grammar ignores it). The interpreter stays off PATH, so the steps
-      # below still run the runner's system Python.
+      # part (3.12's f-string grammar ignores it). The interpreter stays off PATH, so it runs
+      # this one step only.
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         id: floor
         with:
@@ -72,6 +72,11 @@ jobs:
         env:
           FLOOR_PYTHON: ${{ steps.floor.outputs.python-path }}
         run: '"$FLOOR_PYTHON" -m unittest tests.test_python_floor -v'
+      # The pinned image's own Python is 3.12. The rest of the job runs on the newest stable
+      # release instead, so the suite keeps its run on a current Python beside the 3.9 floor.
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.x"
       - name: Unit tests
         run: python3 -m unittest discover -s tests -v
       - name: Static context figure has not grown unexplained

@@ -106,6 +106,13 @@ class FloorJobTests(unittest.TestCase):
                 _, job = self.job(name)
                 self.assertRegex(job, r"(?m)^    runs-on: ubuntu-\d\d\.\d\d$")
 
+    def test_the_required_job_runs_the_suite_on_a_current_python(self):
+        # The pinned image's system Python is old; the suite has to run on a current one too.
+        _, job = self.job("test")
+        current = job.index('          python-version: "3.x"\n')
+        self.assertLess(job.index("tests.test_python_floor"), current)
+        self.assertLess(current, job.index("name: Unit tests"))
+
     def test_the_interpreter_action_is_pinned_by_full_sha(self):
         _, job = self.job()
         self.assertRegex(job, r"(?m)^      - uses: actions/setup-python@[0-9a-f]{40} # v\d")
