@@ -307,7 +307,8 @@ class SessionBoundary(ShellE2E):
         alert = "document.querySelector('[role=alert]')?.innerText ?? ''"
         self.wait("(%s).includes('The baseline was not recorded')" % alert,
                   "the refused record showed no alert", seconds=60)
-        self.assertIn("unauthorized", self.js(alert))
+        self.assertIn("no longer signed in to the Studio", self.js(alert))
+        self.assertNotIn("unauthorized", self.js(alert))
         self.assertFalse(self.baselines_file().exists(), "a refused record wrote a baseline")
         status, document = self.api("GET", "/api/baseline")
         self.assertEqual((status, document["baselines"]), (200, []))
@@ -319,7 +320,9 @@ class SessionBoundary(ShellE2E):
         self.drop_session()
         self.nav("Home")
         self.wait("__has('Home could not be read')", "Home showed no read error", seconds=60)
-        self.assertIn("unauthorized", self.js("document.querySelector('main').innerText"))
+        self.assertIn("no longer signed in to the Studio",
+                      self.js("document.querySelector('main').innerText"))
+        self.assertNotIn("unauthorized", self.js("document.querySelector('main').innerText"))
         self.restore_session()
         self.click("Try again")
         self.wait("document.querySelector('.home-digest') !== null || __has('Nothing needs you')"
@@ -787,7 +790,9 @@ class SessionsPaths(ShellE2E):
         self.js("location.hash = '#/sessions/bad%20id!'")
         self.wait("__has('The session could not be read')", "a malformed id showed no error",
                   seconds=60)
-        self.assertIn("invalid_request", self.js("document.querySelector('[data-state=error]').innerText"))
+        shown = self.js("document.querySelector('[data-state=error]').innerText")
+        self.assertIn("This address does not name a session", shown)
+        self.assertNotIn("invalid_request", shown)
 
 
 # ------------------------------------------------------------------------------------------
@@ -987,7 +992,9 @@ class BaselinePaths(ShellE2E):
         self.click("Record baseline")
         self.wait("__has('The baseline was not recorded')", "the server's refusal was not shown",
                   seconds=60)
-        self.assertIn("invalid_request", self.js("document.querySelector('main [role=alert]').innerText"))
+        shown = self.js("document.querySelector('main [role=alert]').innerText")
+        self.assertIn("The Studio refused the label", shown)
+        self.assertNotIn("invalid_request", shown)
         self.assertFalse(self.baselines_file().exists(), "a refused label recorded a baseline")
         self.assertTrue(self.js("__has('No baseline recorded yet')"))
 

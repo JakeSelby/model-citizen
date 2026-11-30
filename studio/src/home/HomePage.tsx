@@ -6,6 +6,7 @@ import { useEffect } from "react";
 import { Link, useLocation } from "react-router-dom";
 
 import { CommandChip, EvidenceState } from "../components/StudioKit";
+import { refusalText } from "../shell/refusals";
 import "../harness/harness.css";
 import { homeQuery, type AttentionItem, type Digest, type Drift, type HomeReport, type Queue } from "./api";
 import { digestFigures, failedSources, pendingSources, SEVERITY_COLORS, SEVERITY_LABELS, shownItems, SOURCE_LABELS } from "./model";
@@ -137,7 +138,7 @@ export function HomePage() {
     </EvidenceState>}
     {home.isError && <EvidenceState kind="error" title="Home could not be read"
       action={<Button onClick={() => { void home.refetch(); }} size="compact-sm" variant="default">Try again</Button>}>
-      {home.error.message}
+      {refusalText(home.error)}
     </EvidenceState>}
     {home.data && <HomeView report={home.data} />}
   </Stack>;

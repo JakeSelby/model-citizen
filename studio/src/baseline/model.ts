@@ -80,3 +80,8 @@ export function recordedAt(ts: string): string {
   const match = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})/.exec(ts);
   return match ? `${match[1]} ${match[2]} UTC` : ts;
 }
+
+/** Why the server refused a record the page let through: only its label can be wrong. */
+export const RECORD_REFUSALS: Record<string, string> = {
+  invalid_request: `The Studio refused the label: use up to ${LABEL_MAX} printable characters, with no line or paragraph separators, then record again.`,
+};

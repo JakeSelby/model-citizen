@@ -5,11 +5,12 @@ import { useQuery } from "@tanstack/react-query";
 import { Link, useParams } from "react-router-dom";
 
 import { EvidenceState } from "../../components/StudioKit";
+import { refusalText } from "../../shell/refusals";
 import "../../harness/harness.css";
 import { ContextPerCall } from "./ContextCharts";
 import { BandBadge, Figure, Observed, ResetEvents } from "./SessionsPage";
 import {
-  OBSERVED, UnknownSession, count, dollars, sessionQuery, share, tokens, type SessionDetail, type TurnRow,
+  OBSERVED, SESSION_REFUSALS, UnknownSession, count, dollars, sessionQuery, share, tokens, type SessionDetail, type TurnRow,
 } from "./sessionsModel";
 
 /** The costliest turns first, so the expensive part of a long session is on top. */
@@ -107,7 +108,7 @@ export function SessionDetailPage() {
       ? <EvidenceState kind="empty" title="No such session">
         No transcript is named <Code>{session}</Code>. <Anchor component={Link} to="/sessions">Back to Sessions</Anchor>
       </EvidenceState>
-      : <EvidenceState kind="error" title="The session could not be read">{query.error.message}</EvidenceState>;
+      : <EvidenceState kind="error" title="The session could not be read">{refusalText(query.error, SESSION_REFUSALS)}</EvidenceState>;
   }
   return <SessionDetailView detail={query.data} />;
 }

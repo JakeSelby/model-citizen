@@ -187,3 +187,8 @@ export function headline(summary: SessionsSummary, lines: ContextLines): string 
   const relation = summary.median_context > lines.warn ? "above" : "under";
   return `Your median call carried ${tokens(summary.median_context)} tokens of context, ${relation} your ${tokens(lines.warn)} line.`;
 }
+
+/** Why a session could not be read, for a code the route answers with. */
+export const SESSION_REFUSALS: Record<string, string> = {
+  invalid_request: "This address does not name a session: a session ID is letters, numbers, dots, dashes and underscores. Open the session from the Sessions list.",
+};

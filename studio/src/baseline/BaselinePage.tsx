@@ -6,13 +6,14 @@ import { useState, type ReactNode } from "react";
 import { Link, useLocation } from "react-router-dom";
 
 import { EvidenceState } from "../components/StudioKit";
+import { refusalText } from "../shell/refusals";
 import { FirstRunPage } from "../firstrun/FirstRunPage";
 import { loadOverview } from "../overview/api";
 import { SystemSummary } from "../overview/SystemSummary";
 import "../harness/harness.css";
 import { baselineQuery, recordBaseline } from "./api";
 import {
-  FIRST_RUN_HREF, LABEL_MAX, baselineSummary, labelProblem, recordedAt, settingText, showsFirstRun, sortedEntries,
+  FIRST_RUN_HREF, LABEL_MAX, RECORD_REFUSALS, baselineSummary, labelProblem, recordedAt, settingText, showsFirstRun, sortedEntries,
   type BaselineCurrent, type BaselineResponse, type RecordedBaseline,
 } from "./model";
 
@@ -188,9 +189,9 @@ export function BaselinePage() {
   });
   if (showsFirstRun(location.search)) return <FirstRunGuide />;
   if (query.isPending) return <EvidenceState kind="loading" title="Reading what you have">Config and plugins are read from this machine.</EvidenceState>;
-  if (query.isError) return <EvidenceState kind="error" title="Baseline could not be read">{query.error.message}</EvidenceState>;
+  if (query.isError) return <EvidenceState kind="error" title="Baseline could not be read">{refusalText(query.error)}</EvidenceState>;
   return <BaselineView data={query.data} label={label} onLabel={setLabel} onRecord={() => record.mutate()}
-    recording={record.isPending} error={record.error?.message ?? ""} installed={<InstalledSystem />} />;
+    recording={record.isPending} error={record.error ? refusalText(record.error, RECORD_REFUSALS) : ""} installed={<InstalledSystem />} />;
 }
 
 /** The installed-system summary, read from the overview route. */
