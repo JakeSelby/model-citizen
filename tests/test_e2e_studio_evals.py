@@ -740,6 +740,10 @@ class HistoryAndCompareFlows(EvalsE2E):
             "status": "failed", "created_from": None, "created_to": None, "min_cost_usd": None,
             "max_cost_usd": None, "min_duration_ms": None, "max_duration_ms": None})
         self.assertEqual((status, page["items"]), (200, []))
+        self.wait("__panel(%s).innerText.includes('No runs match these filters')" % json.dumps(HISTORY),
+                  "a filter matching nothing showed no empty-state line", seconds=60)
+        self.assertIn("No recorded run has suite live-replay, status failed.",
+                      self.panel_text(HISTORY))
         self.assertIsNone(self.js("__buttonIn(%s, 'Load more')?.textContent ?? null"
                                   % json.dumps(HISTORY)))
         # Clearing both brings every run back; a date range before any run lists none.

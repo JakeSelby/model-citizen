@@ -93,6 +93,23 @@ export const emptyFilters: HistoryFilters = {
   min_cost_usd: null, max_cost_usd: null, min_duration_ms: null, max_duration_ms: null,
 };
 
+const FILTER_WORDS: Array<[keyof HistoryFilters, string]> = [
+  ["suite_id", "suite"], ["target", "target"], ["status", "status"], ["created_from", "from"], ["created_to", "to"],
+  ["min_cost_usd", "minimum cost $"], ["max_cost_usd", "maximum cost $"],
+  ["min_duration_ms", "minimum duration ms"], ["max_duration_ms", "maximum duration ms"],
+];
+
+/** What an empty history says: that nothing is recorded yet, or which filters matched nothing. */
+export function emptyHistory(filters: HistoryFilters): { title: string; detail: string } {
+  const named = FILTER_WORDS.filter(([key]) => filters[key] !== null && filters[key] !== "")
+    .map(([key, word]) => word.endsWith("$") ? `${word}${filters[key]}` : `${word} ${filters[key]}`);
+  if (!named.length) return { title: "No runs recorded yet", detail: "Each suite, replay or evaluation you start is listed here." };
+  return {
+    title: "No runs match these filters",
+    detail: `No recorded run has ${named.join(", ")}. Clear a filter to see more.`,
+  };
+}
+
 /** The first eight characters of a run id, as the history shows it beside the full id. */
 export function shortRunId(runId: string): string {
   return runId.slice(0, 8);

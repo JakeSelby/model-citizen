@@ -8,7 +8,7 @@ import { EvidenceState, StatusBadge } from "../../components/StudioKit";
 import { useLiveUpdates } from "../../live/LiveUpdates";
 import { loadHistory } from "./api";
 import {
-  comparable, displayUnknown, emptyFilters, shortRunId, type HistoryFilters, type HistoryPage, type RunSummary,
+  comparable, displayUnknown, emptyFilters, emptyHistory, shortRunId, type HistoryFilters, type HistoryPage, type RunSummary,
 } from "./model";
 
 export type UseInCompare = (side: "base" | "candidate", runId: string) => void;
@@ -139,7 +139,8 @@ export function RunHistoryPanel({ onUse }: { onUse?: UseInCompare } = {}) {
       </div>
       {error && <EvidenceState kind="error" title="History unavailable">{error}</EvidenceState>}
       {!page && !error && <EvidenceState kind="loading" title="Loading history">Reading the rebuildable index.</EvidenceState>}
-      {page && <ScrollArea type="auto" viewportProps={{ role: "region", "aria-label": "Run history", tabIndex: 0 }}>
+      {page && !page.items.length && <EvidenceState kind="empty" title={emptyHistory(filters).title}>{emptyHistory(filters).detail}</EvidenceState>}
+      {page && page.items.length > 0 && <ScrollArea type="auto" viewportProps={{ role: "region", "aria-label": "Run history", tabIndex: 0 }}>
         <RunHistoryTable items={page.items} onUse={onUse} /></ScrollArea>}
       {page?.next_cursor && <Button variant="default" onClick={() => void loadMore()}>Load more</Button>}
     </Stack>
