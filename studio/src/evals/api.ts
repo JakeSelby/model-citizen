@@ -36,6 +36,8 @@ export const evalsQueries = {
     queryKey: ["evals", "auto-trim", days] as const,
     queryFn: ({ signal }: { signal?: AbortSignal }) => get<AutoTrim>(`/api/evals/auto-trim?days=${days}`, signal),
     staleTime: 30_000,
+    // While the transcript index is still reading, ask again until it reports its final figures.
+    refetchInterval: (query: { state: { data?: AutoTrim } }) => autoTrimPoll(query.state.data),
   }),
   trends: () => ({
     queryKey: ["evals", "trends"] as const,
@@ -43,6 +45,11 @@ export const evalsQueries = {
     staleTime: 60_000,
   }),
 };
+
+/** How soon to read the auto-trim reading again: every two seconds while it is still indexing. */
+export function autoTrimPoll(data: AutoTrim | undefined): number | false {
+  return data && (data.state === "indexing" || data.indexing) ? 2_000 : false;
+}
 
 export const usePreregistrations = () => useQuery(evalsQueries.preregistrations());
 // A tab's readings load when it is first opened; the Experiments tab never waits on them.
