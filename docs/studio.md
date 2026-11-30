@@ -60,33 +60,53 @@ command, the command its evidence comes from, so every page can be repeated in a
   item in the queue carries one action. A drift fix goes through a reviewed `citizen sync --dry-run`
   on Changes first; Home updates and syncs nothing by itself. On a fresh install it offers the
   guided first run.
+
+  ![Home: the last day's sessions, spend and context, and a queue of what needs you, each item with one action](images/studio/home.png)
 - **Sessions** (`/#/sessions`, `citizen sessions list`): what each session cost and how much context
   it carried, against your context stance, with the top sessions, context per call, and each
   auto-trim, compaction and harness reseed. A session's detail is at `/#/sessions/SESSION`. Costs
   come from the local [usage ledger](usage.md).
+
+  ![Sessions: spend, cost per turn and context per call against the 160k and 400k lines, with each compaction and reseed](images/studio/sessions.png)
 - **Harness**: seven pages, one per part of the harness. Each opens on **Efficacy**, its rows
   stamped with the setting in effect at the time (see [Setting periods](#setting-periods)), and
   has a **Settings** tab whose edits go into a draft, never live.
   - **Rules** (`/#/harness/rules`, `citizen usage --rules`): guidance the model reads every
     session, measured against the setting that was in effect, with [rule health](#rule-health).
+
+    ![Rules on its Efficacy tab: each rule's sessions, detector hits and context tokens, before and after the setting that was in effect](images/studio/rules.png)
+
+    ![Rules on its Settings tab: each rule's switch, the layer that set it, its context cost and when it last changed](images/studio/rules-settings.png)
   - **Stances** (`/#/harness/stances`, `citizen stances`): one variant per stance, and its
     efficacy against the variant that was in effect.
+
+    ![Stances on its Efficacy tab: each stance's variant, sessions, output tokens and cache-read share per setting period](images/studio/stances.png)
   - **Skills** (`/#/harness/skills`, `citizen harness skills`): which skills each session loaded,
     and which it actually invoked.
+
+    ![Skills on its Efficacy tab: sessions read, skills loaded and invoked, and description tokens per skill](images/studio/skills.png)
   - **Hooks** (`/#/harness/hooks`, `citizen activity`): guardrails that run outside the model,
     which are firing, failing or silent. A hook's detail is at `/#/harness/hooks/HOOK`. Its third
     tab, `?tab=log`, is the log: blocked, asked and warned actions worst first, then hook
     decisions and governed changes newest first, as `citizen activity` queries them. An apply's
     entry there is where it is rolled back.
+
+    ![Hooks on its Efficacy tab: each hook's fires, blocks, warnings and errors, and whether it is live or silent](images/studio/hooks.png)
   - **Roles** (`/#/harness/roles`, `citizen usage --by role`): which roles spawned, at what tier
     and effort, what they cost, and how often they ran past their budget.
+
+    ![Roles on its Efficacy tab: each role's spawns, model and effort, cost percentiles and over-budget share](images/studio/roles.png)
   - **Workflows** (`/#/harness/workflows`, `citizen usage --by role`): how many workflow runs there
     were, how many agents each started, and what they cost.
+
+    ![Workflows on its Efficacy tab: Workflow-tool runs, agents per run and cost per run](images/studio/workflows.png)
   - **Sources** (`/#/harness/sources`, `citizen catalog --library`): where everything that loads
     comes from, against the harness version in effect. Its module browser,
     `/#/harness/sources/modules`, lists every module with its root, manifest, state, the layer that
     switched it on or off, the files it projects for Claude Code and Codex, and its token cost. A
     module whose name collides with a core module is flagged, and a fork shows its core original.
+
+    ![Sources on its Efficacy tab: each source's sessions, tokens per session and module count against the harness version in effect](images/studio/sources.png)
 - **Routines** (`/#/routines`, `citizen studio routine list`): checks that run on a schedule on this
   Mac, and how their last runs went. A routine reads and never changes your setup. Two ship: the
   daily rule adherence audit, which reads new transcripts with the rule detectors and makes no
@@ -96,16 +116,24 @@ command, the command its evidence comes from, so every page can be repeated in a
   or it is overdue. The unit tests drive a fake `launchctl`; with `STUDIO_LAUNCHD_LIVE=1` on macOS,
   `tests/test_studio_routines_launchd_live.py` loads a disposable agent into launchd, waits for it
   to fire and removes it.
+
+  ![Routines: the hook liveness check and the rule adherence audit, their schedules, last runs and run history](images/studio/routines.png)
 - **Changes** (`/#/changes`, `citizen draft list`): every draft, waiting or applied, with the
   history of applies and rollbacks, the draft editor, review, apply and roll back. Nothing applies
   until you approve it. See [Drafts](#drafts).
+
+  ![Changes: a draft waiting for a test, the history of applies and rollbacks, and the draft editor](images/studio/changes.png)
 - **Evals** (`/#/evals`, `citizen runs history`): three tabs. **Experiments** runs suites and keeps
   their history (see [Runs](#runs)); a run's detail is at `/#/evals/runs/RUN_ID`. **Before and
   after** shows what each setting change did, period against period. **Runtime qualification**
   lists the native qualification records the compatibility catalog validates. [Trends](#trends)
   are at `/#/evals/trends` (`citizen reports trends`).
+
+  ![Evals on its Experiments tab: the pre-registered experiments and the free local suites](images/studio/evals.png)
 - **Baseline** (`/#/baseline`, `citizen baseline show`), pinned to the foot of the nav: what you
   have now and the baselines you recorded. See [Baseline](#baseline).
+
+  ![Baseline: the installed version, doctor checks, projection drift and the stance variants you already run](images/studio/baseline.png)
 
 An old address from before this layout, such as `/#/library` or `/#/reports/rules`, still opens its
 page, keeping its query. Any other unknown address opens Home.

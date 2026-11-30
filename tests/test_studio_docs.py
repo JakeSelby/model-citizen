@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Every `citizen` command the Studio guide names exists, with every flag it shows."""
 import argparse
+import ast
 import importlib.machinery
 import importlib.util
 import itertools
@@ -13,6 +14,11 @@ import test_doc_links
 
 REPO = Path(__file__).resolve().parent.parent
 GUIDE = REPO / "docs" / "studio.md"
+IMAGES = REPO / "docs" / "images" / "studio"
+NAVIGATION = REPO / "studio" / "src" / "navigation.ts"
+CAPTURE = Path(__file__).resolve().parent / "test_e2e_studio_screenshots.py"
+NAV_ITEM = re.compile(r'\{ key: "([a-z-]+)", label: "[^"]+", path: "([^"]+)" \}')
+IMAGE = re.compile(r"!\[([^\]]*)\]\(([^)\s]+)\)")
 
 loader = importlib.machinery.SourceFileLoader("harness_cli_for_studio_docs",
                                               str(REPO / "bin" / "harness"))
@@ -236,6 +242,114 @@ class StudioGuideCommandTests(unittest.TestCase):
             with self.subTest(target=target):
                 dest = (GUIDE.parent / path) if path else GUIDE
                 self.assertIn(anchor, test_doc_links.anchors(dest.read_text()))
+
+
+def navigation(source):
+    """Every page of the Studio's nav as ``(key, path)``, groups then foot, in order."""
+    return NAV_ITEM.findall(source)
+
+
+def captured_pages(source):
+    """The capture module's ``PAGES`` as ``(name, route)``, read without importing it."""
+    for node in ast.parse(source).body:
+        if isinstance(node, ast.Assign) and [getattr(t, "id", None) for t in node.targets] == ["PAGES"]:
+            return [(name, route) for name, route, _label, _ready in ast.literal_eval(node.value)]
+    raise AssertionError("the capture module defines no PAGES")
+
+
+def screenshot_problems(guide, images, nav, pages):
+    """What is wrong between the guide's images, the image folder's ``images`` (file names),
+    the navigation's ``(key, path)`` pages and the capture's ``(name, route)`` pages."""
+    found = []
+    shown = []
+    for alt, target in IMAGE.findall(guide):
+        if not target.startswith("images/studio/"):
+            continue
+        name = target[len("images/studio/"):]
+        shown.append(name)
+        if not alt.strip():
+            found.append("%s has no alt text" % target)
+        if name not in images:
+            found.append("%s does not exist" % target)
+    for name in sorted(set(images) - set(shown)):
+        found.append("images/studio/%s is not referenced by the guide" % name)
+    for key, _path in nav:
+        if key + ".png" not in shown:
+            found.append("page %s has no screenshot in the guide" % key)
+    expected = [(key, "#" + path) for key, path in nav]
+    plain = [page for page in pages if not page[1].endswith("?tab=settings")]
+    if plain != expected:
+        found.append("the capture's pages %r are not the navigation's %r" % (plain, expected))
+    for name, route in pages:
+        if route.endswith("?tab=settings") and (
+                not name.endswith("-settings")
+                or (name[:-len("-settings")], route[:-len("?tab=settings")]) not in expected):
+            found.append("settings capture %s is not a navigation page's Settings tab" % name)
+    captured = sorted(name + ".png" for name, _route in pages)
+    if captured != sorted(images):
+        found.append("the capture writes %r, the folder holds %r" % (captured, sorted(images)))
+    return found
+
+
+class StudioGuideScreenshotTests(unittest.TestCase):
+    """The guide's screenshots match the navigation and the capture that produces them.
+
+    Images are not byte-compared with a fresh capture: Chrome renders differently per platform.
+    """
+
+    NAV = [("home", "/home"), ("rules", "/harness/rules")]
+    PAGES = [("home", "#/home"), ("rules", "#/harness/rules"),
+             ("rules-settings", "#/harness/rules?tab=settings")]
+    IMAGES = ["home.png", "rules.png", "rules-settings.png"]
+    GUIDE = ("![Home: the queue](images/studio/home.png)\n"
+             "![Rules: efficacy](images/studio/rules.png)\n"
+             "![Rules: settings](images/studio/rules-settings.png)\n")
+
+    def test_the_guide_the_folder_the_navigation_and_the_capture_agree(self):
+        nav = navigation(NAVIGATION.read_text(encoding="utf-8"))
+        self.assertGreaterEqual(len(nav), 13)
+        self.assertEqual(nav[0], ("home", "/home"))
+        self.assertEqual(nav[-1], ("baseline", "/baseline"))
+        pages = captured_pages(CAPTURE.read_text(encoding="utf-8"))
+        images = sorted(path.name for path in IMAGES.iterdir())
+        self.assertEqual(screenshot_problems(GUIDE.read_text(encoding="utf-8"), images, nav, pages),
+                         [])
+        for name in images:
+            self.assertTrue((IMAGES / name).read_bytes().startswith(b"\x89PNG\r\n\x1a\n"), name)
+
+    def test_the_fixture_agrees(self):
+        self.assertEqual(screenshot_problems(self.GUIDE, self.IMAGES, self.NAV, self.PAGES), [])
+
+    def test_a_new_page_without_a_screenshot_fails(self):
+        nav = self.NAV + [("evals", "/evals")]
+        self.assertEqual(screenshot_problems(self.GUIDE, self.IMAGES, nav, self.PAGES), [
+            "page evals has no screenshot in the guide",
+            "the capture's pages %r are not the navigation's %r"
+            % ([("home", "#/home"), ("rules", "#/harness/rules")],
+               [("home", "#/home"), ("rules", "#/harness/rules"), ("evals", "#/evals")]),
+        ])
+
+    def test_a_missing_unreferenced_or_unlabelled_image_fails(self):
+        guide = self.GUIDE.replace("![Home: the queue]", "![]") + "![Gone](images/studio/gone.png)\n"
+        images = self.IMAGES + ["stray.png"]
+        self.assertEqual(screenshot_problems(guide, images, self.NAV, self.PAGES), [
+            "images/studio/home.png has no alt text",
+            "images/studio/gone.png does not exist",
+            "images/studio/stray.png is not referenced by the guide",
+            "the capture writes %r, the folder holds %r"
+            % (sorted(self.IMAGES), sorted(images)),
+        ])
+
+    def test_a_settings_capture_must_be_a_navigation_pages_tab(self):
+        pages = self.PAGES + [("hooks-settings", "#/harness/hooks?tab=settings")]
+        self.assertIn("settings capture hooks-settings is not a navigation page's Settings tab",
+                      screenshot_problems(self.GUIDE, self.IMAGES, self.NAV, pages))
+
+    def test_the_capture_module_is_read_without_importing_it(self):
+        self.assertEqual(captured_pages('PAGES = (("home", "#/home", "Home", "x"),)\n'),
+                         [("home", "#/home")])
+        with self.assertRaises(AssertionError):
+            captured_pages("OTHER = ()\n")
 
 
 if __name__ == "__main__":

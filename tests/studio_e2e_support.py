@@ -21,6 +21,7 @@ test instead of skipping it, so a runner image without Chrome cannot pass the jo
 """
 from __future__ import annotations
 
+import base64
 import http.client
 import json
 import os
@@ -31,6 +32,7 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+import zlib
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -81,6 +83,42 @@ globalThis.__click = (text) => {
 };
 globalThis.__has = (text) => document.body.textContent.includes(text);
 """
+
+
+# A rendered page is settled when nothing is loading, it has a heading, and its text and ink read
+# the same on two polls in a row.
+SETTLED = ("(() => { const busy = document.querySelector('[aria-busy=true], .mantine-Loader-root');"
+           " const heading = document.querySelector('main h1');"
+           " const text = document.documentElement.dataset.mantineColorScheme"
+           " + (heading ? heading.textContent : '') + document.body.innerText;"
+           " const stable = text === globalThis.__settledText;"
+           " globalThis.__settledText = text;"
+           " return !busy && heading !== null && stable; })()")
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+# Every chunk ``recompress_png`` carries over unchanged, in its original order.
+PNG_KEPT = (b"IHDR", b"PLTE", b"tRNS", b"sRGB", b"gAMA", b"cHRM", b"iCCP", b"sBIT", b"pHYs")
+
+
+def recompress_png(data: bytes) -> bytes:
+    """``data`` with its image data deflated again at the highest level: the same pixels and
+    colour chunks, fewer bytes, and no text or time chunk."""
+    if not data.startswith(PNG_SIGNATURE):
+        raise ValueError("not a PNG")
+    chunks = []
+    offset = len(PNG_SIGNATURE)
+    while offset < len(data):
+        length = int.from_bytes(data[offset:offset + 4], "big")
+        kind = data[offset + 4:offset + 8]
+        chunks.append((kind, data[offset + 8:offset + 8 + length]))
+        offset += 12 + length
+    image = zlib.decompress(b"".join(body for kind, body in chunks if kind == b"IDAT"))
+    kept = [chunk for chunk in chunks if chunk[0] in PNG_KEPT]
+    kept += [(b"IDAT", zlib.compress(image, 9)), (b"IEND", b"")]
+    out = bytearray(PNG_SIGNATURE)
+    for kind, body in kept:
+        out += len(body).to_bytes(4, "big") + kind + body
+        out += (zlib.crc32(kind + body) & 0xFFFFFFFF).to_bytes(4, "big")
+    return bytes(out)
 
 
 def opted_in() -> bool:
@@ -349,6 +387,36 @@ class StudioE2E(unittest.TestCase):
 
     def js(self, expression: str) -> Any:
         return self.devtools.evaluate(expression)
+
+    def viewport(self, width: int = 1280, height: int = 800, scheme: str = "light") -> None:
+        """A fixed desktop viewport at device scale 1, in ``scheme``, with motion reduced."""
+        self.devtools.call("Emulation.setEmulatedMedia", {"features": [
+            {"name": "prefers-color-scheme", "value": scheme},
+            {"name": "prefers-reduced-motion", "value": "reduce"},
+        ]})
+        self.devtools.call("Emulation.setDeviceMetricsOverride", {
+            "width": width, "height": height, "deviceScaleFactor": 1, "mobile": False,
+        })
+
+    def settle(self, message: str, seconds: float = 60.0) -> None:
+        """Wait until the page has stopped loading and changing (see ``SETTLED``)."""
+        self.js("globalThis.__settledText = null")
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            time.sleep(0.25)
+            try:
+                if self.devtools.evaluate(SETTLED):
+                    return
+            except RuntimeError:
+                pass
+        self.fail(message)
+
+    def screenshot(self, path: Path) -> Path:
+        """The viewport as a PNG at ``path``, recompressed losslessly (``recompress_png``)."""
+        shot = self.devtools.call("Page.captureScreenshot", {"format": "png", "fromSurface": True})
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(recompress_png(base64.b64decode(shot["data"])))
+        return path
 
     def click(self, text: str, seconds: float = 30.0) -> None:
         self.wait("__buttonReady(%s)" % json.dumps(text), "button %r never became ready" % text,
