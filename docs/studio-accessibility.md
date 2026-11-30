@@ -82,17 +82,17 @@ under AA.
 
 | Flow | Keyboard | Screen reader |
 |---|---|---|
-| 1. Open the Studio | Not completed by a person. Automated: every screen's controls reached by `Tab` with visible focus | Not yet run |
-| 2. Tune a draft | Not completed by a person. Automated: each Harness page's Settings tab reached by `Tab`; Changes reached empty and with a reviewed draft | Not yet run |
-| 3. Apply and roll back | Not completed by a person. Automated: the apply review and the rollback preview reached by `Tab`; the apply, refused-rollback and completed-rollback results audited, and focus lands on the result's dismiss control | Not yet run |
-| 4. Run a suite | Not completed by a person. Automated: populated Evals panels and a populated run page reached by `Tab`; a started run takes focus | Not yet run |
-| 5. Judge a change | Not completed by a person. Automated: the populated comparison audited and walked at 320 px | Not yet run |
-| 6. First run | Not completed by a person. Automated: Baseline and its guided first run reached by `Tab` | Not yet run |
+| 1. Open the Studio | Passed 2026-11-30: the skip link is the first stop and moves focus into the page; every area is in the navigation with its current state. Automated: every screen's controls reached by `Tab` with visible focus | Not yet run |
+| 2. Tune a draft | Passed 2026-11-30: a rule switched off with `Space`, sent to Changes with `Return`, the result announced, and its draft opened from the link. Automated: each Harness page's Settings tab reached by `Tab`; Changes reached empty and with a reviewed draft | Not yet run |
+| 3. Apply and roll back | Passed 2026-11-30: reviewed, applied with the typed name, rolled back from the Hooks Safety log with the typed name, and the setting returned; focus lands on the rollback result's dismiss control. Automated: the apply review and the rollback preview reached by `Tab`; the apply, refused-rollback and completed-rollback results audited | Not yet run |
+| 4. Run a suite | Passed 2026-11-30: a test scope chosen by typing, the run started with `Return`, and focus moved to the live run. Automated: populated Evals panels and a populated run page reached by `Tab` | Not yet run |
+| 5. Judge a change | Passed 2026-11-30: both runs chosen from Run history, compared with `Return`, and the readings reached by `Tab`. Automated: the populated comparison audited and walked at 320 px | Not yet run |
+| 6. First run | Partly: a baseline recorded and the guided first run opened by keyboard; the guide was not completed by keyboard. Automated: Baseline and its guided first run reached by `Tab` | Not yet run |
 
-The automated column records reach and visible focus, not completion: the Tab walk proves every
-control on a screen can be reached and seen, not that a flow can be finished. A flow counts as
-passed only when a person completes it with the keyboard alone and with a screen reader, and both
-columns stay open until that pass is recorded here.
+The keyboard column records a pass made in Chrome on macOS against a seeded Studio, with every
+control activated from the keyboard. The automated checks it names record reach and visible focus,
+not completion. A flow counts as passed only when it is completed with the keyboard alone and with
+a screen reader, and the screen reader column stays open until that pass is recorded here.
 
 ## Known limits
 
@@ -102,5 +102,8 @@ columns stay open until that pass is recorded here.
 - The populated states are fixtures, not engine runs; the flows run against the real engine only in
   `tests/test_e2e_studio_flows.py` and `tests/test_e2e_studio_journeys.py`, without the
   accessibility rules.
+- A button that starts work is disabled while it runs, so focus returns to the document until the
+  result arrives; `Tab` resumes from the same place and the result is announced, but only a
+  completed rollback moves focus to its result.
 - A Harness page's Settings tab is audited as it opens; an edited row, the save bar's result and
   the draft it makes are covered by the journey tests, not by the rule set.
