@@ -241,7 +241,7 @@ repository path, not by renaming.
 
 Everything described for the Studio is proposed, not implemented or validated. Components marked
 *(planned)* elsewhere retain that same meaning. The approved
-[Briefing/Clear Hub mockup](mockups/studio-hub-briefing-clear.html) illustrates the Hub only; this
+[Briefing/Clear Hub mockup](https://github.com/JakeSelby/model-citizen/blob/e52cf361d6ca6b8dbf85ec5c59341aeeb4d73e4d/_bmad-output/planning-artifacts/ux-designs/ux-agent-harness-2026-09-23/mockups/studio-hub-briefing-clear.html) illustrates the Hub only; this
 spine wins on conflict.
 
 ## Colors
@@ -405,7 +405,7 @@ See [the authoritative roadmap amendment](../../roadmap-2026-09-28.md) and #1061
 
 ## Amendment — 2026-10-06: the operational direction
 
-This amendment supersedes the "Briefing" direction and the "Clear" palette for the delivered Studio. The sections above stay as the record of the 2026-09-23 design; where they disagree with this one, this one governs. Chosen 2026-10-06 as option A of five rendered studies: [the target study](studies/2026-10-06-operational.html) and [its rendering](studies/2026-10-06-operational.png). The brief: clean, white, operational, data first, with nothing outside the metrics and information to catch the eye. Briefing read card-heavy, with too much margin.
+This amendment supersedes the "Briefing" direction and the "Clear" palette for the delivered Studio. The sections above stay as the record of the 2026-09-23 design; where they disagree with this one, this one governs. Chosen 2026-10-06 as option A of five rendered studies: [the target study](https://github.com/JakeSelby/model-citizen/blob/e52cf361d6ca6b8dbf85ec5c59341aeeb4d73e4d/_bmad-output/planning-artifacts/ux-designs/ux-agent-harness-2026-09-23/studies/2026-10-06-operational.html) and [its rendering](https://github.com/JakeSelby/model-citizen/blob/e52cf361d6ca6b8dbf85ec5c59341aeeb4d73e4d/_bmad-output/planning-artifacts/ux-designs/ux-agent-harness-2026-09-23/studies/2026-10-06-operational.png). The brief: clean, white, operational, data first, with nothing outside the metrics and information to catch the eye. Briefing read card-heavy, with too much margin.
 
 Only the look changes. Routes, data, workflows and product copy are as they were.
 

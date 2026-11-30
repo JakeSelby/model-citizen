@@ -74,7 +74,7 @@ The Studio adds five stable navigation areas. Drafts are a global working state,
 | First-run guide | Install health, selection orientation, first draft, local run, comparison and governed apply | Studio Flow 6 |
 
 The Hub follows the approved
-[Briefing/Clear mockup](mockups/studio-hub-briefing-clear.html). Each report aggregate is a link to
+[Briefing/Clear mockup](https://github.com/JakeSelby/model-citizen/blob/e52cf361d6ca6b8dbf85ec5c59341aeeb4d73e4d/_bmad-output/planning-artifacts/ux-designs/ux-agent-harness-2026-09-23/mockups/studio-hub-briefing-clear.html). Each report aggregate is a link to
 its underlying report.
 Alerts and AI investigation items deep-link to the relevant report or Configure location. These working
 studies illustrate composition only; the spines win on conflict.
