@@ -673,7 +673,9 @@ class FreeSuiteFlows(EvalsE2E):
         status, answer = self.api("POST", "/api/runs/detail", {
             "run_id": UNKNOWN_RUN, "lineage_limit": 50, "lineage_cursor": None})
         self.assertEqual((status, answer), (404, {"error": "run_not_found"}))
-        self.assertIn("run_not_found", self.js("document.querySelector('main').innerText"))
+        page = self.js("document.querySelector('main').innerText")
+        self.assertIn("No run with this ID is in the run history.", page)
+        self.assertNotIn("run_not_found", page)
         self.assertFalse(self.js("__has('Cases')"), "an unknown run showed a cases table")
         self.assertIsNone(self.js("__button('Rerun')?.textContent ?? null"))
 
@@ -952,7 +954,9 @@ class PaidFormRefusals(EvalsE2E):
             "suite": "micro-tier", "target": {"kind": "installed", "ref": "HEAD"},
             "max_budget_usd": "5", "spend_cap_usd": "1"}})
         self.assertEqual(status, 400, answer)
-        self.assertIn(answer["error"], self.js(refused + ".innerText"))
+        self.assertIn("The per-run cap of $5 is over the spend cap of $1 by $4",
+                      self.js(refused + ".innerText"))
+        self.assertNotIn(answer["error"], self.js(refused + ".innerText"))
         self.assertFalse(self.js("[...__panel(%s).querySelectorAll('button')].some(b =>"
                                  " b.textContent.startsWith('Confirm and spend'))" % json.dumps(TIERS)),
                          "a refused preview offered a confirmation")
@@ -1017,7 +1021,9 @@ class PaidFormRefusals(EvalsE2E):
         self.click_in(TIERS, "Detect offline")
         refused = self.refused_alert(TIERS, "Refused")
         self.wait(refused + " != null", "a missing raw directory was not refused", seconds=60)
-        self.assertIn("invalid_request", self.js(refused + ".innerText"))
+        self.assertIn("Rule detection needs the absolute path of a saved raw directory that exists",
+                      self.js(refused + ".innerText"))
+        self.assertNotIn("invalid_request", self.js(refused + ".innerText"))
         self.assertEqual(self.history_items(), [], "a refused detection started a run")
 
     def test_rule_detection_over_an_empty_directory_fails_with_the_engines_words(self):
@@ -1153,8 +1159,9 @@ class PresenceRefusal(EvalsE2E):
                   "the plain replay preview did not resolve", seconds=300)
         self.assertIn("Plain replay", self.panel_text(REPLAY))
         self.click_in(REPLAY, "Confirm and run", seconds=30)
-        self.wait("%s === 'person_confirmation_required'" % message,
+        self.wait("%s.startsWith('Nobody confirmed at this Mac')" % message,
                   "the presence refusal was not shown", seconds=120)
+        self.assertNotIn("person_confirmation_required", self.js(message))
         self.assertEqual([item for item in self.history_items() if item["suite_id"] == "live-replay"],
                          [], "a refused confirmation started a replay")
 
@@ -1173,5 +1180,6 @@ class PresenceRefusal(EvalsE2E):
         refused = ("[...__panel(%s).querySelectorAll('.mantine-Alert-root')].find(a =>"
                    " a.innerText.startsWith('Launch refused'))" % json.dumps(NATIVE))
         self.wait(refused + " != null", "the presence refusal was not shown", seconds=120)
-        self.assertIn("person_confirmation_required", self.js(refused + ".innerText"))
+        self.assertIn("Nobody confirmed at this Mac", self.js(refused + ".innerText"))
+        self.assertNotIn("person_confirmation_required", self.js(refused + ".innerText"))
         self.assertEqual(self.history_items(), [], "a refused confirmation started a native run")

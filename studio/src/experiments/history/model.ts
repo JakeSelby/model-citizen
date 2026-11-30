@@ -206,3 +206,11 @@ export function reportLines(document: unknown): Array<[string, string]> {
 export function engineRowLines(row: Record<string, unknown> | null | undefined): Array<[string, string]> {
   return row && Object.keys(row).length ? engineLeaves(row) : [];
 }
+
+/** The run page's words when a run cannot be read: a sentence for a run the history does not hold. */
+export function runDetailError(error: unknown, fallback: string): string {
+  if (!(error instanceof Error)) return fallback;
+  return error.message === "run_not_found"
+    ? "No run with this ID is in the run history. Open a run from Run history on the Evals page."
+    : error.message;
+}

@@ -5,7 +5,7 @@ import { NavLink, useNavigate, useParams } from "react-router-dom";
 import { EvidenceState, StatusBadge } from "../../components/StudioKit";
 import { useLiveUpdates } from "../../live/LiveUpdates";
 import { loadCaseHistory, loadEvidence, loadRunDetail, rerun } from "./api";
-import { displayUnknown, engineRowLines, evaluationLines, reportHref, reportLines, type CaseHistory, type RunDetail } from "./model";
+import { displayUnknown, engineRowLines, evaluationLines, reportHref, reportLines, runDetailError, type CaseHistory, type RunDetail } from "./model";
 
 /** One engine document as a hairline table of its leaves, in the engine's order. */
 function EngineTable({ label, lines }: { label: string; lines: Array<[string, string]> }) {
@@ -61,7 +61,7 @@ export function RunDetailPage() {
       }
     } catch (caught) {
       if (selectedGeneration === generation.current && serial === detailRequest.current) {
-        setError(caught instanceof Error ? caught.message : "Run unavailable.");
+        setError(runDetailError(caught, "Run unavailable."));
       }
     }
   }, []);

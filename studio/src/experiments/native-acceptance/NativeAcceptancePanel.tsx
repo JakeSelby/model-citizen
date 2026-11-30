@@ -6,7 +6,7 @@ import { useMemo, useRef, useState } from "react";
 
 import { previewNativeRun, startNativeRun } from "./api";
 import {
-  completion, mayBeginRequest, nextPreviewGeneration, phaseAfterEdit,
+  completion, mayBeginRequest, nativeRefusalMessage, nextPreviewGeneration, phaseAfterEdit,
   previewGenerationIsCurrent, retryable, selectedClient, selectionAfterStart,
   selectionForResume,
   selectionReady, spendReady, verdictColor,
@@ -99,7 +99,7 @@ export function NativeAcceptancePanel({
     } catch (reason) {
       if (previewGenerationIsCurrent(ticket, generation.current)) {
         setPreview(null);
-        setError(reason instanceof Error ? reason.message : "Spend preview failed closed.");
+        setError(nativeRefusalMessage(reason, "Spend preview failed closed."));
       }
     } finally {
       if (previewGenerationIsCurrent(ticket, generation.current)) {
@@ -126,7 +126,7 @@ export function NativeAcceptancePanel({
       generation.current = nextPreviewGeneration(generation.current);
       setPreview(null);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Native acceptance launch was refused.");
+      setError(nativeRefusalMessage(reason, "Native acceptance launch was refused."));
     } finally {
       phaseRef.current = "idle";
       setPhase("idle");

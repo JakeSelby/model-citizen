@@ -59,9 +59,11 @@ PAID_TARGETS = ("branch", "draft", "installed", "release", "worktree")
 class EvalTierError(ValueError):
     """An evaluation tier request Studio refuses, named by a stable code."""
 
-    def __init__(self, message: str, code: str = "eval_refused"):
+    def __init__(self, message: str, code: str = "eval_refused", reason: Optional[str] = None):
         super().__init__(message)
         self.code = code
+        # Plain words the Studio shows beside a generic code, saying what to change.
+        self.reason = reason
 
 
 @dataclass(frozen=True)
@@ -216,7 +218,11 @@ class PaidRequest:
         except replay.ReplayError as exc:
             raise EvalTierError(str(exc), "invalid_request") from exc
         if Decimal(maximum) > Decimal(cap):
-            raise EvalTierError("--max-budget-usd cannot exceed --spend-cap", "invalid_request")
+            over = format((Decimal(maximum) - Decimal(cap)).normalize(), "f")
+            raise EvalTierError(
+                "--max-budget-usd cannot exceed --spend-cap", "invalid_request",
+                "The per-run cap of ${} is over the spend cap of ${} by ${}: lower the per-run "
+                "cap or raise the spend cap.".format(maximum, cap, over))
         revision = value.get("revision")
         if resolved:
             revision = _text(revision, HEX40, "revision")
@@ -276,7 +282,10 @@ class EvalAdmission:
         if suite_id == "rule-detection":
             if (not isinstance(raw, str) or not raw.startswith("/") or "\0" in raw
                     or len(raw) > 4096 or not Path(raw).is_dir()):
-                raise EvalTierError("rule detection needs a saved raw directory", "invalid_request")
+                raise EvalTierError(
+                    "rule detection needs a saved raw directory", "invalid_request",
+                    "Rule detection needs the absolute path of a saved raw directory that "
+                    "exists: choose the folder a replay saved its raw run files in.")
             parameters["raw"] = raw
         elif raw is not None:
             raise EvalTierError("the hook matrix takes no raw directory", "invalid_request")

@@ -3,15 +3,18 @@ import { isTerminal, type EvalCatalog, type EvalPreview, type EvalRunResult, typ
 /** A refusal the server answered: `status` tells a final answer (4xx) from a transient one. */
 export class EvalApiError extends Error {
   readonly status: number;
-  constructor(message: string, status: number) {
+  /** The server's plain words beside a generic code, when it sent them. */
+  readonly reason?: string;
+  constructor(message: string, status: number, reason?: string) {
     super(message);
     this.status = status;
+    if (reason) this.reason = reason;
   }
 }
 
 async function json<T>(response: Response): Promise<T> {
-  const body = await response.json() as T & { error?: string };
-  if (!response.ok) throw new EvalApiError(body.error ?? `Request failed (${response.status}).`, response.status);
+  const body = await response.json() as T & { error?: string; reason?: string };
+  if (!response.ok) throw new EvalApiError(body.error ?? `Request failed (${response.status}).`, response.status, body.reason);
   return body;
 }
 

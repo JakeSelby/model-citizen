@@ -1,3 +1,4 @@
+import { PRESENCE_REFUSED } from "../model";
 import { engineLeaves } from "../replay/model";
 
 /** One evaluation tier whose engine is in this checkout; an absent engine is not listed. */
@@ -112,4 +113,17 @@ export function paidInput(suite: PaidTierInput["suite"], form: {
   };
   if (suite === "unit-eval") input.unit = form.unit;
   return input;
+}
+
+const TIER_REFUSALS: Record<string, string> = {
+  invalid_request: "The request was refused: check the target, the caps and the directory, then try again.",
+  person_confirmation_required: PRESENCE_REFUSED,
+};
+
+/** The tier panel's words for a refusal: the server's own reason when it gave one, else a sentence for the code. */
+export function evalTierRefusal(error: unknown, fallback: string): string {
+  if (!(error instanceof Error)) return fallback;
+  const reason = (error as Error & { reason?: unknown }).reason;
+  if (typeof reason === "string" && reason) return reason;
+  return TIER_REFUSALS[error.message] ?? error.message;
 }

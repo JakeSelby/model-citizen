@@ -1391,7 +1391,7 @@ _EVAL_STATUS = {"invalid_request": 400, "eval_engine_absent": 404,
 
 
 def _eval_error(handler: Handler, exc: eval_tiers.EvalTierError) -> None:
-    handler._error(_EVAL_STATUS.get(exc.code, 400), exc.code)
+    _refusal(handler, _EVAL_STATUS.get(exc.code, 400), exc.code, exc)
 
 
 def _evals_catalog(handler: Handler, route: Route) -> None:

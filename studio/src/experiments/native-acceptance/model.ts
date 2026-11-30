@@ -1,3 +1,5 @@
+import { PRESENCE_REFUSED } from "../model";
+
 export type NativeVerdict = "passed" | "failed" | "unverified" | "pending";
 
 export type NativeClient = {
@@ -160,4 +162,10 @@ export function verdictColor(status: NativeVerdict): string {
   if (status === "failed") return "red";
   if (status === "unverified") return "yellow";
   return "gray";
+}
+
+/** The panel's words for a refused preview or launch: a sentence for a code it knows, else the code. */
+export function nativeRefusalMessage(error: unknown, fallback: string): string {
+  if (!(error instanceof Error)) return fallback;
+  return error.message === "person_confirmation_required" ? PRESENCE_REFUSED : error.message;
 }

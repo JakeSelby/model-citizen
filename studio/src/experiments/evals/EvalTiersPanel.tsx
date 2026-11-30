@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { StatusBadge } from "../../components/StudioKit";
 import { pollEvalRun, previewPaidTier, startFreeTier, startPaidTier, type EvalRunState } from "./api";
 import {
-  isHookMatrix, isPaidAnalysis, paidAnalysisLines, paidInput, tierById,
+  evalTierRefusal, isHookMatrix, isPaidAnalysis, paidAnalysisLines, paidInput, tierById,
   type EvalCatalog, type EvalPreview, type EvalRunResult, type HookMatrixResult, type PaidAnalysis, type PaidTierInput,
 } from "./model";
 
@@ -96,11 +96,11 @@ export function PaidTierForm({ suite, unit, catalog, onStarted }: {
       <Group>
         <Button disabled={!ref.trim() || !maxBudget.trim() || !spendCap.trim()} variant="light" onClick={() => {
           setError("");
-          void previewPaidTier(input).then(setPreview).catch((caught: unknown) => setError(caught instanceof Error ? caught.message : "Preview failed."));
+          void previewPaidTier(input).then(setPreview).catch((caught: unknown) => setError(evalTierRefusal(caught, "Preview failed.")));
         }}>Preview spend</Button>
         {preview && <Button color="orange" onClick={() => {
           void startPaidTier(preview.request, preview.confirmation_token).then((started) => { setPreview(null); onStarted(started.run_id); })
-            .catch((caught: unknown) => setError(caught instanceof Error ? caught.message : "Start failed."));
+            .catch((caught: unknown) => setError(evalTierRefusal(caught, "Start failed.")));
         }}>Confirm and spend up to {preview.caps.spend_cap_usd} USD</Button>}
       </Group>
       {preview && <Paper>
@@ -121,7 +121,7 @@ export function EvalTiersPanel({ catalog }: { catalog: EvalCatalog }) {
   const startFree = (suite: string, rawDirectory?: string) => {
     setError("");
     void startFreeTier(suite, rawDirectory).then((started) => setRunId(started.run_id))
-      .catch((caught: unknown) => setError(caught instanceof Error ? caught.message : "Start failed."));
+      .catch((caught: unknown) => setError(evalTierRefusal(caught, "Start failed.")));
   };
   return (
     <Paper>

@@ -1,3 +1,7 @@
+/** `person_confirmation_required`: the presence check at this Mac said no, so nothing spent or started. */
+export const PRESENCE_REFUSED =
+  "Nobody confirmed at this Mac with Touch ID or the login password, so nothing started. Run it again and confirm at the Mac when it asks.";
+
 export type UnitTestCase = {
   id: string;
   module: string;

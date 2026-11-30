@@ -1,3 +1,5 @@
+import { PRESENCE_REFUSED } from "../model";
+
 export type ReplayTargetKind = "installed" | "release" | "branch" | "worktree" | "draft";
 
 export type ReplayTargetInput = {
@@ -213,6 +215,7 @@ const refusals: Record<string, string> = {
   replay_target_busy: "A draft is being saved. Preview again in a moment.",
   replay_worktree_dirty:
     "A worktree target has uncommitted changes. Commit them or checkpoint them as a draft first.",
+  person_confirmation_required: PRESENCE_REFUSED,
   replay_refused: "The replay was refused. Check both targets, the tasks and the caps.",
   replay_budget_over_cap: "The replay was refused: lower the per-run budget or raise the spend cap.",
   definitive_budget_unregistered:
