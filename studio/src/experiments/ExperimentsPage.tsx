@@ -24,7 +24,7 @@ import { RunHistoryPanel } from "./history/RunHistoryPanel";
 import { loadReplayCatalog, loadReplayResult } from "./replay/api";
 import type { ReplayCatalog, ReplayRunResult } from "./replay/model";
 import {
-  commandFor, mergeUpdate, scopeOptions, streamComplete, terminal, type FreeSuite, type RunCatalog, type RunUpdate,
+  commandFor, liveControl, mergeUpdate, scopeOptions, streamComplete, terminal, type FreeSuite, type RunCatalog, type RunUpdate,
 } from "./model";
 
 const POLL_MS = 350;
@@ -270,8 +270,8 @@ export function ExperimentsPage({ embedded = false }: { embedded?: boolean } = {
           <Text aria-live="polite" size="sm">{update.progress.completed} of {update.progress.eligible} completed</Text>
           <Group>
             {!terminal(update.run.status) && <Button color="red" variant="light" onClick={() => void stop()}>Cancel</Button>}
-            {!paused && <Button variant="default" onClick={pause}>Pause updates</Button>}
-            {paused && <Button variant="default" onClick={resume}>Resume ({queuedUpdates} queued)</Button>}
+            {liveControl(update.run.status, paused) === "pause" && <Button variant="default" onClick={pause}>Pause updates</Button>}
+            {liveControl(update.run.status, paused) === "resume" && <Button variant="default" onClick={resume}>Resume ({queuedUpdates} queued)</Button>}
           </Group>
           {update.progress.cases.length > 0 && <Stack gap="xs">{update.progress.cases.map((item) => <Paper key={item.id}>
             <Group justify="space-between"><Text size="sm">{item.id}</Text><StatusBadge>{item.status}</StatusBadge></Group>
