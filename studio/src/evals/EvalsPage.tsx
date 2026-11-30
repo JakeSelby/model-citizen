@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { Link, NavLink, useSearchParams } from "react-router-dom";
 
 import "../harness/harness.css";
+import "./evals.css";
 import { CommandChip, EvidenceState } from "../components/StudioKit";
 import { ExperimentsPage } from "../experiments/ExperimentsPage";
 import { periodText, shortDate } from "../harness/model";
@@ -150,15 +151,15 @@ export function BeforeAfterView({ data, surface = null, item = null }: { data: B
         ? <Text size="sm" c="dimmed" role="status">No setting changed in the last {data.days} days, so there is no before and after yet.</Text>
         : <HairlineTable caption="Before and after, one row per metric" minWidth={760}>
           <Table.Thead><Table.Tr>
-            <Table.Th scope="col" className="harness-sticky">Change</Table.Th>
+            <Table.Th scope="col" className="harness-sticky evals-change">Change</Table.Th>
             <Table.Th scope="col">Metric</Table.Th>
             <Table.Th scope="col" className="harness-num">Before</Table.Th>
             <Table.Th scope="col" className="harness-num">After</Table.Th>
-            <Table.Th scope="col" className="harness-num">Change</Table.Th>
+            <Table.Th scope="col" className="harness-num">Difference</Table.Th>
           </Table.Tr></Table.Thead>
           {shown.map((boundary) => <Table.Tbody key={boundary.id} data-boundary={boundary.id} data-source={boundary.source}>
             {(boundary.changes.length ? boundary.changes : [null]).map((change, index) => <Table.Tr key={change?.key ?? "none"}>
-              {index === 0 && <Table.Th scope="rowgroup" rowSpan={Math.max(1, boundary.changes.length)} className="harness-sticky">
+              {index === 0 && <Table.Th scope="rowgroup" rowSpan={Math.max(1, boundary.changes.length)} className="harness-sticky evals-change">
                 <Text size="sm" fw={600}>{boundary.item_label}</Text>
                 <Text size="sm">{boundary.from ?? "(earlier setting)"} → {boundary.to}</Text>
                 <Text size="xs" c="dimmed">{boundaryWhen(boundary)}</Text>
