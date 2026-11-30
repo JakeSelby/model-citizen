@@ -154,6 +154,7 @@ class StudioEndToEndFlows(support.StudioE2E):
 
     def prepare_home(self):
         if self._testMethodName in ("test_compare_two_finished_replays_from_the_compare_panel",
+                                    "test_pick_two_replays_from_the_run_history_and_compare",
                                     "test_old_bookmarks_land_on_their_new_page"):
             self.run_ids = seed_finished_replays(self.home, self.checkout.root)
         if self._testMethodName in ("test_roles_page_reads_efficacy_and_settings",
@@ -482,6 +483,44 @@ class StudioEndToEndFlows(support.StudioE2E):
         self.assertTrue(badges, "the comparison showed no verdict badge")
         clipped = [item for item in badges if item["needed"] > item["shown"]]
         self.assertEqual(clipped, [], "a verdict badge is cut short")
+
+    def test_pick_two_replays_from_the_run_history_and_compare(self):
+        """Two finished replays picked from the run history fill Compare, which then compares."""
+        first, second = self.run_ids
+        probe = {"base": {"run_id": second, "target": 1},
+                 "candidate": {"run_id": first, "target": 2}}
+        status, answer = self.api("POST", "/api/runs/compare", probe)
+        self.assertEqual(status, 200, answer)
+        expected = ("Compared by the engine." if answer["comparable"]
+                    else "Not compared; the differences are named below.")
+        self.open("#/evals")
+        heading = ("[...document.querySelectorAll('h2')].find(h => h.textContent ==="
+                   " 'Compare two runs, paired by task.')")
+        in_view = ("(rect => rect.top >= document.querySelector('.studio-header')"
+                   ".getBoundingClientRect().bottom && rect.bottom <= innerHeight)"
+                   "(%s.getBoundingClientRect())" % heading)
+        for side, run in (("base", second), ("candidate", first)):
+            row = ("document.querySelector('[aria-label=\"Run history\"] tr[data-run-id=\"%s\"]')"
+                   % run)
+            self.wait(row + " != null", "the run history did not list run " + run, seconds=60)
+            shown = self.js("(code => ({ text: code.textContent, title: code.title }))"
+                            "(%s.querySelector('code'))" % row)
+            self.assertTrue(shown["text"].startswith(run[:8]), shown)
+            self.assertEqual(shown["title"], run, shown)
+            self.js("%s.scrollIntoView({ block: 'center' })" % row)
+            self.js("%s.querySelector('button[aria-label^=\"Use as %s\"]').click()" % (row, side))
+            label = "Base run id" if side == "base" else "Candidate run id"
+            self.wait("__labelled(%s).value === %s" % (json.dumps(label), json.dumps(run)),
+                      "%s did not take run %s" % (label, run))
+            self.wait("document.activeElement === %s" % heading,
+                      "focus did not move to the Compare heading")
+            self.wait(in_view, "the Compare heading is not in view after Use as " + side,
+                      seconds=10)
+        self.click("Compare")
+        self.wait("__has(%s)" % json.dumps(expected), "the picked runs were not compared",
+                  seconds=60, section="Compare two runs")
+        if answer["comparable"]:
+            self.assert_verdicts_whole()
 
     def test_apply_a_draft_then_roll_it_back_from_hooks(self):
         """Flow 3 (#978/#979): review, confirm and apply; then preview and roll back."""

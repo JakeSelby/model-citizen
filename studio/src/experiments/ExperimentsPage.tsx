@@ -19,7 +19,7 @@ import { ComparePanel } from "./compare/ComparePanel";
 import { EvalTiersPanel } from "./evals/EvalTiersPanel";
 import { loadEvalCatalog } from "./evals/api";
 import type { EvalCatalog } from "./evals/model";
-import type { CompareInput } from "./compare/model";
+import type { CompareInput, ComparePick } from "./compare/model";
 import { ReplayPanel } from "./replay/ReplayPanel";
 import { RunHistoryPanel } from "./history/RunHistoryPanel";
 import { reveal } from "./reveal";
@@ -47,6 +47,8 @@ export function ExperimentsPage({ embedded = false }: { embedded?: boolean } = {
     ? { base: { run_id: replayRunId, target: firstComparison.base_target },
         candidate: { run_id: replayRunId, target: firstComparison.target } }
     : null;
+  const [comparePick, setComparePick] = useState<ComparePick | null>(null);
+  const pickSerial = useRef(0);
   const [error, setError] = useState("");
   const [suiteId, setSuiteId] = useState("unit-tests");
   const [selectedCase, setSelectedCase] = useState("all");
@@ -273,7 +275,8 @@ export function ExperimentsPage({ embedded = false }: { embedded?: boolean } = {
 
       {evalCatalog && <EvalTiersPanel catalog={evalCatalog} />}
 
-      <ComparePanel key={compareInitial ? JSON.stringify(compareInitial) : "empty"} initial={compareInitial} />
+      <ComparePanel key={compareInitial ? JSON.stringify(compareInitial) : "empty"} initial={compareInitial}
+        pick={comparePick} onPicked={() => setComparePick(null)} />
 
       {update && <Paper className="run-console reveal-target" ref={runPanel}>
         <Stack gap="md">
@@ -300,7 +303,7 @@ export function ExperimentsPage({ embedded = false }: { embedded?: boolean } = {
           <div><Text fw={600} size="sm">Live log</Text><ScrollArea className="run-log" h={260} viewportProps={{ role: "region", "aria-label": "Live log", tabIndex: 0 }}><Code block>{stdout}{stderr}</Code></ScrollArea></div>
         </Stack>
       </Paper>}
-      <RunHistoryPanel />
+      <RunHistoryPanel onUse={(side, runId) => setComparePick({ side, run_id: runId, serial: ++pickSerial.current })} />
     </Stack>
   );
 }

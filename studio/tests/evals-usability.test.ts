@@ -9,7 +9,11 @@ import { MemoryRouter } from "react-router-dom";
 import { BeforeAfterView, PreregisteredTable } from "../src/evals/EvalsPage.tsx";
 import { codeSpans, type BeforeAfter, type Preregistrations } from "../src/evals/model.ts";
 import { CompareReport } from "../src/experiments/compare/ComparePanel.tsx";
-import { measureHeadlines, directionsFor, type CompareResult } from "../src/experiments/compare/model.ts";
+import {
+  directionsFor, measureHeadlines, withPick, type CompareInput, type CompareResult,
+} from "../src/experiments/compare/model.ts";
+import { RunHistoryTable } from "../src/experiments/history/RunHistoryPanel.tsx";
+import { comparable, shortRunId, type RunSummary } from "../src/experiments/history/model.ts";
 import { liveControl } from "../src/experiments/model.ts";
 import { reveal, type Revealable } from "../src/experiments/reveal.ts";
 
@@ -114,4 +118,47 @@ test("reduced motion jumps instead of animating, and a missing panel moves nothi
 test("the run panel starts below the fixed header when revealed", () => {
   const css = readFileSync(new URL("../src/experiments/experiments.css", import.meta.url), "utf8");
   assert.match(css, /\.reveal-target \{ scroll-margin-top: calc\(var\(--studio-header-height\) \+ var\(--studio-space-4\)\); \}/);
+});
+
+const REPLAY_ID = "0123abcd-4567-89ab-cdef-0123456789ab";
+
+function summary(run_id: string, suite_id: string, status: string): RunSummary {
+  return {
+    run_id, suite_id, status, created_at: "2026-11-01T00:00:00Z", completed_at: null,
+    target: { kind: "branch", ref: "main", commit: null }, cost_usd: null, duration_ms: null,
+    rerun_of: null, case_count: 0, flaky_count: 0,
+  };
+}
+
+test("the run history shows each run's short id, with the full id in its title and accessible name", () => {
+  assert.equal(shortRunId(REPLAY_ID), "0123abcd");
+  const html = wrap(h(RunHistoryTable, { items: [summary(REPLAY_ID, "lint", "succeeded")] }));
+  assert.ok(html.includes(`<code title="${REPLAY_ID}"><span aria-hidden="true">0123abcd</span><span class="visually-hidden">${REPLAY_ID}</span></code>`), html);
+  assert.ok(!html.includes("Use as base"), "no compare controls without a Compare panel to fill");
+});
+
+test("only a finished live replay offers itself to Compare", () => {
+  assert.ok(comparable({ suite_id: "live-replay", status: "succeeded" }));
+  assert.ok(comparable({ suite_id: "live-replay", status: "capped" }));
+  assert.ok(!comparable({ suite_id: "live-replay", status: "running" }));
+  assert.ok(!comparable({ suite_id: "unit-tests", status: "succeeded" }));
+  const items = [
+    summary(REPLAY_ID, "live-replay", "succeeded"),
+    summary("11111111-4567-89ab-cdef-0123456789ab", "live-replay", "running"),
+    summary("22222222-4567-89ab-cdef-0123456789ab", "lint", "succeeded"),
+  ];
+  const html = wrap(h(RunHistoryTable, { items, onUse: () => {} }));
+  assert.equal([...html.matchAll(/>Use as base</g)].length, 1);
+  assert.equal([...html.matchAll(/>Use as candidate</g)].length, 1);
+  assert.ok(html.includes('aria-label="Use as base: run 0123abcd"'));
+  assert.ok(html.includes('aria-label="Use as candidate: run 0123abcd"'));
+});
+
+test("a pick fills only its own side and keeps that side's target", () => {
+  const input: CompareInput = { base: { run_id: "", target: 1 }, candidate: { run_id: "x", target: 2 } };
+  assert.deepEqual(withPick(input, { side: "base", run_id: REPLAY_ID, serial: 1 }),
+    { base: { run_id: REPLAY_ID, target: 1 }, candidate: { run_id: "x", target: 2 } });
+  assert.deepEqual(withPick(input, { side: "candidate", run_id: REPLAY_ID, serial: 2 }),
+    { base: { run_id: "", target: 1 }, candidate: { run_id: REPLAY_ID, target: 2 } });
+  assert.deepEqual(input.candidate.run_id, "x", "the form state is not mutated");
 });

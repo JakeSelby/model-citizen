@@ -1,14 +1,15 @@
 import {
   Alert, Badge, Button, Code, Group, Paper, Select, SimpleGrid, Stack, Table, Text, TextInput, Title,
 } from "@mantine/core";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import "../experiments.css";
 import { analysisLines, engineLeaves } from "../replay/model";
+import { reveal } from "../reveal";
 import { compareRuns } from "./api";
 import {
-  compareErrorMessage, directionsFor, measureHeadlines, sideLine, validateCompare,
-  type CompareInput, type Direction, type CompareResult, type CompareSide,
+  compareErrorMessage, directionsFor, measureHeadlines, sideLine, validateCompare, withPick,
+  type CompareInput, type ComparePick, type Direction, type CompareResult, type CompareSide,
 } from "./model";
 
 const EMPTY: CompareInput = { base: { run_id: "", target: 1 }, candidate: { run_id: "", target: 2 } };
@@ -81,13 +82,29 @@ export function CompareReport({ result }: { result: CompareResult }) {
   );
 }
 
-export function ComparePanel({ initial = null }: { initial?: CompareInput | null }) {
+/** `pick` is a run chosen in the run history: it fills its side, then the panel comes into view
+ * with focus on its heading, and `onPicked` lets the page forget it so a remount never replays it. */
+export function ComparePanel({ initial = null, pick = null, onPicked }: {
+  initial?: CompareInput | null; pick?: ComparePick | null; onPicked?: () => void;
+}) {
   const [input, setInput] = useState<CompareInput>(initial ?? EMPTY);
   const [result, setResult] = useState<CompareResult | null>(null);
   const [message, setMessage] = useState("Choose two finished replay targets that ran the same tasks, model and trials.");
   const [busy, setBusy] = useState(false);
   const [touched, setTouched] = useState(initial !== null);
   const errors = validateCompare(input);
+  const section = useRef<HTMLDivElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+
+  useEffect(() => {
+    if (!pick) return;
+    setInput((current) => withPick(current, pick));
+    setTouched(true);
+    setResult(null);
+    setMessage(`${pick.side === "base" ? "Base" : "Candidate"} set to run ${pick.run_id.slice(0, 8)} from the run history.`);
+    reveal(section.current, heading.current);
+    onPicked?.();
+  }, [pick?.serial]);
 
   function side(name: "base" | "candidate", field: "run_id" | "target", value: string) {
     const next = { ...input[name], [field]: field === "target" ? (value === "2" ? 2 : 1) : value };
@@ -112,10 +129,10 @@ export function ComparePanel({ initial = null }: { initial?: CompareInput | null
   }
 
   return (
-    <Stack gap="md">
+    <Stack gap="md" className="reveal-target" ref={section}>
       <div>
         <Text className="eyebrow">Experiments / Compare</Text>
-        <Title order={2}>Compare two runs, paired by task.</Title>
+        <Title order={2} ref={heading} tabIndex={-1}>Compare two runs, paired by task.</Title>
       </div>
       <Paper>
         <Stack>
