@@ -749,6 +749,23 @@ class EvalsFlow(support.StudioE2E):
         self.assertNotIn("evidence", shown.lower())
         self.assertEqual(self.js("document.querySelectorAll('[data-label=pre-registered]').length"),
                          0)
+        # At a desktop width the change column keeps its room and never splits a name.
+        self.viewport(1280, 800, "dark")
+        layout = self.js(
+            "(() => { const cell = document.querySelector('[data-boundary^=\"stances:voice:\"]"
+            " th[scope=rowgroup]'); const walker = document.createTreeWalker(cell,"
+            " NodeFilter.SHOW_TEXT); let node; const lines = {}; while ((node = walker.nextNode()))"
+            " { for (const word of node.textContent.split(/\\s+/).filter(Boolean)) {"
+            " const start = node.textContent.indexOf(word); const range = document.createRange();"
+            " range.setStart(node, start); range.setEnd(node, start + word.length);"
+            " lines[word] = new Set([...range.getClientRects()].map(r => Math.round(r.top))).size;"
+            " } } return { width: cell.getBoundingClientRect().width, lines,"
+            " headings: [...cell.closest('table').querySelectorAll('thead th')]"
+            ".map(th => th.textContent) }; })()")
+        self.assertGreaterEqual(layout["width"], 255, layout)
+        self.assertEqual({word: count for word, count in layout["lines"].items() if count != 1}, {},
+                         "a word in the change column broke across lines")
+        self.assertEqual(layout["headings"], ["Change", "Metric", "Before", "After", "Difference"])
 
         self.js("location.hash = '#/evals?tab=qualification'")
         self.wait("document.querySelector('[data-client=\"claude-code-cli-macos\"]') !== null",
