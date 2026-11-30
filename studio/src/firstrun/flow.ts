@@ -1,6 +1,6 @@
 import { loadDraft, previewDraft, saveDraft } from "../configure/api";
 import { loadFirstRun, startFirstRun } from "./api";
-import { errorMessage, resumeStep, type FirstRunStatus, type StepId } from "./model";
+import { errorMessage, resumeStep, SetupError, type FirstRunStatus, type StepId } from "./model";
 
 export type IdentityOutcome =
   | { saved: true; revision: string; message: string }
@@ -58,7 +58,7 @@ export async function loadStatus(draft: string, delay = BUSY_DELAY_MS): Promise<
       return await loadFirstRun(draft);
     } catch (reason) {
       const busy = reason instanceof Error && reason.message === "first_run_busy";
-      if (!busy || attempt + 1 >= BUSY_RETRIES) throw new Error(errorMessage(reason));
+      if (!busy || attempt + 1 >= BUSY_RETRIES) throw new SetupError(errorMessage(reason));
       await new Promise((resolve) => setTimeout(resolve, delay));
     }
   }
@@ -69,7 +69,7 @@ export async function beginSetup(draft: string): Promise<FirstRunStatus> {
   try {
     return await startFirstRun(draft);
   } catch (reason) {
-    throw new Error(errorMessage(reason));
+    throw new SetupError(errorMessage(reason));
   }
 }
 

@@ -107,8 +107,12 @@ const ERRORS: Record<string, string> = {
   "stale-revision": "The draft changed elsewhere. Reload the page to continue from its latest checkpoint.",
 };
 
+/** An error whose message is already the sentence to show, so it is never worded twice. */
+export class SetupError extends Error {}
+
 /** A human sentence for an error code a first-run route or save returned. */
 export function errorMessage(reason: unknown): string {
+  if (reason instanceof SetupError) return reason.message;
   const code = reason instanceof Error ? reason.message : String(reason ?? "");
   return ERRORS[code] ?? (code ? `Setup stopped: ${code}.` : "Setup stopped for an unknown reason.");
 }
