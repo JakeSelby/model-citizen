@@ -87,7 +87,8 @@ class ReplayRefusal(ReplayError):
     def __init__(self, code: str, message: str, reason: Optional[str] = None):
         super().__init__(message)
         self.code = code
-        # Text the person sees beside the code: only an engine's refusal of a configuration.
+        # Text the person sees beside the code: only an engine's refusal of a configuration, or
+        # its reading of the definitive run's registered budget (`definitive_launch`).
         self.reason = reason
 
 

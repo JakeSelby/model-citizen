@@ -97,9 +97,24 @@ test("every arm, its comparisons, a partial set and not-applicable detections sh
 });
 
 test("the definitive launch's refusals read plainly", () => {
-  assert.match(replayErrorMessage("definitive_budget_unregistered"), /no registered budget for this run/);
-  assert.match(replayErrorMessage("definitive_budget_exceeded"), /exceeds the engine's registered budget/);
+  assert.match(replayErrorMessage("definitive_budget_exceeded"), /exceeds the registered budget in its pre-registration/);
   assert.match(replayErrorMessage("definitive_budget_unestimated"), /no estimate for this run/);
+});
+
+test("each budget refusal says what is missing and where to add it", () => {
+  const unregistered = replayErrorMessage("definitive_budget_unregistered");
+  assert.match(unregistered, /No committed pre-registration declares the definitive run's budget/);
+  assert.ok(unregistered.includes("- **Definitive budget:** per_run_usd=AMOUNT, whole_run_cap_usd=AMOUNT"));
+  assert.match(unregistered, /under Guardrails .* benchmarks\/preregistrations\//);
+  assert.doesNotMatch(unregistered, /engine budget reader/);
+  assert.match(replayErrorMessage("definitive_budget_ambiguous"), /More than one committed pre-registration/);
+  assert.match(replayErrorMessage("definitive_registration_mismatch"), /Choose that plan as this replay's pre-registration/);
+  assert.match(replayErrorMessage("definitive_budget_incomplete"), /Add both per_run_usd and whole_run_cap_usd/);
+  assert.match(replayErrorMessage("definitive_budget_malformed"), /positive USD amounts/);
+  for (const code of ["definitive_budget_unregistered", "definitive_budget_ambiguous", "definitive_registration_mismatch",
+    "definitive_budget_incomplete", "definitive_budget_malformed"]) {
+    assert.notEqual(replayErrorMessage(code), code);
+  }
 });
 
 test("the definitive action sends the flag and the form shows the server's refusal", async () => {
@@ -109,7 +124,8 @@ test("the definitive action sends the flag and the form shows the server's refus
     const url = String(input);
     if (url === "/api/session") return new Response(JSON.stringify({ csrf_token: "csrf" }), { status: 200 });
     sent.push(JSON.parse(String(init?.body)));
-    return new Response(JSON.stringify({ error: "definitive_budget_unregistered" }), { status: 400 });
+    return new Response(JSON.stringify({ error: "definitive_budget_incomplete",
+      reason: "the Definitive budget in benchmarks/preregistrations/x.md lacks whole_run_cap_usd; add whole_run_cap_usd=AMOUNT to it" }), { status: 400 });
   }) as typeof fetch;
   try {
     const draft = { targets: [{ kind: "branch", ref: "main" }, { kind: "draft", ref: "d" }] as ReplayLaunchInput["targets"],
@@ -117,10 +133,12 @@ test("the definitive action sends the flag and the form shows the server's refus
     const failure = await previewReplay({ ...draft, definitive: true }).then(() => null, (error: unknown) => error);
     assert.deepEqual((sent[0] as { request: { definitive?: boolean } }).request.definitive, true);
     const message = failureMessage(failure, "Replay preview failed.");
-    assert.match(message, /The engine has no registered budget for this run/);
+    assert.match(message, /^The definitive run's Definitive budget lacks an amount/);
+    // The engine's reading names the file and the key to add, beside the code's message.
+    assert.match(message, / Engine: the Definitive budget in benchmarks\/preregistrations\/x\.md lacks whole_run_cap_usd; add whole_run_cap_usd=AMOUNT to it$/);
     // The panel's live region renders that message as it is.
     const html = renderToStaticMarkup(h(MantineProvider, {}, h(Text, { "aria-live": "polite" }, message)));
-    assert.ok(html.includes("The engine has no registered budget for this run"));
+    assert.ok(html.includes("add whole_run_cap_usd=AMOUNT to it"));
   } finally {
     globalThis.fetch = original;
   }

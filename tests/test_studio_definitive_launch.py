@@ -17,8 +17,29 @@ from harness_core.studio import auth, definitive_launch, headless, replay, runs,
 from harness_core.studio.state import Store  # noqa: E402
 from studio_target_support import FixtureTargetService  # noqa: E402
 from test_studio_replay import fixture_tasks  # noqa: E402
+from test_experiment_protocol import commit_plan, filled_plan, git, new_repo  # noqa: E402
 
 BUDGET = {"per_run_usd": "2", "whole_run_cap_usd": "40"}
+DEFINITIVE = "benchmarks/preregistrations/2026-10-01-definitive.md"
+
+
+def definitive_plan(value="per_run_usd=2, whole_run_cap_usd=40"):
+    """A filled plan whose structured Definitive budget reads `value`."""
+    text = filled_plan()
+    start = text.index("- **Definitive budget:**")
+    end = text.index("\n- **Other:**", start)
+    return text[:start] + "- **Definitive budget:** " + value + text[end:]
+
+
+def budget_repository(root, *plans):
+    """A git repository at `root` with benchmarks/tasks.json and each `(name, text)` plan committed."""
+    new_repo(root)
+    (root / "benchmarks").mkdir(exist_ok=True)
+    (root / "benchmarks" / "tasks.json").write_text(json.dumps(
+        {"schema_version": 1, "tasks": [{"id": "one"}, {"id": "two"}]}), encoding="utf-8")
+    for name, text in plans:
+        commit_plan(root, name, text)
+    return root
 
 
 def target(kind, ref, revision):
@@ -114,15 +135,19 @@ class DefinitiveLaunchTests(unittest.TestCase):
             with self.assertRaises(replay.ReplayRefusal) as caught:
                 step()
             self.assertEqual(caught.exception.code, definitive_launch.UNREGISTERED)
-            self.assertIn("the engine has no registered budget for this run", str(caught.exception))
+            self.assertIn("registered no budget for this run", str(caught.exception))
         self.assertEqual(self.supervisor.started, [])
 
-    def test_the_production_provider_has_no_engine_reader_so_it_registers_nothing(self):
-        self.assertIsNone(definitive_launch.engine_budget(self.root, replay.ReplayRequest.parse(self.resolved())))
+    def test_the_production_provider_refuses_a_checkout_with_no_definitive_plan(self):
+        with self.assertRaises(replay.ReplayRefusal) as caught:
+            definitive_launch.engine_budget(self.root, replay.ReplayRequest.parse(self.resolved()))
+        self.assertEqual(caught.exception.code, definitive_launch.UNREGISTERED)
         launch = definitive_launch.DefinitiveLaunch(self.launch().admission)
         with self.assertRaises(replay.ReplayRefusal) as caught:
             launch.start(self.resolved(), "f" * 64)
         self.assertEqual(caught.exception.code, definitive_launch.UNREGISTERED)
+        self.assertIn("Definitive budget", caught.exception.reason)
+        self.assertEqual(self.supervisor.started, [])
 
     def test_no_estimate_is_refused_at_preview_with_its_reason(self):
         launch = self.launch(estimate=None)
@@ -164,6 +189,121 @@ class DefinitiveLaunchTests(unittest.TestCase):
         for budget in ({"per_run_usd": "2"}, {"per_run_usd": "two", "whole_run_cap_usd": "40"}):
             with self.assertRaisesRegex(replay.ReplayError, "registered budget is malformed"):
                 self.launch(budget=budget).confirm(self.resolved())
+
+
+class EngineBudgetTests(unittest.TestCase):
+    """The production provider: the engine's reader of the one committed pre-registration that
+    declares the definitive run's structured budget. Real git repositories; nothing spends."""
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name).resolve() / "repository"
+
+    def form(self, registration=DEFINITIVE, maximum="2", cap="40"):
+        return {"targets": [{"kind": "draft", "ref": "a"}, {"kind": "draft", "ref": "b"}],
+                "model": "m", "repetitions": 1, "tasks": ["one", "two"], "max_budget_usd": maximum,
+                "spend_cap_usd": cap, "pre_registration": registration, "definitive": True}
+
+    def request(self, registration=DEFINITIVE, maximum="2", cap="40"):
+        return dict(self.form(registration, maximum, cap), evidence="exploratory",
+                    targets=[target("draft", "a", "a" * 40), target("draft", "b", "b" * 40)])
+
+    def launch(self, estimate=10.0):
+        self.supervisor = FakeSupervisor(estimate)
+        admission = replay.ReplayAdmission(self.root, self.root / ".state", self.supervisor, None)
+        admission._resolve = lambda kind, ref: target(kind, ref, ("a" if ref == "a" else "b") * 40)
+        admission._confirm_resolved = lambda request: None
+        return definitive_launch.DefinitiveLaunch(admission)  # the production provider
+
+    def refusal(self, request=None):
+        with self.assertRaises(replay.ReplayRefusal) as caught:
+            definitive_launch.engine_budget(self.root, replay.ReplayRequest.parse(request or self.request()))
+        self.assertEqual(caught.exception.reason, str(caught.exception))
+        return caught.exception
+
+    def test_a_committed_definitive_plan_unlocks_the_preview_with_its_declared_caps(self):
+        budget_repository(self.root, (Path(DEFINITIVE).name, definitive_plan(
+            "per_run_usd=2.50, whole_run_cap_usd=40")),
+            ("2026-10-01-other.md", filled_plan()))
+        self.assertEqual(definitive_launch.engine_budget(self.root, replay.ReplayRequest.parse(self.request())),
+                         {"per_run_usd": "2.50", "whole_run_cap_usd": "40"})
+        launch = self.launch()
+        preview = launch.preview(self.form("./" + DEFINITIVE, "2.5", "40"))
+        self.assertEqual(preview["sampling"]["registered_budget"],
+                         {"per_run_usd": "2.50", "whole_run_cap_usd": "40"})
+        started = launch.start(preview["request"], "f" * 64)
+        self.assertEqual(started["run_id"], "definitive-run")
+        self.assertEqual(self.supervisor.started[0][1]["estimate_ceiling_usd"], "40")
+
+    def test_a_launch_above_the_declared_caps_is_refused(self):
+        budget_repository(self.root, (Path(DEFINITIVE).name, definitive_plan()))
+        for maximum, cap, named in (("2.01", "40", "per-run budget 2.01"), ("2", "40.5", "spend cap 40.5")):
+            launch = self.launch()
+            for step in (lambda: launch.preview(self.form(DEFINITIVE, maximum, cap)),
+                         lambda: launch.start(self.request(DEFINITIVE, maximum, cap), "f" * 64)):
+                with self.assertRaises(replay.ReplayRefusal) as caught:
+                    step()
+                self.assertEqual(caught.exception.code, definitive_launch.EXCEEDED)
+                self.assertIn(named, str(caught.exception))
+            self.assertEqual(self.supervisor.started, [])
+        with self.assertRaises(replay.ReplayRefusal) as caught:
+            self.launch(estimate=40.01).preview(self.form())
+        self.assertEqual(caught.exception.code, definitive_launch.EXCEEDED)
+
+    def test_no_declaring_plan_is_refused_naming_the_field_to_add(self):
+        # A plan whose Spend prose states figures is not read: only the structured field counts.
+        prose = filled_plan().replace("- **Spend:** filled", "- **Spend:** 2 USD per trial, 40 USD in all")
+        budget_repository(self.root, (Path(DEFINITIVE).name, prose))
+        refused = self.refusal()
+        self.assertEqual(refused.code, definitive_launch.UNREGISTERED)
+        self.assertIn("- **Definitive budget:** per_run_usd=AMOUNT, whole_run_cap_usd=AMOUNT", refused.reason)
+        self.assertIn("benchmarks/preregistrations", refused.reason)
+
+    def test_an_uncommitted_declaration_registers_nothing(self):
+        budget_repository(self.root, (Path(DEFINITIVE).name, filled_plan()))
+        (self.root / DEFINITIVE).write_text(definitive_plan(), encoding="utf-8")
+        self.assertEqual(self.refusal().code, definitive_launch.UNREGISTERED)
+
+    def test_more_than_one_declaring_plan_is_ambiguous(self):
+        budget_repository(self.root, (Path(DEFINITIVE).name, definitive_plan()),
+                          ("2026-10-02-definitive-again.md", definitive_plan()))
+        refused = self.refusal()
+        self.assertEqual(refused.code, definitive_launch.AMBIGUOUS)
+        self.assertIn("2026-10-02-definitive-again.md", refused.reason)
+
+    def test_a_request_naming_another_plan_or_none_is_refused(self):
+        budget_repository(self.root, (Path(DEFINITIVE).name, definitive_plan()),
+                          ("2026-10-01-other.md", filled_plan()))
+        for registration in ("benchmarks/preregistrations/2026-10-01-other.md", None):
+            refused = self.refusal(self.request(registration))
+            self.assertEqual(refused.code, definitive_launch.MISMATCH)
+            self.assertIn(DEFINITIVE, refused.reason)
+
+    def test_a_missing_amount_is_refused_naming_the_key_to_add(self):
+        budget_repository(self.root, (Path(DEFINITIVE).name, definitive_plan("per_run_usd=2")))
+        refused = self.refusal()
+        self.assertEqual(refused.code, definitive_launch.INCOMPLETE)
+        self.assertIn("add whole_run_cap_usd=AMOUNT", refused.reason)
+
+    def test_a_malformed_or_non_positive_amount_is_refused(self):
+        for value, named in (("per_run_usd=two, whole_run_cap_usd=40", "per_run_usd=two"),
+                             ("per_run_usd=0, whole_run_cap_usd=40", "per_run_usd=0"),
+                             ("per_run_usd=-2, whole_run_cap_usd=40", "per_run_usd=-2"),
+                             ("per_run_usd=2, whole_run_cap_usd=1e3", "whole_run_cap_usd=1e3"),
+                             ("per_run_usd=2, whole_run_cap_usd=40, run_usd=3", "run_usd"),
+                             ("per_run_usd=2, per_run_usd=3, whole_run_cap_usd=40", "given twice"),
+                             ("per_run_usd=50, whole_run_cap_usd=40", "above whole_run_cap_usd"),
+                             ("2 USD per run and 40 in all", "is not KEY=USD")):
+            with self.subTest(value=value):
+                self.temporary.cleanup()
+                self.temporary = tempfile.TemporaryDirectory()
+                self.root = Path(self.temporary.name).resolve() / "repository"
+                budget_repository(self.root, (Path(DEFINITIVE).name, definitive_plan(value)))
+                refused = self.refusal()
+                self.assertEqual(refused.code, definitive_launch.MALFORMED)
+                self.assertIn(named, refused.reason)
+        self.addCleanup(self.temporary.cleanup)
 
 
 class StartCeilingTests(unittest.TestCase):
@@ -291,8 +431,30 @@ class DefinitiveRouteTests(unittest.TestCase):
     def start(self, request, token):
         return self.http("/api/runs/replay/start", {"request": request, "confirmation_token": token})
 
-    def test_in_production_the_engine_registers_no_budget_and_the_client_hears_why(self):
-        self.assertEqual(self.preview(), (400, {"error": definitive_launch.UNREGISTERED}))
+    def engine_repository(self, *plans):
+        """The production reader, pointed at a fixture repository instead of this checkout."""
+        repository = budget_repository(self.base / "engine", *plans)
+        real = definitive_launch.engine_budget
+        self.budget_reader = mock.patch.object(definitive_launch, "engine_budget",
+                                               lambda _repository, request: real(repository, request))
+        self.budget_reader.__enter__()
+        self.addCleanup(self.budget_reader.__exit__, None, None, None)
+
+    def test_with_no_definitive_plan_the_client_hears_what_to_add(self):
+        self.engine_repository()
+        status, body = self.preview()
+        self.assertEqual((status, body["error"]), (400, definitive_launch.UNREGISTERED))
+        self.assertIn("Definitive budget", body["reason"])
+
+    def test_with_a_committed_definitive_plan_the_production_reader_previews_and_starts(self):
+        self.engine_repository((Path(DEFINITIVE).name, definitive_plan()))
+        status, preview = self.preview(pre_registration=DEFINITIVE)
+        self.assertEqual(status, 200, preview)
+        self.assertEqual(preview["sampling"]["registered_budget"], BUDGET)
+        status, started = self.start(preview["request"], preview["confirmation_token"])
+        self.assertEqual(status, 200, started)
+        status, body = self.preview(pre_registration=DEFINITIVE, spend_cap_usd="41")
+        self.assertEqual((status, body["error"]), (400, definitive_launch.EXCEEDED))
 
     def test_within_an_injected_budget_it_previews_and_starts(self):
         self.budget(BUDGET)

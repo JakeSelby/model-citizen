@@ -10,6 +10,7 @@ import datetime
 import re
 import subprocess
 import sys
+from decimal import Decimal
 from pathlib import Path
 
 EXPLORATORY = "exploratory"
@@ -29,6 +30,17 @@ REQUIRED = (
 PLACEHOLDER = re.compile(r"<[^<>\n]+>")
 DATED_NAME = re.compile(r"^(\d{4}-\d{2}-\d{2})-[A-Za-z0-9][A-Za-z0-9._-]*\.md$")
 FIELD = re.compile(r"^- \*\*(.+?):\*\*(.*)$")
+
+# The definitive evaluation's budget, the one structured spend declaration a plan carries:
+# `- **Definitive budget:** per_run_usd=2.50, whole_run_cap_usd=570` under Guardrails. A plan
+# without the field, or whose value starts with "none", is not the definitive run's, and the
+# free-text Spend field is never read for it.
+BUDGET_FIELD = ("Guardrails", "Definitive budget")
+BUDGET_KEYS = ("per_run_usd", "whole_run_cap_usd")
+BUDGET_SHAPE = "per_run_usd=AMOUNT, whole_run_cap_usd=AMOUNT"
+_NOT_DECLARED = re.compile(r"^none\b", re.IGNORECASE)
+_BUDGET_PAIR = re.compile(r"^([A-Za-z_]+)\s*=\s*(\S+)$")
+_USD = re.compile(r"^(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$")
 
 
 def sections(text):
@@ -68,6 +80,73 @@ def missing_fields(text):
         if not value or PLACEHOLDER.search(value):
             missing.append(label)
     return missing
+
+
+def budget_declaration(text):
+    """The plan's `Definitive budget` value, or None when it declares none: the field is absent,
+    says "none", or still holds the template's `<...>` placeholder."""
+    section, name = BUDGET_FIELD
+    value = fields(sections(text).get(section, "")).get(name)
+    if not value or _NOT_DECLARED.match(value) or PLACEHOLDER.search(value):
+        return None
+    return value
+
+
+def parse_budget(value):
+    """(budget, missing, malformed) for a `Definitive budget` value: `budget` is
+    `{per_run_usd, whole_run_cap_usd}` as written when both are positive USD amounts and nothing
+    else is wrong, else None; `missing` names each absent key; `malformed` says what is wrong."""
+    found, malformed = {}, []
+    for part in value.strip().strip("`").split(","):
+        part = part.strip().strip("`")
+        if not part:
+            continue
+        pair = _BUDGET_PAIR.match(part)
+        if not pair:
+            malformed.append("%r is not KEY=USD" % part)
+            continue
+        key, amount = pair.groups()
+        if key not in BUDGET_KEYS:
+            malformed.append("%s is not a budget key; the keys are %s"
+                             % (key, ", ".join(BUDGET_KEYS)))
+        elif key in found:
+            malformed.append("%s is given twice" % key)
+        elif not _USD.match(amount) or not Decimal(amount) > 0:
+            malformed.append("%s=%s is not a positive USD amount such as 2.50" % (key, amount))
+            found[key] = None
+        else:
+            found[key] = amount
+    missing = [key for key in BUDGET_KEYS if key not in found]
+    if (not malformed and not missing
+            and Decimal(found["per_run_usd"]) > Decimal(found["whole_run_cap_usd"])):
+        malformed.append("per_run_usd %s is above whole_run_cap_usd %s"
+                         % (found["per_run_usd"], found["whole_run_cap_usd"]))
+    budget = None if missing or malformed else {key: found[key] for key in BUDGET_KEYS}
+    return budget, missing, malformed
+
+
+def budget_problems(text):
+    """What is wrong with a declared `Definitive budget`; empty when the plan declares none."""
+    value = budget_declaration(text)
+    if value is None:
+        return []
+    _budget, missing, malformed = parse_budget(value)
+    return (["Definitive budget lacks %s=AMOUNT" % key for key in missing]
+            + ["Definitive budget: %s" % problem for problem in malformed])
+
+
+def definitive_plans(root):
+    """Every plan committed at HEAD under `DIRECTORY` that declares a `Definitive budget`, as
+    `(path relative to root, committed text)`. Uncommitted text never declares a budget."""
+    code, listed = _git(root, "ls-files", "-z", "--", DIRECTORY.as_posix())
+    if code:
+        return []
+    found = []
+    for rel in sorted(name for name in listed.split("\0") if name.endswith(".md")):
+        code, text = _git(root, "show", "HEAD:%s" % rel)
+        if not code and budget_declaration(text) is not None:
+            found.append((rel, text))
+    return found
 
 
 def _git(root, *args):
@@ -120,6 +199,10 @@ def check(path, root, today=None, cwd=None):
     missing = missing_fields(text)
     if missing:
         errors.append("the pre-registration leaves required fields unfilled: " + "; ".join(missing))
+    budget = budget_problems(text)
+    if budget:
+        errors.append("the pre-registration's Definitive budget must read exactly %s: %s"
+                      % (BUDGET_SHAPE, "; ".join(budget)))
     registered = fields(sections(text).get("Run", "")).get("Date registered", "")
     if "Run: Date registered" not in missing:
         try:

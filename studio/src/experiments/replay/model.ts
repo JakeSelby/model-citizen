@@ -215,12 +215,20 @@ const refusals: Record<string, string> = {
     "A worktree target has uncommitted changes. Commit them or checkpoint them as a draft first.",
   replay_refused: "The replay was refused. Check both targets, the tasks and the caps.",
   definitive_budget_unregistered:
-    "The engine has no registered budget for this run, so the definitive launch is refused. It waits on an engine budget reader; the Studio assumes no budget.",
+    "No committed pre-registration declares the definitive run's budget, so the definitive launch is refused. Add \"- **Definitive budget:** per_run_usd=AMOUNT, whole_run_cap_usd=AMOUNT\" under Guardrails in the definitive run's plan in benchmarks/preregistrations/ and merge it; the Studio assumes no budget.",
+  definitive_budget_ambiguous:
+    "More than one committed pre-registration declares a definitive budget, so the definitive launch is refused. Keep the Definitive budget field in the definitive run's plan alone and set it to none in the others.",
+  definitive_registration_mismatch:
+    "The definitive launch must name the pre-registration that declares the definitive budget. Choose that plan as this replay's pre-registration.",
+  definitive_budget_incomplete:
+    "The definitive run's Definitive budget lacks an amount, so the definitive launch is refused. Add both per_run_usd and whole_run_cap_usd to that field in its pre-registration and merge it.",
+  definitive_budget_malformed:
+    "The definitive run's Definitive budget is not \"per_run_usd=AMOUNT, whole_run_cap_usd=AMOUNT\" with positive USD amounts, so the definitive launch is refused. Correct the field in its pre-registration and merge it.",
   definitive_budget_unestimated:
     "The spend guard has no estimate for this run, so the definitive launch cannot be held to the registered whole-run cap and is refused.",
   definitive_launch_required: "A definitive request is launched only by the definitive evaluation action.",
   definitive_budget_exceeded:
-    "The definitive launch exceeds the engine's registered budget: its per-run budget, spend cap or estimated spend is above it.",
+    "The definitive launch exceeds the registered budget in its pre-registration: its per-run budget, spend cap or estimated spend is above it.",
 };
 
 export function replayErrorMessage(code: string): string {
