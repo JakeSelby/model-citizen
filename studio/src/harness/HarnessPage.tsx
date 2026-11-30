@@ -156,6 +156,7 @@ export function HarnessFrame({ title, question, itemNoun = "Item", metrics, fiel
               : <SettingsTable caption={`${title}: settings`} rows={settings.rows} fields={fields} edits={edits}
                 onEdit={onEdit} onDiscard={onDiscard} onDraft={onDraft} saving={saving} saveError={saveError}
                 itemHeading={itemNoun} draftControls={draftControls} draftOnChange={Boolean(draft?.optional && !draft.value)}
+                draftChosen={!draft || Boolean(draft.value)}
                 footerNote={settingsNote} />}
           {savedDraft && <SavedDraft name={savedDraft} />}
         </Stack>

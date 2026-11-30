@@ -22,6 +22,21 @@ export type ActivityEntry = {
   rollback_target: string;
 };
 
+/** Where a decision's module evidence opens: the Sources page's module browser. */
+const SOURCES_MODULES = "/harness/sources/modules";
+
+/**
+ * The text of an entry's evidence link. A module link names the page it opens, Sources, whatever
+ * older page name the engine's label still carries.
+ */
+export function evidenceLabel(entry: Pick<ActivityEntry, "evidence_href" | "evidence_label" | "hook">): string {
+  const href = entry.evidence_href;
+  if (entry.hook && (href === SOURCES_MODULES || href.startsWith(SOURCES_MODULES + "?"))) {
+    return `Open ${entry.hook} in Sources`;
+  }
+  return entry.evidence_label || "Open source evidence";
+}
+
 export type ActivitySource = {
   id: "decision-log" | "ownership-journal";
   status: "current" | "partial" | "empty" | "failed";

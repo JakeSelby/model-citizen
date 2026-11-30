@@ -2,6 +2,7 @@ import { Alert, Button, Code, Group, Stack, Text, TextInput } from "@mantine/cor
 import { type Ref, useRef, useState } from "react";
 
 import { CommandChip, StatusBadge } from "../components/StudioKit";
+import { EngineMessage } from "../configure/EngineMessage";
 import { previewRollback, rollBack } from "./api";
 import {
   noticeHeadline, noticeTone, restoredChanges, rollbackBlocker, rollbackNotice, shownValue,
@@ -17,7 +18,7 @@ export function RollbackDetails({ preview }: { preview: RollbackPreview }) {
       {preview.refusals.length > 0 && (
         <Alert color="red" title="Rollback is refused; nothing will change">
           <ul className="message-list">{preview.refusals.map((item) =>
-            <li key={`${item.code}:${item.message}`}><Code>{item.code}</Code> {item.message}</li>)}</ul>
+            <li key={`${item.code}:${item.message}`}><Code>{item.code}</Code> <EngineMessage text={item.message} /></li>)}</ul>
         </Alert>
       )}
       {keys.length > 0 && <div>
@@ -74,7 +75,7 @@ export function RollbackControls({ preview, confirmation, busy, describedBy, onC
 type ResultProps = { notice: RollbackNotice | null; onDismiss: () => void; dismissRef?: Ref<HTMLButtonElement> };
 
 /**
- * The finished rollback, kept above the Activity list until it is dismissed. The status region is
+ * The finished rollback, kept above the Safety log entries until it is dismissed. The status region is
  * always mounted, so the result is announced once when it arrives and not again when the list
  * behind it refreshes; the dismiss control sits outside it, so it is not read as part of the news.
  */
@@ -88,8 +89,8 @@ export function RollbackResultRegion({ notice, onDismiss, dismissRef }: ResultPr
             <Text component="h2" fw={650} size="md">Rollback of {notice.draft || notice.applyId.slice(0, 12)}</Text>
             <StatusBadge tone={noticeTone(notice)}>{notice.result?.status ?? "no result"}</StatusBadge>
           </Group>
-          <Text size="sm">{noticeHeadline(notice)}</Text>
-          {notice.result?.message ? <Text c="dimmed" size="sm">{notice.result.message}</Text> : null}
+          <Text size="sm"><EngineMessage text={noticeHeadline(notice)} /></Text>
+          {notice.result?.message ? <Text c="dimmed" size="sm"><EngineMessage text={notice.result.message} /></Text> : null}
           {keys.length > 0 && <div>
             <Text fw={650} size="sm">Configuration keys restored</Text>
             <ul className="message-list">{keys.map((row) => <li key={row.key}>
@@ -173,7 +174,7 @@ export function RollbackPanel({ applyId, onChanged, onResult }: Props) {
         <CommandChip command={`citizen draft rollback ${applyId} --preview --json`} label="Preview from the CLI" />
       </Group>
       <div aria-live="polite" role="status">
-        {message ? <Text size="sm">{message}</Text> : null}
+        {message ? <Text size="sm"><EngineMessage text={message} /></Text> : null}
       </div>
       {preview && <RollbackDetails preview={preview} />}
       {preview?.can_rollback && (

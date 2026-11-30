@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { CommandChip } from "../components/StudioKit";
 import { applyDraft, recoverApply, reviewDraftApply } from "./api";
+import { EngineMessage } from "./EngineMessage";
 import {
   applyBlocker, budgetDelta, canApply, canRecover, changedLive, coreFiles, outcomeAction, personalFiles,
   resultHeadline, shown,
@@ -20,7 +21,7 @@ export function ApplyReviewDetails({ review }: { review: ApplyReview }) {
       {review.refusals.length > 0 && (
         <Alert color="red" title="Apply is refused; nothing will change">
           <ul className="message-list">{review.refusals.map((item) =>
-            <li key={`${item.code}:${item.message}`}><Code>{item.code}</Code> {item.message}</li>)}</ul>
+            <li key={`${item.code}:${item.message}`}><Code>{item.code}</Code> <EngineMessage text={item.message} /></li>)}</ul>
         </Alert>
       )}
       <div>
@@ -70,17 +71,34 @@ export function ApplyReviewDetails({ review }: { review: ApplyReview }) {
   );
 }
 
+/**
+ * The finished apply. It renders inside the panel's status region, so it is a plain group rather
+ * than Mantine's default `role="alert"`, which would announce the headline a second time.
+ */
 export function ApplyOutcome({ result }: { result: ApplyResult }) {
   const color = result.applied ? (result.doctor.status === "attention" ? "yellow" : "green")
     : changedLive(result) || result.status === "abandoned" ? "blue" : "red";
   return (
-    <Alert color={color} title={resultHeadline(result)}>
-      <Text size="sm">{result.message}</Text>
+    <Alert color={color} role="group" title={resultHeadline(result)}>
+      <Text size="sm"><EngineMessage text={result.message} /></Text>
       {result.doctor.checks.filter((check) => check.status === "attention").length > 0 && (
         <ul className="message-list">{result.doctor.checks.filter((check) => check.status === "attention")
-          .map((check) => <li key={check.id}>{check.message}</li>)}</ul>
+          .map((check) => <li key={check.id}><EngineMessage text={check.message} /></li>)}</ul>
       )}
     </Alert>
+  );
+}
+
+/**
+ * The panel's one live region: progress and errors as a line, a finished apply as its outcome.
+ * The outcome's headline is its title, so the line is not repeated above it.
+ */
+export function ApplyStatus({ message, result }: { message: string; result: ApplyResult | null }) {
+  return (
+    <div aria-live="polite" role="status">
+      {message ? <Text size="sm"><EngineMessage text={message} /></Text> : null}
+      {result ? <ApplyOutcome result={result} /> : null}
+    </div>
   );
 }
 
@@ -198,12 +216,12 @@ export function DraftApply({ draft, revision, onApplied }: Props) {
       if (action.refreshOverview) onApplied?.();
       if (!action.show) return;
       setResult(outcome);
-      setMessage(resultHeadline(outcome));
+      setMessage("");
       setConfirmation("");
       if (changedLive(outcome)) setReview(null);
     } catch (reason) {
       if (current !== generation.current) return;
-      setMessage(reason instanceof Error ? reason.message : "The apply did not report a result. Check Activity before retrying.");
+      setMessage(reason instanceof Error ? reason.message : "The apply did not report a result. Check the Safety log before retrying.");
     } finally {
       setBusy("");
     }
@@ -220,7 +238,7 @@ export function DraftApply({ draft, revision, onApplied }: Props) {
       if (next.refreshOverview) onApplied?.();
       if (!next.show) return;
       setResult(outcome);
-      setMessage(resultHeadline(outcome));
+      setMessage("");
       setConfirmation("");
       if (outcome.status === "recovered" || outcome.status === "abandoned") setReview(null);
     } catch (reason) {
@@ -242,10 +260,7 @@ export function DraftApply({ draft, revision, onApplied }: Props) {
           <Button loading={busy === "reviewing"} disabled={busy !== ""} onClick={runReview} variant="default">Review draft</Button>
           <CommandChip command={`citizen draft review ${draft} --json`} label="Review from the CLI" />
         </Group>
-        <div aria-live="polite" role="status">
-          {message ? <Text size="sm">{message}</Text> : null}
-          {result ? <ApplyOutcome result={result} /> : null}
-        </div>
+        <ApplyStatus message={message} result={result} />
         {review?.interrupted && (
           <RecoverControls busy={busy} confirmation={confirmation} onConfirm={setConfirmation}
             onRecover={(action) => { void runRecover(action); }} review={review} />

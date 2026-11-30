@@ -21,6 +21,7 @@ import {
   ActivityRequestGate,
   continuationLabel,
   EMPTY_FILTERS,
+  evidenceLabel,
   mergeEntries,
   mergeSources,
   type ActivityEntry,
@@ -72,7 +73,7 @@ function ActivityRow({ entry, focused = false, onChanged, onRollback }: RowProps
         <ul>{entry.files.map((file) => <li key={file}><Code>{file}</Code></li>)}</ul>
       </div> : null}
       {entry.evidence_href ? <Anchor component={Link} mt="md" to={entry.evidence_href}>
-        {entry.evidence_label || "Open source evidence"}
+        {evidenceLabel(entry)}
       </Anchor> : null}
       {target ? <RollbackPanel applyId={target} onChanged={onChanged} onResult={onRollback} /> : null}
     </Paper>
@@ -216,7 +217,7 @@ export function ActivityPage({ embedded = false }: { embedded?: boolean } = {}) 
     <Stack gap="xl">
       <Group align="flex-end" className="page-heading" justify="space-between">
         <div>
-          <Text className="eyebrow">Studio / Activity</Text>
+          <Text className="eyebrow">Hooks / Safety log</Text>
           <Title order={embedded ? 2 : 1} ref={heading} tabIndex={-1}>What the harness decided and changed.</Title>
           <Text c="dimmed" mt="xs">Trace guardrails, governed Studio actions, and ownership evidence without rewriting history.</Text>
         </div>

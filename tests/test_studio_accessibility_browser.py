@@ -839,6 +839,14 @@ class StudioAccessibilityBrowserTests(unittest.TestCase):
                 self._set_label("Confirm the draft to apply", draft)
                 self._click("Apply " + draft)
                 self._wait("__has(%s)" % json.dumps("Applied draft %s." % draft), "the apply result fixture did not render")
+                # One live region carries the result, and its headline is shown once.
+                self.assertEqual(self.devtools.evaluate(
+                    "[...document.querySelectorAll('[role=status], [role=alert], [aria-live]')]"
+                    ".filter(node => node.textContent.includes(%s)).length" % json.dumps("Applied draft %s." % draft)),
+                    1, label)
+                self.assertEqual(self.devtools.evaluate(
+                    "document.querySelector('#draft-apply').innerText.split(%s).length - 1"
+                    % json.dumps("Applied. The doctor checks")), 1, label)
                 self._audit_into(failures, label + " applied")
                 self._assert_nothing_refused()
         self._report(failures)

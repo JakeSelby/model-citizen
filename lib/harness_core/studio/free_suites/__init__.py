@@ -157,7 +157,7 @@ def _discover_unit_tests_in_subprocess(target: Path) -> List[Dict[str, str]]:
     with tempfile.TemporaryDirectory() as temporary:
         profile = os.path.realpath(temporary)
         environment = dict(os.environ)
-        library = str(Path(__file__).resolve().parents[2])
+        library = str(Path(__file__).resolve().parents[3])
         environment.update({"HOME": profile, "HARNESS_HOME": profile,
                             "PYTHONDONTWRITEBYTECODE": "1"})
         environment["PYTHONPATH"] = library + (
@@ -432,6 +432,3 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print("free suite: command could not start", file=sys.stderr)
         return 2
 
-
-if __name__ == "__main__":
-    sys.exit(main())

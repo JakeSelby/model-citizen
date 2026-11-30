@@ -14,6 +14,12 @@
 .harness-table tbody:last-of-type th[scope="rowgroup"] { border-bottom: 0; }
 .harness-table .harness-num { text-align: right; white-space: nowrap; }
 .harness-table .harness-nowrap { white-space: nowrap; }
+/* The Efficacy table fits a desktop panel without a sideways scroll: its headings, multi-word
+   names and text metrics wrap between words, never inside one; figures and dates stay whole. */
+.harness-efficacy thead th,
+.harness-efficacy thead th.harness-num { white-space: normal; }
+.harness-efficacy .harness-text { white-space: normal; }
+.harness-efficacy .harness-name[data-words] { min-width: 8rem; white-space: normal; }
 .harness-table .harness-item { width: 36%; }
 /* The item column stays in view while a phone scrolls the figures sideways. An id never wraps,
    so it never breaks at a hyphen; a phone caps the column, lets a name of several words wrap

@@ -921,5 +921,73 @@ class SkillsFlow(support.StudioE2E):
 # End Phase B — Skills.
 
 
+# Every period the Studio serves comes back twice, a measured "before" and a measuring "after",
+# so each page's Efficacy table carries its widest shape: period roles and the Status column with
+# its badge and Evals link. A surface with no rows gets one placeholder item.
+MEASURING_PERIODS = r"""
+(() => {
+  const real = window.fetch.bind(window);
+  window.fetch = async (input, init) => {
+    const response = await real(input, init);
+    const url = typeof input === 'string' ? input : input.url;
+    if (!url.startsWith('/api/harness/periods') || !response.ok) return response;
+    const body = await response.clone().json();
+    const rows = body.rows.length ? body.rows : [{
+      item_id: 'e2e-placeholder', item_label: 'e2e placeholder', setting_label: 'on',
+      period: { start: '2026-01-01T00:00:00Z', end: null }, status: 'measured', window_days: 7, metrics: {},
+    }];
+    const doubled = rows.flatMap((row) => [
+      { ...row, status: 'measured', period: { start: row.period.start, end: row.period.start } },
+      { ...row, status: 'measuring', measuring_day: 1, period: { start: row.period.start, end: null } },
+    ]);
+    return new Response(JSON.stringify({ ...body, rows: doubled }),
+      { status: response.status, headers: { 'Content-Type': 'application/json' } });
+  };
+})();
+"""
+
+# The scroll region of a page's Efficacy table: its width as laid out and as shown.
+EFFICACY_WIDTHS = ("(() => { const region = document.querySelector('[role=region][aria-label=%s]');"
+                   " return region && [region.scrollWidth, region.clientWidth]; })()")
+
+
+class EfficacyFitFlow(support.StudioE2E):
+    """At 1280 px, dark theme with the sidebar open, every Harness page's Efficacy table fits its
+    panel, Status column included, with no sideways scroll."""
+
+    PAGES = (("rules", "Rules"), ("stances", "Stances"), ("skills", "Skills"), ("hooks", "Hooks"),
+             ("roles", "Roles"), ("workflows", "Workflows"), ("sources", "Sources"))
+
+    def tearDown(self):
+        if hasattr(self, "devtools"):
+            self.assert_no_network()
+        self.assert_no_model_calls()
+        super().tearDown()
+
+    def prepare_home(self):
+        seed_delegated_usage(self.home)
+
+    def test_every_efficacy_table_fits_at_1280_px(self):
+        self.viewport(1280, 800, "dark")
+        self.devtools.call("Page.enable")
+        self.devtools.call("Page.addScriptToEvaluateOnNewDocument", {"source": MEASURING_PERIODS})
+        self.open("#/harness/rules")
+        widths = {}
+        for surface, title in self.PAGES:
+            caption = title + ": efficacy by setting period"
+            self.js("location.hash = %s" % json.dumps("#/harness/" + surface))
+            self.wait("document.querySelector('.nav-link[aria-current=page]')?.textContent === %s"
+                      % json.dumps(title), title + " was not the current area")
+            self.wait("document.querySelector('table[aria-label=%s] tr[data-status=measuring]') !== null"
+                      % json.dumps(caption), title + " showed no measuring period", seconds=60)
+            self.wait("[...document.querySelectorAll('table[aria-label=%s] th')]"
+                      ".some(th => th.textContent === 'Status')" % json.dumps(caption),
+                      title + " showed no Status column")
+            self.assertGreaterEqual(self.js("innerWidth"), 1280)
+            widths[title] = self.js(EFFICACY_WIDTHS % json.dumps(caption))
+        overflowing = {title: pair for title, pair in widths.items() if not pair or pair[0] > pair[1]}
+        self.assertEqual(overflowing, {}, "scrollWidth, clientWidth per page: %r" % widths)
+
+
 if __name__ == "__main__":
     unittest.main()

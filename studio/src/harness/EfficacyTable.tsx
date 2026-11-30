@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 
 import "./harness.css";
 import {
-  DEFAULT_EVALS_HREF, NO_VALUE, groupRows, isNumericColumn, measuringText, metricText, periodRole, periodText,
+  DEFAULT_EVALS_HREF, NO_VALUE, groupRows, isNumericColumn, measuringText, metricText, periodRole, shortDate,
   type MetricColumn, type PeriodRow,
 } from "./model";
 
@@ -11,6 +11,14 @@ import {
 function Metric({ text }: { text: string }) {
   if (!NO_VALUE.has(text)) return <>{text}</>;
   return <Text span size="sm" c="dimmed"><span aria-hidden="true">–</span><span className="visually-hidden">{text || "none"}</span></Text>;
+}
+
+/** `periodText` with each date kept whole, so a narrow column wraps the span only between dates. */
+function Period({ period }: { period: PeriodRow["period"] }) {
+  const start = <span className="harness-nowrap">{shortDate(period.start)}</span>;
+  return period.end
+    ? <>{start} to <span className="harness-nowrap">{shortDate(period.end)}</span></>
+    : <>since {start}</>;
 }
 
 /** A measured period no session ran under says so, rather than "measured" over a row of zeros. */
@@ -27,14 +35,15 @@ export function EfficacyTable({ caption, rows, columns, itemHeading = "Item" }: 
 }) {
   const numeric = new Set(columns.filter((column) => (column.align ?? (isNumericColumn(rows, column.key) ? "right" : "left")) === "right")
     .map((column) => column.key));
-  // Figures never wrap; a short text metric (a model, a date) reads better on one line too.
-  // Status earns its column only when some row is measuring or ran no session.
+  // Figures never wrap; a text metric (a model, a reading) wraps between its words, so the whole
+  // table, Status included, fits a desktop panel. Status earns its column only when some row is
+  // measuring or ran no session.
   const showStatus = rows.some((row) => statusText(row) !== "measured");
-  const align = (key: string) => numeric.has(key) ? "harness-num" : "harness-nowrap";
+  const align = (key: string) => numeric.has(key) ? "harness-num" : "harness-text";
   return <div className="harness-panel">
     <Table.ScrollContainer minWidth={640}
       scrollAreaProps={{ type: "auto", offsetScrollbars: false, viewportProps: { role: "region", "aria-label": caption, tabIndex: 0 } }}>
-      <Table verticalSpacing="sm" aria-label={caption} className="data-table harness-table">
+      <Table verticalSpacing="sm" aria-label={caption} className="data-table harness-table harness-efficacy">
         <Table.Caption className="visually-hidden">{caption}</Table.Caption>
         <Table.Thead>
           <Table.Tr>
@@ -57,9 +66,9 @@ export function EfficacyTable({ caption, rows, columns, itemHeading = "Item" }: 
             >
               {index === 0 && <Table.Th scope="rowgroup" rowSpan={group.rows.length} fw={600} className="harness-sticky"><span className="harness-name" title={group.item_label} data-words={/\s/.test(group.item_label) || undefined}>{group.item_label}</span></Table.Th>}
               <Table.Td>{row.setting_label}</Table.Td>
-              <Table.Td className="harness-nowrap">
+              <Table.Td>
                 {role && <Text size="sm" fw={600}>{role}</Text>}
-                <Text size="sm" c={role ? "dimmed" : undefined}>{periodText(row.period)}</Text>
+                <Text size="sm" c={role ? "dimmed" : undefined}><Period period={row.period} /></Text>
               </Table.Td>
               {columns.map((column) => <Table.Td key={column.key} className={align(column.key)}>
                 {column.render ? column.render(row) : <Metric text={metricText(row.metrics[column.key], column.key)} />}
