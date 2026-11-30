@@ -89,6 +89,21 @@ test("an old bookmark keeps its query and fragment, and Activity opens the safet
     { pathname: "/home", search: "?x=1", hash: "#top" });
 });
 
+test("every old address lands on its new page with its query and fragment kept", () => {
+  for (const [from, to] of Object.entries(OLD_PATHS)) {
+    const landed = fallbackLocation({ pathname: from, search: "?draft=d1&line=3", hash: "#drafts" });
+    assert.equal(landed.pathname, to, from);
+    assert.equal(landed.hash, "#drafts", from);
+    const params = new URLSearchParams(landed.search);
+    assert.equal(params.get("draft"), "d1", from);
+    assert.equal(params.get("line"), "3", from);
+  }
+  // The old Configure page had one address and no per-page view, so its draft-editor deep link
+  // opens that draft in the Changes inbox.
+  assert.deepEqual(fallbackLocation({ pathname: "/configure", search: "?draft=d1", hash: "#drafts" }),
+    { pathname: "/changes", search: "?draft=d1", hash: "#drafts" });
+});
+
 test("each page carries the CLI command of the page it re-homes", () => {
   assert.equal(pageCommand("/home"), "citizen home");
   assert.equal(pageCommand("/sessions"), "citizen sessions list");

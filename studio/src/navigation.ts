@@ -72,6 +72,8 @@ export function pageCommand(pathname: string): string {
 
 // Old top-level paths still found in bookmarks and evidence links, and the page each now lives on.
 // The query and fragment carry over, so `/library?path=<module>` still opens that module.
+// The old Configure page had one address for every module kind, so it matches no single Harness
+// page; it opens Changes, where `/configure?draft=NAME#drafts` still selects that draft.
 export const OLD_PATHS: Readonly<Record<string, string>> = {
   "/": HOME_PATH,
   "/setup": "/baseline",

@@ -421,7 +421,7 @@ textarea:focus-visible {
 [data-state="error"] .state-symbol, [data-state="refused"] .state-symbol { color: var(--studio-danger); background: var(--studio-danger-wash); }
 .state-content { min-width: 0; overflow-wrap: anywhere; }
 .state-content > .mantine-Button-root { margin-top: var(--studio-space-3); }
-.section-heading, .command-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--studio-space-4); }
+.command-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--studio-space-4); }
 .code-view { max-width: 100%; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; padding: var(--studio-space-2) var(--studio-space-3); border: var(--studio-border-width) solid var(--studio-border-default); border-radius: var(--studio-radius-sm); color: var(--studio-ink-primary); background: var(--studio-surface-subtle); font-family: var(--mantine-font-family-monospace); font-size: var(--studio-text-xs); line-height: 1.55; tab-size: 2; }
 .diff-line { display: block; min-width: 0; }
 .diff-view { white-space: pre-wrap; }
