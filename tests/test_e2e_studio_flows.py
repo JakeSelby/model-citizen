@@ -433,29 +433,17 @@ class StudioEndToEndFlows(support.StudioE2E):
         self.fail("%s did not finish: %s" % (suite_id, latest))
 
     def test_compare_two_finished_replays_from_the_compare_panel(self):
-        """Flow 5 (#990): two finished replays, compared from the Compare panel.
-
-        The served route has a known defect: it reads the run supervisor off the mutation
-        thread (``server._runs_compare``) and the run index refuses a second thread, so it
-        answers 404 ``compare_not_found`` for any real run. Its fix is in review separately. A
-        capability probe asks the route to compare the seeded runs: a 200 means the fix is
-        present and the success path is asserted; exactly the known 404 means it is not, and
-        the panel must show that answer. Any other answer fails. The fallback goes once both
-        changes are merged.
-        """
+        """Flow 5 (#990): two finished replays, compared from the Compare panel."""
         first, _second = self.run_ids
         self.assertEqual(self.cli_json("runs", "compare", first + ":1", first + ":2")["base"]
                          ["run_id"], first, "the seeded runs are not finished replays")
         probe = {"base": {"run_id": first, "target": 1},
                  "candidate": {"run_id": first, "target": 2}}
         status, answer = self.api("POST", "/api/runs/compare", probe)
-        fixed = status == 200
-        if not fixed:
-            self.assertEqual((status, answer), (404, {"error": "compare_not_found"}))
-        else:
-            self.assertTrue(answer["comparable"], answer)
-            self.assertEqual(answer["result"]["arms"][0]["measures"]["cost_per_passed"]
-                             ["reading"], "lower", "the cheaper target did not read lower")
+        self.assertEqual(status, 200, answer)
+        self.assertTrue(answer["comparable"], answer)
+        self.assertEqual(answer["result"]["arms"][0]["measures"]["cost_per_passed"]
+                         ["reading"], "lower", "the cheaper target did not read lower")
         self.open("#/evals")
         self.wait("__has('Compare two runs, paired by task.')", "the compare panel did not render",
                   seconds=60)
@@ -466,15 +454,10 @@ class StudioEndToEndFlows(support.StudioE2E):
                       label + " did not take the run id")
         self.choose_option("Candidate target", "2")
         self.click("Compare")
-        if fixed:
-            self.wait("__has('Compared by the engine.')", "the engine did not compare the runs",
-                      seconds=60, section="Compare two runs")
-            self.assertIn("paired by task",
-                          self.js("document.querySelector('caption')?.textContent || ''"))
-        else:
-            self.wait("__has('One of the runs is not known to this Studio.')",
-                      "the panel did not show the route's answer", seconds=60,
-                      section="Compare two runs")
+        self.wait("__has('Compared by the engine.')", "the engine did not compare the runs",
+                  seconds=60, section="Compare two runs")
+        self.assertIn("paired by task",
+                      self.js("document.querySelector('caption')?.textContent || ''"))
 
     def test_apply_a_draft_then_roll_it_back_from_hooks(self):
         """Flow 3 (#978/#979): review, confirm and apply; then preview and roll back."""
