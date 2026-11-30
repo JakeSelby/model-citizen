@@ -4,10 +4,11 @@
 Where ``test_e2e_studio_flows`` proves each page works, each test here follows one journey a
 user takes across pages, with real clicks, and checks what the user sees at every step: a
 setting saved into a draft; a draft opened, tested, applied, seen in history and rolled back; a
-free suite paused and cancelled; and Sources drilled down to a module's layer. The fixture and
-its seals are described in ``studio_e2e_support``; the module runs only with ``STUDIO_E2E=1``,
-which ``.github/workflows/studio-e2e.yml`` sets. Every test ends by proving the tab requested
-nothing outside the Studio's loopback origin and no model client ran.
+free suite paused and cancelled; Sources drilled down to a module's layer; and a setting sent to
+Changes with no draft picked. The fixture and its seals are described in ``studio_e2e_support``;
+the module runs only with ``STUDIO_E2E=1``, which ``.github/workflows/studio-e2e.yml`` sets.
+Every test ends by proving the tab requested nothing outside the Studio's loopback origin and no
+model client ran.
 """
 from __future__ import annotations
 
@@ -337,6 +338,49 @@ class StudioJourneys(support.StudioE2E):
         self.wait(module + ".open === true", "the module did not open")
         shown = self.js(module + ".innerText")
         self.assertIn("State provenance: %s" % switched["layer"], shown)
+
+    # Journey 6.
+    def test_a_settings_edit_sent_with_no_draft_opens_its_draft_in_changes(self):
+        """Rules > Settings, no draft picked: the save makes a draft; its link opens that draft in
+        Changes, listed as waiting and marked as coming from Rules."""
+        live_before = self.config_path.read_bytes()
+        self.open("#/harness/rules?tab=settings")
+        self.open_rules_settings()
+        self.assertTrue(self.rule_switch_on(RULE), RULE + " is not on before the edit")
+
+        self.js(_switch("Rules: settings", RULE) + ".click()")
+        self.wait("%s.dataset.draft === 'true'" % _row("Rules: settings", RULE),
+                  "the edited row was not marked as drafted")
+        self.assertFalse(self.rule_switch_on(RULE))
+        self.assertIn("Draft, not applied", self.js(_row("Rules: settings", RULE) + ".textContent"))
+        self.assertTrue(self.js("__has('1 change in draft')"), "the footer did not count the edit")
+        self.click("Send to Changes")
+
+        self.wait("__has('1 draft made; nothing live changed.')", "the save made no draft",
+                  seconds=120)
+        heading = ("[...document.querySelectorAll('h2')].map(h => h.textContent)"
+                   ".find(text => text.startsWith('Draft without-%s-'))" % RULE)
+        self.wait(heading, "the saved draft was not named", seconds=30)
+        draft = self.js(heading)[len("Draft "):]
+        self.discard_after(draft)
+        self.assertEqual(self.config_path.read_bytes(), live_before, "saving changed live config")
+        # The edit left the tab; the live setting it shows is still on.
+        self.wait(_switch("Rules: settings", RULE) + "?.checked === true",
+                  "the Settings tab no longer shows the live setting")
+
+        self.follow_link("Review %s in Changes" % draft)
+        self.wait("location.hash === %s" % json.dumps("#/changes?draft=" + draft),
+                  "the link did not open the draft in Changes")
+        self.wait_against(self.waiting_card(draft) + " != null",
+                          "Changes did not list %s as waiting" % draft, "/api/changes/drafts")
+        self.assertIn("From rules", self.js(self.waiting_card(draft) + ".textContent"))
+        self.wait("document.getElementById('change-detail-title')?.textContent === %s"
+                  % json.dumps(draft), "the draft did not open")
+        self.review_passes()
+        keys = self.js("[...document.querySelectorAll('#draft-apply li')].map(li => li.textContent)")
+        self.assertTrue(any(RULE in key and key.rstrip().endswith("off") for key in keys),
+                        "the review did not show %s switched off: %s" % (RULE, keys))
+        self.assertEqual(self.config_path.read_bytes(), live_before, "review changed live config")
 
 
 if __name__ == "__main__":

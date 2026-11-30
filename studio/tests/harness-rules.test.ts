@@ -148,7 +148,8 @@ test("saving switches a rule off through Try without it, calling onDraft with th
 
   const html = renderToStaticMarkup(h(MantineProvider, {}, h(QueryClientProvider, { client: new QueryClient() },
     h(MemoryRouter, {}, h(TriedDrafts, { results: done.results })))));
-  assert.ok(html.includes("Draft without-secrets-1") && html.includes("Open drafts in Changes"));
+  assert.ok(html.includes("Draft without-secrets-1"));
+  assert.match(html, /<a[^>]*href="\/changes\?draft=without-secrets-1"[^>]*>Review without-secrets-1 in Changes<\/a>/);
 });
 
 test("a refused switch keeps the drafts already made and names the rule", async () => {
