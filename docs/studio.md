@@ -50,6 +50,11 @@ random `*.localhost` host name, unique to the running instance.
   `frame-ancestors 'none'`, plus `nosniff` and `no-referrer`, and no CORS header.
 - **Secrets stay out.** A secret or keychain reference in your configuration is shown as its source
   and name, never its value, and file access is refused outside the Studio's known roots.
+- **Applying a draft and starting a paid run need you at the Mac.** A session proves a browser,
+  not a person, so both ask for Touch ID or your login password first, as
+  [runtime controls](runtime-controls.md) describes. That check exists only on macOS: on Linux
+  the Studio shows, edits and tests drafts and runs the free suites, and refuses an apply or a
+  paid run. Installing a routine also needs macOS, since routines are launchd agents.
 
 ## The pages
 
@@ -65,7 +70,8 @@ command, the command its evidence comes from, so every page can be repeated in a
 - **Sessions** (`/#/sessions`, `citizen sessions list`): what each session cost and how much context
   it carried, against your context stance, with the top sessions, context per call, and each
   auto-trim, compaction and harness reseed. A session's detail is at `/#/sessions/SESSION`. Costs
-  come from the local [usage ledger](usage.md).
+  are read from your session transcripts and priced at the current price table; the
+  [usage ledger](usage.md) is not consulted.
 
   ![Sessions: spend, cost per turn and context per call against the 160k and 400k lines, with each compaction and reseed](images/studio/sessions.png)
 - **Harness**: seven pages, one per part of the harness. Each opens on **Efficacy**, its rows
