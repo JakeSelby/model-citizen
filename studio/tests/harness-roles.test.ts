@@ -69,8 +69,9 @@ test("the Roles page renders each role's period with spawns, tier, effort, cost 
     assert.ok(html.includes(heading), heading);
   }
   const builder = /<tbody[^>]*data-item="builder"[^>]*>([\s\S]*?)<\/tbody>/.exec(html)?.[1] ?? "";
+  const builderText = builder.replace(/<[^>]+>/g, "");
   for (const value of ["strong · medium effort", "570", "claude-opus-5-5 +3", "$2.82 · $7.01", "12% · 67 of 545", "since Sep 12"]) {
-    assert.ok(builder.includes(value), value);
+    assert.ok(builderText.includes(value), value);
   }
   assert.ok(!builder.includes("$3525.73"), "the total cost column is gone; the per-spawn spread stays");
   const builtIn = /<tbody[^>]*data-item="built-in"[^>]*>([\s\S]*?)<\/tbody>/.exec(html)?.[1] ?? "";

@@ -100,7 +100,8 @@ test("the Skills page shows each skill's loaded and invoked sessions per period"
   }
   assert.ok(!html.includes(">Loaded in<"), "the loading sessions are in Invoked in, not a column of their own");
   const plan = /<tbody[^>]*data-item="plan-authoring"[^>]*>([\s\S]*?)<\/tbody>/.exec(html)?.[1] ?? "";
-  for (const value of ["Always", "6 of 34", ">invoked<", "since Sep 20", "width:18%"]) assert.ok(plan.includes(value), value);
+  for (const value of ["Always", "6 of 34", ">invoked<", "width:18%"]) assert.ok(plan.includes(value), value);
+  assert.ok(plan.replace(/<[^>]+>/g, "").includes("since Sep 20"), "since Sep 20");
   const sandbox = /<tbody[^>]*data-item="sandbox"[^>]*>([\s\S]*?)<\/tbody>/.exec(html)?.[1] ?? "";
   assert.ok(sandbox.includes(">never invoked<") && sandbox.includes(`title="${NEVER_INVOKED}"`), "a skill loaded and never invoked is marked so");
   assert.ok(sandbox.includes(">66<"), "the description tokens come from the Settings rows");

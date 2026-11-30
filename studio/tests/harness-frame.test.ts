@@ -150,7 +150,8 @@ test("a changed item's before row and measuring row are adjacent", () => {
   const periods = [...body.matchAll(/<tr[^>]*data-period="([^"]+)"/g)].map((match) => match[1]);
   assert.deepEqual(periods, ["Before", "After"]);
   assert.ok(body.indexOf("Old wording") < body.indexOf("New wording"));
-  assert.ok(body.includes("Sep 24 to Oct 8"));
+  // Each date of a period is kept whole in its own span; the text reads as one phrase.
+  assert.ok(body.replace(/<[^>]+>/g, "").includes("Sep 24 to Oct 8"));
   assert.match(body, /rowspan="2"[^>]*><span class="harness-name"[^>]*>Offer alternatives on decisions/i);
 });
 
