@@ -148,7 +148,8 @@ test("the picker creates a draft and selects it, or shows why not", async () => 
   assert.match(await createAndSelect("try-hooks", DRAFTS, create, (name) => chosen.push(name)), /already exists/);
   assert.deepEqual(created, ["fresh"], "a name already listed never reaches the server");
   const refused = async () => { throw new Error("draft-exists"); };
-  assert.equal(await createAndSelect("other", DRAFTS, refused, (name) => chosen.push(name)), "draft-exists");
+  assert.equal(await createAndSelect("other", DRAFTS, refused, (name) => chosen.push(name)),
+    "A draft named other already exists; pick it instead.", "the server's refusal reads as the listed case does");
   assert.deepEqual(chosen, ["fresh"]);
 });
 

@@ -2,7 +2,7 @@ import { Button, Group, Select, Stack, Text, TextInput } from "@mantine/core";
 import { useState } from "react";
 
 import { useDrafts } from "./api";
-import { newDraftError, pickerOptions, type ChangesDraft } from "./model";
+import { draftExistsMessage, newDraftError, pickerOptions, type ChangesDraft } from "./model";
 
 /**
  * Create `name` through `create`, then select it. Resolves to "" on success, or to the refusal to
@@ -19,7 +19,9 @@ export async function createAndSelect(
     onChange(created.name);
     return "";
   } catch (error) {
-    return error instanceof Error ? error.message : "The draft could not be created.";
+    if (!(error instanceof Error)) return "The draft could not be created.";
+    // A list not yet loaded cannot catch a taken name, so the server's code gets the same sentence.
+    return error.message === "draft-exists" ? draftExistsMessage(name) : error.message;
   }
 }
 

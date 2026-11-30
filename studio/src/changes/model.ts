@@ -94,8 +94,13 @@ export function newDraftError(name: string, drafts: ChangesDraft[]): string {
   const trimmed = name.trim();
   if (!trimmed) return "Name the new draft.";
   if (!NAME.test(trimmed)) return "Use letters, numbers, dots, underscores and hyphens, starting with a letter or number.";
-  if (drafts.some((draft) => draft.name === trimmed)) return `A draft named ${trimmed} already exists; pick it instead.`;
+  if (drafts.some((draft) => draft.name === trimmed)) return draftExistsMessage(trimmed);
   return "";
+}
+
+/** The sentence for a taken name, whether the list showed it or the server refused it (`draft-exists`). */
+export function draftExistsMessage(name: string): string {
+  return `A draft named ${name.trim()} already exists; pick it instead.`;
 }
 
 /** The picker's options: every draft, newest first, labelled with its status. */
