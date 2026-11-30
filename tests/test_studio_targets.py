@@ -181,10 +181,10 @@ except OSError:
         with mock.patch.object(targets.platform, "system", return_value="Linux"), \
                 mock.patch.object(targets.shutil, "which", return_value="/usr/bin/unshare"):
             self.assertEqual(targets._sync_command(),
-                             ["/usr/bin/unshare", "--net", "--"] + command)
+                             ["/usr/bin/unshare", "--map-current-user", "--net", "--"] + command)
         if sys.platform.startswith("linux"):
             try:
-                prefix = targets._sync_command()[:3]
+                prefix = targets._sync_command()[:-len(command)]
             except targets.TargetError:
                 return
             probe = subprocess.run(prefix + [sys.executable, "-c", (

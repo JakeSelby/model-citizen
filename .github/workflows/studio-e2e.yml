@@ -32,6 +32,16 @@ jobs:
       # studio-lifecycle job qualifies; nothing is downloaded. A missing browser fails here.
       - name: Chrome is present
         run: google-chrome --version
+      # A run target syncs inside a network namespace that an unprivileged user holds through a
+      # user namespace (`unshare --map-current-user --net`). Ubuntu 24.04 confines unprivileged
+      # user namespaces with AppArmor, so every free run and replay preview would be refused here;
+      # lift that restriction on this throwaway runner, as a developer's Linux host allows it.
+      - name: Allow unprivileged user namespaces
+        run: |
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          unshare --map-current-user --net -- true
       - name: Bundle size budgets
         run: python3 scripts/studio_budgets.py bundle
       - name: End-to-end flows and live budgets
