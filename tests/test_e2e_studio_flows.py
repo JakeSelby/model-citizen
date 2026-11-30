@@ -154,6 +154,7 @@ class StudioEndToEndFlows(support.StudioE2E):
 
     def prepare_home(self):
         if self._testMethodName in ("test_compare_two_finished_replays_from_the_compare_panel",
+                                    "test_pick_two_replays_from_the_run_history_and_compare",
                                     "test_old_bookmarks_land_on_their_new_page"):
             self.run_ids = seed_finished_replays(self.home, self.checkout.root)
         if self._testMethodName in ("test_roles_page_reads_efficacy_and_settings",
@@ -470,6 +471,56 @@ class StudioEndToEndFlows(support.StudioE2E):
                   seconds=60, section="Compare two runs")
         self.assertIn("paired by task",
                       self.js("document.querySelector('caption')?.textContent || ''"))
+        self.assert_verdicts_whole()
+
+    def assert_verdicts_whole(self) -> None:
+        """Every compare verdict badge shows its whole word, at the default desktop width."""
+        self.viewport(1280, 800, "dark")
+        badges = self.js("[...document.querySelectorAll('.compare-verdict .mantine-Badge-root')]"
+                         ".map(badge => badge.querySelector('.mantine-Badge-label'))"
+                         ".map(label => ({ text: label.textContent, needed: label.scrollWidth,"
+                         " shown: label.clientWidth }))")
+        self.assertTrue(badges, "the comparison showed no verdict badge")
+        clipped = [item for item in badges if item["needed"] > item["shown"]]
+        self.assertEqual(clipped, [], "a verdict badge is cut short")
+
+    def test_pick_two_replays_from_the_run_history_and_compare(self):
+        """Two finished replays picked from the run history fill Compare, which then compares."""
+        first, second = self.run_ids
+        probe = {"base": {"run_id": second, "target": 1},
+                 "candidate": {"run_id": first, "target": 2}}
+        status, answer = self.api("POST", "/api/runs/compare", probe)
+        self.assertEqual(status, 200, answer)
+        expected = ("Compared by the engine." if answer["comparable"]
+                    else "Not compared; the differences are named below.")
+        self.open("#/evals")
+        heading = ("[...document.querySelectorAll('h2')].find(h => h.textContent ==="
+                   " 'Compare two runs, paired by task.')")
+        in_view = ("(rect => rect.top >= document.querySelector('.studio-header')"
+                   ".getBoundingClientRect().bottom && rect.bottom <= innerHeight)"
+                   "(%s.getBoundingClientRect())" % heading)
+        for side, run in (("base", second), ("candidate", first)):
+            row = ("document.querySelector('[aria-label=\"Run history\"] tr[data-run-id=\"%s\"]')"
+                   % run)
+            self.wait(row + " != null", "the run history did not list run " + run, seconds=60)
+            shown = self.js("(code => ({ text: code.textContent, title: code.title }))"
+                            "(%s.querySelector('code'))" % row)
+            self.assertTrue(shown["text"].startswith(run[:8]), shown)
+            self.assertEqual(shown["title"], run, shown)
+            self.js("%s.scrollIntoView({ block: 'center' })" % row)
+            self.js("%s.querySelector('button[aria-label^=\"Use as %s\"]').click()" % (row, side))
+            label = "Base run id" if side == "base" else "Candidate run id"
+            self.wait("__labelled(%s).value === %s" % (json.dumps(label), json.dumps(run)),
+                      "%s did not take run %s" % (label, run))
+            self.wait("document.activeElement === %s" % heading,
+                      "focus did not move to the Compare heading")
+            self.wait(in_view, "the Compare heading is not in view after Use as " + side,
+                      seconds=10)
+        self.click("Compare")
+        self.wait("__has(%s)" % json.dumps(expected), "the picked runs were not compared",
+                  seconds=60, section="Compare two runs")
+        if answer["comparable"]:
+            self.assert_verdicts_whole()
 
     def test_apply_a_draft_then_roll_it_back_from_hooks(self):
         """Flow 3 (#978/#979): review, confirm and apply; then preview and roll back."""
@@ -698,6 +749,23 @@ class EvalsFlow(support.StudioE2E):
         self.assertNotIn("evidence", shown.lower())
         self.assertEqual(self.js("document.querySelectorAll('[data-label=pre-registered]').length"),
                          0)
+        # At a desktop width the change column keeps its room and never splits a name.
+        self.viewport(1280, 800, "dark")
+        layout = self.js(
+            "(() => { const cell = document.querySelector('[data-boundary^=\"stances:voice:\"]"
+            " th[scope=rowgroup]'); const walker = document.createTreeWalker(cell,"
+            " NodeFilter.SHOW_TEXT); let node; const lines = {}; while ((node = walker.nextNode()))"
+            " { for (const word of node.textContent.split(/\\s+/).filter(Boolean)) {"
+            " const start = node.textContent.indexOf(word); const range = document.createRange();"
+            " range.setStart(node, start); range.setEnd(node, start + word.length);"
+            " lines[word] = new Set([...range.getClientRects()].map(r => Math.round(r.top))).size;"
+            " } } return { width: cell.getBoundingClientRect().width, lines,"
+            " headings: [...cell.closest('table').querySelectorAll('thead th')]"
+            ".map(th => th.textContent) }; })()")
+        self.assertGreaterEqual(layout["width"], 255, layout)
+        self.assertEqual({word: count for word, count in layout["lines"].items() if count != 1}, {},
+                         "a word in the change column broke across lines")
+        self.assertEqual(layout["headings"], ["Change", "Metric", "Before", "After", "Difference"])
 
         self.js("location.hash = '#/evals?tab=qualification'")
         self.wait("document.querySelector('[data-client=\"claude-code-cli-macos\"]') !== null",

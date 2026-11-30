@@ -35,6 +35,14 @@ export type CompareResult = {
   preferred: Record<string, "lower" | "higher">; result: EngineCompare | null; error: string | null;
 };
 
+/** A run picked from the run history for one side; `serial` tells two picks of one run apart. */
+export type ComparePick = { side: "base" | "candidate"; run_id: string; serial: number };
+
+/** The form with the picked run on its side; the side's target and the other side stay. */
+export function withPick(input: CompareInput, pick: ComparePick): CompareInput {
+  return { ...input, [pick.side]: { ...input[pick.side], run_id: pick.run_id } };
+}
+
 const RUN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /** What stops the form from asking: one line per side whose run id is not a run id. */

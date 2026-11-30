@@ -1,3 +1,4 @@
+import { terminal } from "../model";
 import { engineLeaves } from "../replay/model";
 
 export type RunCase = {
@@ -91,6 +92,16 @@ export const emptyFilters: HistoryFilters = {
   suite_id: null, target: null, status: null, created_from: null, created_to: null,
   min_cost_usd: null, max_cost_usd: null, min_duration_ms: null, max_duration_ms: null,
 };
+
+/** The first eight characters of a run id, as the history shows it beside the full id. */
+export function shortRunId(runId: string): string {
+  return runId.slice(0, 8);
+}
+
+/** True for a run the Compare panel accepts: a live replay that has finished. */
+export function comparable(run: Pick<RunSummary, "suite_id" | "status">): boolean {
+  return run.suite_id === "live-replay" && terminal(run.status);
+}
 
 export function displayUnknown(value: string | number | null, suffix = ""): string {
   return value === null ? "Unknown" : `${value}${suffix}`;

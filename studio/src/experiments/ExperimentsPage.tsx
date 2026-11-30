@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { NavLink } from "react-router-dom";
 
 import { EvidenceState, StatusBadge } from "../components/StudioKit";
+import "./experiments.css";
 import { cancelRun, loadCatalog, startRun, streamRun } from "./api";
 import { NativeAcceptancePanel } from "./native-acceptance/NativeAcceptancePanel";
 import {
@@ -18,13 +19,14 @@ import { ComparePanel } from "./compare/ComparePanel";
 import { EvalTiersPanel } from "./evals/EvalTiersPanel";
 import { loadEvalCatalog } from "./evals/api";
 import type { EvalCatalog } from "./evals/model";
-import type { CompareInput } from "./compare/model";
+import type { CompareInput, ComparePick } from "./compare/model";
 import { ReplayPanel } from "./replay/ReplayPanel";
 import { RunHistoryPanel } from "./history/RunHistoryPanel";
+import { reveal } from "./reveal";
 import { loadReplayCatalog, loadReplayResult } from "./replay/api";
 import type { ReplayCatalog, ReplayRunResult } from "./replay/model";
 import {
-  commandFor, mergeUpdate, scopeOptions, streamComplete, terminal, type FreeSuite, type RunCatalog, type RunUpdate,
+  commandFor, liveControl, mergeUpdate, scopeOptions, streamComplete, terminal, type FreeSuite, type RunCatalog, type RunUpdate,
 } from "./model";
 
 const POLL_MS = 350;
@@ -45,6 +47,8 @@ export function ExperimentsPage({ embedded = false }: { embedded?: boolean } = {
     ? { base: { run_id: replayRunId, target: firstComparison.base_target },
         candidate: { run_id: replayRunId, target: firstComparison.target } }
     : null;
+  const [comparePick, setComparePick] = useState<ComparePick | null>(null);
+  const pickSerial = useRef(0);
   const [error, setError] = useState("");
   const [suiteId, setSuiteId] = useState("unit-tests");
   const [selectedCase, setSelectedCase] = useState("all");
@@ -55,6 +59,10 @@ export function ExperimentsPage({ embedded = false }: { embedded?: boolean } = {
   const [queuedUpdates, setQueuedUpdates] = useState(0);
   const pending = useRef<RunUpdate | null>(null);
   const pausedRef = useRef(false);
+  // The run this person just started; its panel is revealed once, when it first renders.
+  const startedRun = useRef<string | null>(null);
+  const runPanel = useRef<HTMLDivElement>(null);
+  const runHeading = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => {
     let active = true;
@@ -115,6 +123,12 @@ export function ExperimentsPage({ embedded = false }: { embedded?: boolean } = {
   }, [replayRunId]);
 
   useEffect(() => {
+    if (!update || startedRun.current !== update.run.run_id) return;
+    startedRun.current = null;
+    reveal(runPanel.current, runHeading.current);
+  }, [update?.run.run_id]);
+
+  useEffect(() => {
     if (!update || terminal(update.run.status)) return;
     let active = true;
     let outCursor = update.stdout.cursor;
@@ -162,6 +176,7 @@ export function ExperimentsPage({ embedded = false }: { embedded?: boolean } = {
     pausedRef.current = false; setPaused(false);
     try {
       const run = await startRun(selected.id, selected.parameters.root, selectedCase);
+      startedRun.current = run.run_id;
       setUpdate({ run, stdout: { chunk: "", cursor: 0, eof: false },
         stderr: { chunk: "", cursor: 0, eof: false },
         progress: { completed: 0, eligible: run.case_identities.length, cases: [], lint_findings: [] } });
@@ -260,18 +275,19 @@ export function ExperimentsPage({ embedded = false }: { embedded?: boolean } = {
 
       {evalCatalog && <EvalTiersPanel catalog={evalCatalog} />}
 
-      <ComparePanel key={compareInitial ? JSON.stringify(compareInitial) : "empty"} initial={compareInitial} />
+      <ComparePanel key={compareInitial ? JSON.stringify(compareInitial) : "empty"} initial={compareInitial}
+        pick={comparePick} onPicked={() => setComparePick(null)} />
 
-      {update && <Paper className="run-console">
+      {update && <Paper className="run-console reveal-target" ref={runPanel}>
         <Stack gap="md">
-          <Group justify="space-between"><div><Text className="eyebrow">Run detail</Text><Title order={2}>{update.run.suite_id}</Title></div><StatusBadge>{update.run.status}</StatusBadge></Group>
+          <Group justify="space-between"><div><Text className="eyebrow">Run detail</Text><Title order={2} ref={runHeading} tabIndex={-1}>{update.run.suite_id}</Title></div><StatusBadge>{update.run.status}</StatusBadge></Group>
           <Text size="sm"><Code>{update.run.exact_command}</Code></Text>
           <Progress aria-label="Run progress" value={update.progress.eligible ? update.progress.completed / update.progress.eligible * 100 : 0} />
           <Text aria-live="polite" size="sm">{update.progress.completed} of {update.progress.eligible} completed</Text>
           <Group>
             {!terminal(update.run.status) && <Button color="red" variant="light" onClick={() => void stop()}>Cancel</Button>}
-            {!paused && <Button variant="default" onClick={pause}>Pause updates</Button>}
-            {paused && <Button variant="default" onClick={resume}>Resume ({queuedUpdates} queued)</Button>}
+            {liveControl(update.run.status, paused) === "pause" && <Button variant="default" onClick={pause}>Pause updates</Button>}
+            {liveControl(update.run.status, paused) === "resume" && <Button variant="default" onClick={resume}>Resume ({queuedUpdates} queued)</Button>}
           </Group>
           {update.progress.cases.length > 0 && <Stack gap="xs">{update.progress.cases.map((item) => <Paper key={item.id}>
             <Group justify="space-between"><Text size="sm">{item.id}</Text><StatusBadge>{item.status}</StatusBadge></Group>
@@ -287,7 +303,7 @@ export function ExperimentsPage({ embedded = false }: { embedded?: boolean } = {
           <div><Text fw={600} size="sm">Live log</Text><ScrollArea className="run-log" h={260} viewportProps={{ role: "region", "aria-label": "Live log", tabIndex: 0 }}><Code block>{stdout}{stderr}</Code></ScrollArea></div>
         </Stack>
       </Paper>}
-      <RunHistoryPanel />
+      <RunHistoryPanel onUse={(side, runId) => setComparePick({ side, run_id: runId, serial: ++pickSerial.current })} />
     </Stack>
   );
 }

@@ -279,6 +279,13 @@ class StudioJourneys(support.StudioE2E):
         self.click("Run " + unit)
 
         console = "document.querySelector('.run-console')"
+        # The run just started is brought into view, below the header, with focus on its heading.
+        heading = console + "?.querySelector('h2')"
+        self.wait("document.activeElement === %s && document.activeElement !== null" % heading,
+                  "focus did not move to the started run's heading", seconds=60)
+        self.wait("(rect => rect.top >= document.querySelector('.studio-header').getBoundingClientRect()"
+                  ".bottom && rect.bottom <= innerHeight)(%s.getBoundingClientRect())" % heading,
+                  "the started run's heading is not in view", seconds=10)
         status = console + "?.querySelector('h2')?.closest('.mantine-Group-root')?.textContent || ''"
         self.wait("/running/.test(%s)" % status, "the run did not reach running", seconds=120)
         log = console + ".querySelector('[aria-label=\"Live log\"]').textContent"
@@ -303,6 +310,8 @@ class StudioJourneys(support.StudioE2E):
         self.wait("/cancelled/.test(%s)" % status, "the console did not show the run cancelled",
                   seconds=60)
         self.wait("__button('Cancel') == null", "Cancel is still offered for a stopped run")
+        self.assertIsNone(self.js("__button('Pause updates')?.textContent ?? null"),
+                          "Pause updates is still offered for a stopped run")
 
         # The run history keeps it, and its detail page says it was cancelled.
         self.click("Refresh")

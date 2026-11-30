@@ -86,6 +86,13 @@ export function terminal(status: string): boolean {
     .includes(status);
 }
 
+/** The live-update control a run shows: Resume while updates are held, so the queue can always
+ * be read, Pause only while the run can still produce updates, and nothing once it has ended. */
+export function liveControl(status: string, paused: boolean): "pause" | "resume" | null {
+  if (paused) return "resume";
+  return terminal(status) ? null : "pause";
+}
+
 export function streamComplete(update: RunUpdate): boolean {
   return terminal(update.run.status) && update.stdout.eof && update.stderr.eof;
 }

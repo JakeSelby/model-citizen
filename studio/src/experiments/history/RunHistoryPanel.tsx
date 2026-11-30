@@ -7,9 +7,38 @@ import { NavLink } from "react-router-dom";
 import { EvidenceState, StatusBadge } from "../../components/StudioKit";
 import { useLiveUpdates } from "../../live/LiveUpdates";
 import { loadHistory } from "./api";
-import { displayUnknown, emptyFilters, type HistoryFilters, type HistoryPage } from "./model";
+import {
+  comparable, displayUnknown, emptyFilters, shortRunId, type HistoryFilters, type HistoryPage, type RunSummary,
+} from "./model";
 
-export function RunHistoryPanel() {
+export type UseInCompare = (side: "base" | "candidate", runId: string) => void;
+
+/** The history's rows. With `onUse`, a finished live replay offers itself as either side of
+ * the Compare panel. */
+export function RunHistoryTable({ items, onUse }: { items: RunSummary[]; onUse?: UseInCompare }) {
+  return <Table className="data-table" highlightOnHover>
+    <Table.Thead><Table.Tr><Table.Th>Run</Table.Th><Table.Th>Run ID</Table.Th><Table.Th>Status</Table.Th><Table.Th>Target</Table.Th><Table.Th>Cost</Table.Th><Table.Th>Duration</Table.Th><Table.Th>Date</Table.Th>
+      {onUse && <Table.Th>Compare</Table.Th>}</Table.Tr></Table.Thead>
+    <Table.Tbody>{items.map((run) => <Table.Tr key={run.run_id} data-run-id={run.run_id}>
+      <Table.Td><Text component={NavLink} to={`/evals/runs/${run.run_id}`} fw={600}>{run.suite_id}</Text>
+        {run.flaky_count > 0 && <Badge color="orange" ml="xs">{run.flaky_count} flaky</Badge>}</Table.Td>
+      <Table.Td><code title={run.run_id}><span aria-hidden="true">{shortRunId(run.run_id)}</span><span className="visually-hidden">{run.run_id}</span></code></Table.Td>
+      <Table.Td><StatusBadge>{run.status}</StatusBadge></Table.Td>
+      <Table.Td>{displayUnknown(run.target.ref ?? run.target.kind)}</Table.Td>
+      <Table.Td>{run.cost_usd === null ? "Unknown" : `$${run.cost_usd.toFixed(4)}`}</Table.Td>
+      <Table.Td>{displayUnknown(run.duration_ms, " ms")}</Table.Td>
+      <Table.Td>{displayUnknown(run.created_at)}</Table.Td>
+      {onUse && <Table.Td>{comparable(run) && <Group gap="xs" wrap="nowrap">
+        <Button size="xs" variant="default" aria-label={`Use as base: run ${shortRunId(run.run_id)}`}
+          onClick={() => onUse("base", run.run_id)}>Use as base</Button>
+        <Button size="xs" variant="default" aria-label={`Use as candidate: run ${shortRunId(run.run_id)}`}
+          onClick={() => onUse("candidate", run.run_id)}>Use as candidate</Button>
+      </Group>}</Table.Td>}
+    </Table.Tr>)}</Table.Tbody>
+  </Table>;
+}
+
+export function RunHistoryPanel({ onUse }: { onUse?: UseInCompare } = {}) {
   const [filters, setFilters] = useState<HistoryFilters>(emptyFilters);
   const [pages, setPages] = useState<HistoryPage[] | null>(null);
   const [error, setError] = useState("");
@@ -110,18 +139,8 @@ export function RunHistoryPanel() {
       </div>
       {error && <EvidenceState kind="error" title="History unavailable">{error}</EvidenceState>}
       {!page && !error && <EvidenceState kind="loading" title="Loading history">Reading the rebuildable index.</EvidenceState>}
-      {page && <ScrollArea type="auto" viewportProps={{ role: "region", "aria-label": "Run history", tabIndex: 0 }}><Table className="data-table" highlightOnHover>
-        <Table.Thead><Table.Tr><Table.Th>Run</Table.Th><Table.Th>Status</Table.Th><Table.Th>Target</Table.Th><Table.Th>Cost</Table.Th><Table.Th>Duration</Table.Th><Table.Th>Date</Table.Th></Table.Tr></Table.Thead>
-        <Table.Tbody>{page.items.map((run) => <Table.Tr key={run.run_id}>
-          <Table.Td><Text component={NavLink} to={`/evals/runs/${run.run_id}`} fw={600}>{run.suite_id}</Text>
-            {run.flaky_count > 0 && <Badge color="orange" ml="xs">{run.flaky_count} flaky</Badge>}</Table.Td>
-          <Table.Td><StatusBadge>{run.status}</StatusBadge></Table.Td>
-          <Table.Td>{displayUnknown(run.target.ref ?? run.target.kind)}</Table.Td>
-          <Table.Td>{run.cost_usd === null ? "Unknown" : `$${run.cost_usd.toFixed(4)}`}</Table.Td>
-          <Table.Td>{displayUnknown(run.duration_ms, " ms")}</Table.Td>
-          <Table.Td>{displayUnknown(run.created_at)}</Table.Td>
-        </Table.Tr>)}</Table.Tbody>
-      </Table></ScrollArea>}
+      {page && <ScrollArea type="auto" viewportProps={{ role: "region", "aria-label": "Run history", tabIndex: 0 }}>
+        <RunHistoryTable items={page.items} onUse={onUse} /></ScrollArea>}
       {page?.next_cursor && <Button variant="default" onClick={() => void loadMore()}>Load more</Button>}
     </Stack>
   </Paper>;

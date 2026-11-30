@@ -97,3 +97,17 @@ export function changeText(change: MetricChange): string {
 export function statusTone(status: string): "teal" | "gray" | "orange" {
   return status === "qualified" ? "teal" : status === "planned" ? "gray" : "orange";
 }
+
+/** `text` split into plain runs and the spans it quotes in backticks, in order. An unpaired
+ * backtick stays as written; nothing is parsed as markup. */
+export function codeSpans(text: string): Array<{ code: boolean; text: string }> {
+  const parts: Array<{ code: boolean; text: string }> = [];
+  let last = 0;
+  for (const match of text.matchAll(/`([^`]+)`/g)) {
+    if (match.index > last) parts.push({ code: false, text: text.slice(last, match.index) });
+    parts.push({ code: true, text: match[1] });
+    last = match.index + match[0].length;
+  }
+  if (last < text.length) parts.push({ code: false, text: text.slice(last) });
+  return parts;
+}

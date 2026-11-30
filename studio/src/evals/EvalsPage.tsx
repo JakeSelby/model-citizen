@@ -3,13 +3,14 @@ import type { ReactNode } from "react";
 import { Link, NavLink, useSearchParams } from "react-router-dom";
 
 import "../harness/harness.css";
+import "./evals.css";
 import { CommandChip, EvidenceState } from "../components/StudioKit";
 import { ExperimentsPage } from "../experiments/ExperimentsPage";
 import { periodText, shortDate } from "../harness/model";
 import type { Line } from "../reports/trends/model";
 import { useAutoTrim, useBeforeAfter, useEvalsTrends, usePreregistrations, useQualification } from "./api";
 import {
-  OBSERVATIONAL_BADGE, changeText, filterBoundaries, parseEvalsTab, registeredResults, resultText, shareText,
+  OBSERVATIONAL_BADGE, changeText, codeSpans, filterBoundaries, parseEvalsTab, registeredResults, resultText, shareText,
   statusTone, tokensText,
   type AutoTrim, type BeforeAfter, type Boundary, type EvalsTab, type ObservationalLabel, type Preregistrations,
   type Qualification,
@@ -44,6 +45,11 @@ function HairlineTable({ caption, children, minWidth = 640, withCaption = true }
   </div>;
 }
 
+/** Prose with its backtick-quoted spans shown as inline code, as React text, never as HTML. */
+export function InlineCode({ text }: { text: string }) {
+  return <>{codeSpans(text).map((part, index) => part.code ? <code key={index}>{part.text}</code> : part.text)}</>;
+}
+
 // --- pre-registered -------------------------------------------------------------------------
 
 export function PreregisteredTable({ data, lines }: { data: Preregistrations; lines: Line[] }) {
@@ -68,7 +74,7 @@ export function PreregisteredTable({ data, lines }: { data: Preregistrations; li
             {item.title}
             <Text size="xs" c="dimmed" className="harness-nowrap"><code>{item.path}</code></Text>
           </Table.Th>
-          <Table.Td><Text size="sm">{item.question ?? "–"}</Text></Table.Td>
+          <Table.Td><Text size="sm">{item.question ? <InlineCode text={item.question} /> : "–"}</Text></Table.Td>
           <Table.Td className="harness-nowrap">{item.date ? shortDate(item.date) : "–"}</Table.Td>
           <Table.Td className="harness-nowrap">
             <Badge className="harness-badge" variant="outline" color="teal" tt="none">{item.status ?? "Registered"}</Badge>
@@ -145,15 +151,15 @@ export function BeforeAfterView({ data, surface = null, item = null }: { data: B
         ? <Text size="sm" c="dimmed" role="status">No setting changed in the last {data.days} days, so there is no before and after yet.</Text>
         : <HairlineTable caption="Before and after, one row per metric" minWidth={760}>
           <Table.Thead><Table.Tr>
-            <Table.Th scope="col" className="harness-sticky">Change</Table.Th>
+            <Table.Th scope="col" className="harness-sticky evals-change">Change</Table.Th>
             <Table.Th scope="col">Metric</Table.Th>
             <Table.Th scope="col" className="harness-num">Before</Table.Th>
             <Table.Th scope="col" className="harness-num">After</Table.Th>
-            <Table.Th scope="col" className="harness-num">Change</Table.Th>
+            <Table.Th scope="col" className="harness-num">Difference</Table.Th>
           </Table.Tr></Table.Thead>
           {shown.map((boundary) => <Table.Tbody key={boundary.id} data-boundary={boundary.id} data-source={boundary.source}>
             {(boundary.changes.length ? boundary.changes : [null]).map((change, index) => <Table.Tr key={change?.key ?? "none"}>
-              {index === 0 && <Table.Th scope="rowgroup" rowSpan={Math.max(1, boundary.changes.length)} className="harness-sticky">
+              {index === 0 && <Table.Th scope="rowgroup" rowSpan={Math.max(1, boundary.changes.length)} className="harness-sticky evals-change">
                 <Text size="sm" fw={600}>{boundary.item_label}</Text>
                 <Text size="sm">{boundary.from ?? "(earlier setting)"} → {boundary.to}</Text>
                 <Text size="xs" c="dimmed">{boundaryWhen(boundary)}</Text>
