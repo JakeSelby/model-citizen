@@ -134,9 +134,9 @@ export function modeChoices(schema: ConfigureSchema | null): { points: string[];
   };
 }
 
+/** Draft values come keyed by each field's whole dotted path, as `POST /api/configure/read` answers. */
 function lookup(values: Record<string, unknown>, path: string): unknown {
-  return path.split(".").reduce<unknown>((value, key) =>
-    value && typeof value === "object" ? (value as Record<string, unknown>)[key] : undefined, values);
+  return values[path];
 }
 
 function pointModes(values: Record<string, unknown>): Record<string, string> {

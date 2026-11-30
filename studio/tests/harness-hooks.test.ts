@@ -65,7 +65,7 @@ const CONTROLS: SelectionControls = {
 
 const DRAFT: DraftState = {
   draft: "hooks-tune", revision: "r1", controls: CONTROLS,
-  values: { governance: { jev: { mode: "shadow", modes: { "grade-bash": "advise" } } } },
+  values: { "governance.jev.mode": "shadow", "governance.jev.modes": { "grade-bash": "advise" } },
 };
 
 function render(path: string, client: QueryClient): string {
