@@ -1,0 +1,343 @@
+# SPDX-License-Identifier: MIT
+"""The Studio's user journeys, end to end in headless Chrome, against a fixture home.
+
+Where ``test_e2e_studio_flows`` proves each page works, each test here follows one journey a
+user takes across pages, with real clicks, and checks what the user sees at every step: a
+setting saved into a draft; a draft opened, tested, applied, seen in history and rolled back; a
+free suite paused and cancelled; and Sources drilled down to a module's layer. The fixture and
+its seals are described in ``studio_e2e_support``; the module runs only with ``STUDIO_E2E=1``,
+which ``.github/workflows/studio-e2e.yml`` sets. Every test ends by proving the tab requested
+nothing outside the Studio's loopback origin and no model client ran.
+"""
+from __future__ import annotations
+
+import json
+import time
+import unittest
+
+import draft_support
+import studio_e2e_support as support
+from harness_core.studio import runs
+
+RULE = "cache-hygiene"
+OTHER_RULE = "secrets"
+
+
+def _row(table: str, item: str) -> str:
+    return ("document.querySelector('table[aria-label=%s] tr[data-item=%s]')"
+            % (json.dumps(table), json.dumps(item)))
+
+
+def _switch(table: str, item: str) -> str:
+    return _row(table, item) + "?.querySelector('input[type=checkbox]')"
+
+
+def _selected_tab(title: str) -> str:
+    return ("document.querySelector('[role=tablist][aria-label=%s] [role=tab][aria-selected=true]')"
+            "?.querySelector('p')?.textContent" % json.dumps(title + " views"))
+
+
+class StudioJourneys(support.StudioE2E):
+    def tearDown(self):
+        if hasattr(self, "devtools"):
+            self.assert_no_network()
+        self.assert_no_model_calls()
+        super().tearDown()
+
+    def prepare_home(self):
+        if self._testMethodName == "test_sources_drill_down_to_a_module_layer":
+            # The live configuration switches one rule off, so its module names that layer.
+            config = json.loads(self.config_path.read_text(encoding="utf-8"))
+            config.setdefault("rules", {})[RULE] = "off"
+            self.config_path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+
+    # Helpers.
+    def nav(self, label: str) -> None:
+        """Follow the nav link ``label`` and wait until it is the current page."""
+        link = ("[...document.querySelectorAll('.nav-link')].find(a => a.textContent === %s)"
+                % json.dumps(label))
+        self.wait(link + " != null", "the nav has no %s link" % label, seconds=60)
+        self.js(link + ".click()")
+        self.wait("document.querySelector('.nav-link[aria-current=page]')?.textContent === %s"
+                  % json.dumps(label), label + " did not become the current page")
+
+    def follow_link(self, text: str) -> None:
+        anchor = ("[...document.querySelectorAll('a')].find(a => a.textContent.trim() === %s)"
+                  % json.dumps(text))
+        self.wait(anchor + " != null", "no link reads %r" % text, seconds=60)
+        self.js(anchor + ".click()")
+
+    def wait_against(self, expression: str, message: str, path: str, seconds: float = 60.0) -> None:
+        """:meth:`wait`, adding what the API at ``path`` answers when the page never shows it."""
+        try:
+            self.wait(expression, message, seconds=seconds)
+        except AssertionError as failure:
+            status, answer = self.api("GET", path)
+            raise AssertionError("%s\n%s answered %s: %s"
+                                 % (failure, path, status, json.dumps(answer)[:2000])) from None
+
+    def waiting_card(self, draft: str) -> str:
+        return ("document.querySelector('section[aria-labelledby=changes-waiting] "
+                "[data-draft=%s]')" % json.dumps(draft))
+
+    def rule_switch_on(self, rule: str) -> bool:
+        return self.js(_switch("Rules: settings", rule) + ".checked")
+
+    def open_rules_settings(self) -> None:
+        self.wait("%s === 'Settings'" % _selected_tab("Rules"), "Rules did not open on Settings",
+                  seconds=60)
+        self.wait(_switch("Rules: settings", RULE) + " != null",
+                  "Rules Settings listed no switch for " + RULE, seconds=120)
+
+    def review_passes(self) -> None:
+        self.click("Review draft", seconds=60)
+        self.wait("__has('Nothing has been applied.')", "the review did not finish", seconds=180)
+        panel = self.js("document.querySelector('#draft-apply').innerText")
+        self.assertIn("Review complete. Nothing has been applied.", panel, panel[-3000:])
+
+    # Journey 1.
+    def test_a_settings_edit_saved_into_a_new_draft_reaches_changes(self):
+        """Rules > Settings: switch a rule off, create a draft from the footer and save into it;
+        live is unchanged, and Changes shows the draft waiting with that edit."""
+        draft = draft_support.draft_name("e2e-journey-")
+        self.discard_after(draft)
+        live_before = self.config_path.read_bytes()
+        self.open("#/harness/rules?tab=settings")
+        self.open_rules_settings()
+        self.assertTrue(self.rule_switch_on(RULE), RULE + " is not on before the edit")
+
+        self.js(_switch("Rules: settings", RULE) + ".click()")
+        self.wait("%s.dataset.draft === 'true'" % _row("Rules: settings", RULE),
+                  "the edited row was not marked as drafted")
+        self.assertFalse(self.rule_switch_on(RULE))
+        self.assertIn("Draft, not applied", self.js(_row("Rules: settings", RULE) + ".textContent"))
+        self.assertTrue(self.js("__has('1 change in draft')"), "the footer did not count the edit")
+        self.wait("__has('Pick a draft, or send with none and each change becomes its own draft.')",
+                  "the footer did not offer a draft to save into")
+        self.js("__setLabelValue('New draft name', %s)" % json.dumps(draft))
+        self.click("Create draft")
+        self.wait("new URLSearchParams(location.hash.split('?')[1]).get('draft') === %s"
+                  % json.dumps(draft), "creating the draft did not select it", seconds=120)
+        self.wait("__has(%s)" % json.dumps("Edits save into draft " + draft + "."),
+                  "the footer did not name the draft it saves into")
+        self.assertEqual(self.config_path.read_bytes(), live_before, "creating a draft changed live")
+        self.click("Send to Changes")
+
+        saved = ("[...document.querySelectorAll('[role=status]')].map(item => item.textContent)"
+                 ".find(text => text.startsWith(%s)) || ''" % json.dumps("Saved to draft " + draft + "."))
+        self.wait(saved, "the save did not report the draft", seconds=120)
+        self.assertIn("Nothing is live until you apply it.", self.js(saved))
+        self.assertEqual(self.config_path.read_bytes(), live_before, "saving changed live config")
+        # The edit left the tab; the live setting it shows is still on.
+        self.wait(_switch("Rules: settings", RULE) + "?.checked === true",
+                  "the Settings tab no longer shows the live setting")
+
+        self.follow_link("Review %s in Changes" % draft)
+        self.wait("location.hash === %s" % json.dumps("#/changes?draft=" + draft),
+                  "the link did not open the draft in Changes")
+        self.wait_against(self.waiting_card(draft) + " != null",
+                          "Changes did not list %s as waiting" % draft, "/api/changes/drafts")
+        self.assertIn("From rules", self.js(self.waiting_card(draft) + ".textContent"))
+        self.wait("document.getElementById('change-detail-title')?.textContent === %s"
+                  % json.dumps(draft), "the draft did not open")
+        self.review_passes()
+        keys = self.js("[...document.querySelectorAll('#draft-apply li')].map(li => li.textContent)")
+        self.assertTrue(any(RULE in key and key.rstrip().endswith("off") for key in keys),
+                        "the review did not show %s switched off: %s" % (RULE, keys))
+        self.assertEqual(self.config_path.read_bytes(), live_before, "review changed live config")
+
+    # Journey 2.
+    def test_open_test_apply_and_roll_back_a_waiting_draft(self):
+        """Changes: a waiting draft is opened, its test planned, applied after review, seen in
+        history, rolled back from its entry in the Hooks log, and the setting is restored."""
+        made = self.cli_json("draft", "try-without", RULE, timeout=120)
+        draft = made["draft"]["name"]
+        self.discard_after(draft)
+        live_before = self.config_path.read_bytes()
+
+        self.open("#/changes")
+        self.wait(self.waiting_card(draft) + " != null", "Changes did not list " + draft,
+                  seconds=60)
+        self.click("Open " + draft)
+        self.wait("document.getElementById('change-detail-title')?.textContent === %s"
+                  % json.dumps(draft), "the draft did not open")
+        self.wait("location.hash === %s" % json.dumps("#/changes?draft=" + draft),
+                  "the open draft is not in the address")
+
+        self.wait("[...document.querySelectorAll('h2')].some(h => h.textContent === 'Test this draft')",
+                  "the draft test panel did not mount", seconds=60)
+        self.choose_option("Tasks", self.options("Tasks")[0])
+        self.click("Check power and spend")
+        self.wait("[...document.querySelectorAll('pre, code')]"
+                  ".some(block => block.textContent.includes('--harness-config'))",
+                  "the test plan's commands were not shown", seconds=60)
+        self.assertEqual([item for item in self.cli_json("runs", "history").get("items", [])
+                          if item.get("suite_id") == "live-replay"], [],
+                         "planning the test started a replay")
+
+        self.review_passes()
+        self.assertEqual(self.config_path.read_bytes(), live_before, "review changed live config")
+        self.js("__setLabelValue('Confirm the draft to apply', %s)" % json.dumps(draft))
+        self.click("Apply " + draft)
+        self.wait("!__has('under the sync lock')", "apply did not finish", seconds=180)
+        applied = json.loads(self.config_path.read_text(encoding="utf-8"))
+        self.assertEqual(applied.get("rules", {}).get(RULE), "off", applied.get("rules"))
+
+        history = ("document.querySelector('section[aria-labelledby=changes-history-title]')"
+                   "?.querySelector('table')")
+        self.wait("[...(%s?.querySelectorAll('tbody tr') ?? [])].some(row =>"
+                  " row.textContent.includes(%s) && row.textContent.includes('completed'))"
+                  % (history, json.dumps("Applied " + draft)),
+                  "Changes history did not show the apply", seconds=60)
+        self.wait("document.querySelector('section[aria-labelledby=changes-settled] [data-draft=%s]')"
+                  " != null" % json.dumps(draft), "the applied draft did not move out of Waiting",
+                  seconds=60)
+
+        # docs/studio.md: an apply's entry in the Hooks log is where it is rolled back.
+        self.js("location.hash = '#/harness/hooks?tab=log'")
+        self.wait("%s === 'Safety log'" % _selected_tab("Hooks"), "the Hooks log did not open")
+        entry = ("[...document.querySelectorAll('article.activity-row')].find(row =>"
+                 " row.querySelector('dd code')?.textContent === %s"
+                 " && [...row.querySelectorAll('button')].some(b => b.textContent.trim() === 'Preview rollback'))"
+                 % json.dumps(draft))
+        self.wait(entry + " != null", "the Hooks log listed no rollback for the apply", seconds=60)
+        self.js("[...%s.querySelectorAll('button')].find(b => b.textContent.trim() === 'Preview rollback')"
+                ".click()" % entry)
+        self.wait("__has('Preview ready. Nothing has changed.')", "rollback preview failed",
+                  seconds=60)
+        self.assertEqual(json.loads(self.config_path.read_text(encoding="utf-8"))
+                         .get("rules", {}).get(RULE), "off", "the preview changed live config")
+        self.js("__setLabelValue('Confirm the applied draft to roll back', %s)" % json.dumps(draft))
+        self.click("Roll back " + draft)
+        self.wait("!__has('Rolling back under the sync lock')", "rollback did not finish",
+                  seconds=180)
+        self.wait("__has(%s)" % json.dumps("Rollback of " + draft),
+                  "the log showed no rollback result", seconds=60)
+        self.assertEqual(self.config_path.read_bytes(), live_before,
+                         "rollback did not restore the live configuration byte for byte")
+        # Flow 3's climax: the apply and its rollback both stay in the log.
+        self.wait("[...document.querySelectorAll('article.activity-row')].filter(row =>"
+                  " row.querySelector('dd code')?.textContent === %s).map(row =>"
+                  " row.querySelector('h2').textContent).sort().join('|') === 'Apply rolled back|Draft applied'"
+                  % json.dumps(draft), "the log did not keep both the apply and its rollback",
+                  seconds=60)
+
+        # The restored setting, as the Rules page shows it.
+        self.js("location.hash = '#/harness/rules?tab=settings'")
+        self.open_rules_settings()
+        self.wait(_switch("Rules: settings", RULE) + "?.checked === true",
+                  "Rules Settings did not show %s on again" % RULE, seconds=60)
+
+    # Journey 3.
+    def test_pause_then_cancel_a_free_suite_mid_flight(self):
+        """Flow 4: start a free suite, pause updates while it runs, resume with the queued count,
+        cancel it, and find it recorded as cancelled, with no model usage."""
+        self.open("#/evals")
+        self.wait("%s === 'Experiments'" % _selected_tab("Evals")
+                  + " || document.querySelector('.experiment-launch') !== null",
+                  "Evals did not open on Experiments", seconds=60)
+        launcher = "document.querySelector('.experiment-launch')"
+        self.wait(launcher + " !== null", "the free-suite launcher did not load", seconds=60)
+        self.assertIn("No model usage", self.js(launcher + ".textContent"))
+        unit = next((item for item in self.options("Suite") if "unit" in item.lower()), None)
+        self.assertTrue(unit, "the launcher offers no unit-test suite")
+        self.choose_option("Suite", unit)
+        # The whole suite: long enough to be stopped mid-flight.
+        self.assertTrue(self.js("__labelled('Test scope').value").startswith("All tests"))
+        self.click("Run " + unit)
+
+        console = "document.querySelector('.run-console')"
+        status = console + "?.querySelector('h2')?.closest('.mantine-Group-root')?.textContent || ''"
+        self.wait("/running/.test(%s)" % status, "the run did not reach running", seconds=120)
+        log = console + ".querySelector('[aria-label=\"Live log\"]').textContent"
+        self.wait("%s.length > 0" % log, "the live log showed nothing", seconds=120)
+
+        self.click("Pause updates")
+        queued = ("[...document.querySelectorAll('button')].map(b => b.textContent.trim())"
+                  ".find(text => /^Resume \\(\\d+ queued\\)$/.test(text))")
+        self.wait(queued, "the console did not offer Resume")
+        frozen = self.js(log)
+        self.wait("/^Resume \\(([1-9]\\d*) queued\\)$/.test(%s || '')" % queued,
+                  "no update was queued while paused", seconds=120)
+        self.assertEqual(self.js(log), frozen, "the live log moved while updates were paused")
+        self.click(self.js(queued))
+        self.wait("__button('Pause updates') != null", "Resume did not end the pause")
+        self.wait("%s.length > %d" % (log, len(frozen)), "resuming delivered no queued update")
+
+        self.click("Cancel")
+        self.wait("/cancel/.test(%s)" % status, "the console did not show the cancel", seconds=60)
+        recorded = self._await_run("unit-tests")
+        self.assertEqual(recorded["status"], "cancelled", recorded)
+        self.wait("/cancelled/.test(%s)" % status, "the console did not show the run cancelled",
+                  seconds=60)
+        self.wait("__button('Cancel') == null", "Cancel is still offered for a stopped run")
+
+        # The run history keeps it, and its detail page says it was cancelled.
+        self.click("Refresh")
+        link = ("[...document.querySelectorAll('[aria-label=\"Run history\"] a')]"
+                ".find(a => a.getAttribute('href') === %s)"
+                % json.dumps("#/evals/runs/" + recorded["run_id"]))
+        self.wait(link + " != null", "the run history did not list the run", seconds=60)
+        self.wait("/cancelled/.test(%s.closest('tr').textContent)" % link,
+                  "the run history did not show the run cancelled", seconds=60)
+        self.js(link + ".click()")
+        self.wait("location.hash === %s" % json.dumps("#/evals/runs/" + recorded["run_id"]),
+                  "the history link did not open the run")
+        self.wait("document.querySelector('main')?.textContent.includes('cancelled')",
+                  "the run's page did not show it cancelled", seconds=60)
+
+    def _await_run(self, suite_id: str, seconds: float = 120.0) -> dict:
+        deadline = time.monotonic() + seconds
+        latest: dict = {}
+        while time.monotonic() < deadline:
+            listed = self.cli_json("runs", "history")
+            matches = [item for item in listed.get("items", []) if item.get("suite_id") == suite_id]
+            if matches:
+                latest = matches[0]
+                if latest.get("status") in runs.TERMINAL:
+                    return latest
+            time.sleep(1)
+        self.fail("%s did not stop: %s" % (suite_id, latest))
+
+    # Journey 5 (Sources part).
+    def test_sources_drill_down_to_a_module_layer(self):
+        """Flow 1's drill-down: from Home to Sources, into the module browser, and to the layer
+        that switched a rule off."""
+        self.open()
+        self.wait("document.querySelector('.home-digest') !== null", "Home did not load",
+                  seconds=180)
+        self.nav("Sources")
+        self.wait("document.querySelector('header code')?.textContent === 'citizen catalog --library'",
+                  "the Sources header did not show its command")
+        self.follow_link("Open the module browser")
+        self.wait("location.hash === '#/harness/sources/modules'", "the link did not open the browser")
+        self.wait("document.querySelector('h1')?.textContent === 'Every module, from source to runtime.'",
+                  "the module browser did not open", seconds=60)
+        self.wait("document.querySelectorAll('.library-module').length > 0",
+                  "the module browser listed no module", seconds=120)
+
+        status, library = self.api("GET", "/api/library")
+        self.assertEqual(status, 200)
+        by_name = {(m["kind"], m["name"]): m for m in library["modules"]}
+        switched = by_name[("rules", RULE)]["state"]
+        untouched = by_name[("rules", OTHER_RULE)]["state"]
+        self.assertEqual(switched["value"], "off", switched)
+        self.assertNotEqual(switched["layer"], untouched["layer"],
+                            "the switched-off rule names the same layer as an untouched one")
+
+        search = "document.querySelector('input[aria-label=\"Search modules\"]')"
+        self.js("(input => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')"
+                ".set.call(input, %s); input.dispatchEvent(new Event('input', { bubbles: true })); })(%s)"
+                % (json.dumps(RULE), search))
+        module = ("[...document.querySelectorAll('.library-module')].find(d =>"
+                  " d.querySelector('.library-module-name')?.textContent === %s)" % json.dumps(RULE))
+        self.wait(module + " != null", "the search did not find " + RULE)
+        self.assertIn("off", self.js(module + ".querySelector('.library-module-state').textContent"))
+        self.js(module + ".querySelector('summary').click()")
+        self.wait(module + ".open === true", "the module did not open")
+        shown = self.js(module + ".innerText")
+        self.assertIn("State provenance: %s" % switched["layer"], shown)
+
+
+if __name__ == "__main__":
+    unittest.main()
