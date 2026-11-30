@@ -834,5 +834,238 @@ class PresenceRefusedFlows(HarnessChangesBase):
         self.assertEqual([entry["kind"] for entry in self.history()], ["apply"])
 
 
+class OpenItemFlows(HarnessChangesBase):
+    """The paths the first pass left open: paging the activity log, the module browser's root,
+    state and cost filters, pre-registering a draft test, and a rollback from the draft's panel."""
+
+    PAGED = 30  # more than the 25 the activity log reads per page
+    TASKS = 6  # enough that a 15% change is detectable within 20 trials, so it can be registered
+    WIDE_PACK = "wide-pack"
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        from test_replay_pack import make_pack, task_spec
+
+        # The shared fixture pack has two tasks, too few to register any test the evidence
+        # standard allows; a second pack beside it holds more.
+        make_pack(cls.checkout.pack.parent / cls.WIDE_PACK, name=cls.WIDE_PACK,
+                  tasks=[task_spec("e2e-task-%d" % index) for index in range(cls.TASKS)])
+
+    def prepare_home(self):
+        name = self._testMethodName
+        if name == "test_the_activity_log_loads_older_entries_to_its_end":
+            now = datetime.datetime.now(datetime.timezone.utc)
+            rows = [decision(now - datetime.timedelta(minutes=10 * index), "grade-bash", "deny",
+                             session_id="e2e-page-%02d" % index, input="rm e2e-%02d" % index)
+                    for index in range(self.PAGED)]
+            log = periods.state_dir(self.home) / "decisions.jsonl"
+            log.parent.mkdir(parents=True, exist_ok=True)
+            log.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+        if name == "test_the_module_browser_filters_by_root_state_and_cost":
+            root = support.write_library(self.home / PERSONAL_ROOT, 2)
+            config = json.loads(self.config_path.read_text(encoding="utf-8"))
+            config["primitive_roots"] = [str(root)]
+            config.setdefault("rules", {})[RULE] = "off"
+            self.config_path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+
+    def aria_options(self, label: str):
+        field = "document.querySelector('input[aria-label=%s]')" % json.dumps(label)
+        self.js("(input => input.getAttribute('aria-expanded') === 'true' || input.click())(%s)" % field)
+        listbox = "document.getElementById(%s.getAttribute('aria-controls'))" % field
+        self.wait("(%s)?.querySelector('[role=option]') != null" % listbox, label + " listed no options")
+        return self.js("[...%s.querySelectorAll('[role=option]')].map(item => item.textContent.trim())"
+                       % listbox)
+
+    def clear_aria(self, label: str) -> None:
+        """Press the clear control of the Mantine select whose input is named ``label``."""
+        self.js("document.querySelector('input[aria-label=%s]').closest('.mantine-InputWrapper-root,"
+                " .mantine-Select-root, div').parentElement.querySelector('button, [data-combobox-clear]')"
+                "?.click()" % json.dumps(label))
+
+    def test_the_activity_log_loads_older_entries_to_its_end(self):
+        self.open("#/harness/hooks?tab=log")
+        entries = "document.querySelectorAll('article.activity-row').length"
+        self.wait(entries + " === 25", "the first page did not hold 25 entries", seconds=60)
+        sessions = ("[...new Set([...document.querySelectorAll('article.activity-row dd code')]"
+                    ".map(code => code.textContent).filter(text => text.startsWith('e2e-page-')))]")
+        first = self.js(sessions)
+        self.assertEqual(len(first), 25, first)
+        self.click("Load older entries")
+        self.wait(entries + " === %d" % self.PAGED, "the older entries did not load", seconds=60)
+        self.assertEqual(sorted(self.js(sessions)),
+                         ["e2e-page-%02d" % index for index in range(self.PAGED)],
+                         "the pages together did not hold every entry once")
+        # Everything is loaded: no continuation is offered any more.
+        self.wait("__button('Load older entries') === undefined && __button('Search older activity')"
+                  " === undefined", "the log still offered older entries at its end")
+
+    def test_the_module_browser_filters_by_root_state_and_cost(self):
+        self.open("#/harness/sources/modules")
+        modules = "document.querySelectorAll('.library-module')"
+        self.wait(modules + ".length > 0", "the module browser listed nothing", seconds=120)
+        total = self.js(modules + ".length")
+        names = "[...document.querySelectorAll('.library-module-name')].map(n => n.textContent)"
+
+        status, library = self.api("GET", "/api/library")
+        self.assertEqual(status, 200)
+        mine = [m for m in library["modules"]
+                if m["root"]["path"].startswith(str(self.home / PERSONAL_ROOT))]
+        label = {m["root"]["label"] for m in mine}
+        self.assertEqual(len(label), 1, label)
+        label = label.pop()
+        self.assertIn(label, self.aria_options("Filter by root"))
+        self.choose_aria("Filter by root", label)
+        self.wait("JSON.stringify(%s.sort()) === %s" % (names, json.dumps(json.dumps(
+            sorted(m["name"] for m in mine), separators=(",", ":")))),
+                  "the root filter did not narrow to its modules")
+        self.assertLess(len(mine), total)
+
+        self.choose_aria("Filter by state", "off")
+        self.wait_text("No modules match", "a root and state with nothing in common showed no empty state")
+        self.assertTrue(self.has("Clear a filter to widen the result."))
+        self.clear_aria("Filter by root")
+        self.wait(names + ".includes(%s) && %s.length < %d" % (json.dumps(RULE), modules, total),
+                  "the state filter alone did not narrow to the switched-off rule", seconds=30)
+        self.assertTrue(self.js("[...document.querySelectorAll('.library-module-state')]"
+                                ".every(state => state.textContent.includes('off'))"))
+        self.clear_aria("Filter by state")
+        self.wait(modules + ".length === %d" % total, "clearing the filters did not widen the list")
+
+        self.choose_aria("Filter by cost", "1,000+")
+        self.wait("%s.length < %d" % (modules, total), "the cost filter did not narrow the list")
+        tokens = self.js("[...document.querySelectorAll('.library-module .mantine-Badge-root')]"
+                         ".map(b => b.textContent).filter(text => text.endsWith(' tokens'))"
+                         ".map(text => Number(text.replace(/[^0-9]/g, '')))")
+        self.assertTrue(all(value >= 1000 for value in tokens), tokens)
+        self.type_aria("Search modules", "fixture-rule")
+        self.wait_text("No modules match", "a cost and search with nothing in common showed no empty state")
+
+    def test_pre_register_a_draft_test_without_starting_it(self):
+        draft = self.try_without()
+        self.open_in_changes(draft)
+        self.wait("[...document.querySelectorAll('h2')].some(h => h.textContent === 'Test this draft')",
+                  "the draft test panel did not mount", seconds=60)
+        self.wait_text("No tests of this draft yet.", "the verdicts route did not answer")
+        self.js("__labelled('Pre-register this test').click()")
+        self.wait_text("No current registration. Check power, then register before you start.")
+        self.assertTrue(self.has("Register the test before you start it, or untick pre-register."))
+        self.assertFalse(self.js("__buttonReady('Register this test')"))
+
+        # The pack list appears once the replay catalog is read.
+        self.wait("[...document.querySelectorAll('label')].some(label =>"
+                  " label.textContent.trim().startsWith('Evaluator pack'))",
+                  "the draft test offered no evaluator pack", seconds=60)
+        packs = [label for label in self.options("Evaluator pack") if self.WIDE_PACK in label]
+        self.assertEqual(len(packs), 1, self.options("Evaluator pack"))
+        self.choose_option("Evaluator pack", packs[0])
+        self.wait("__labelled('Evaluator pack').value === %s" % json.dumps(packs[0]),
+                  "the wider pack was not chosen")
+        tasks = self.options("Tasks")
+        self.assertEqual(len(tasks), self.TASKS, tasks)
+        for task in tasks:
+            self.choose_option("Tasks", task)
+        self.wait("!__has('Choose at least one task.')", "the tasks were not chosen")
+
+        def plan_enough():
+            self.click("Check power and spend")
+            self.wait_text("Power and spend are ready. Nothing has started.", "the plan was not made",
+                           seconds=120)
+            if self.has("Too few trials"):
+                use = ("[...document.querySelectorAll('button')].find(b =>"
+                       " /^Use \\d+ trials per task$/.test(b.textContent.trim()))")
+                if self.js(use + " != null"):
+                    self.js(use + ".click()")
+                else:
+                    self.type_into("Trials per task", "20")
+                self.click("Check power and spend")
+                try:
+                    self.wait_text("Enough trials", "no trial count was enough", seconds=120)
+                except AssertionError as failure:
+                    raise AssertionError("%s\npower: %s" % (failure, self.js(
+                        "[...document.querySelectorAll('.mantine-Alert-root')].map(a => a.innerText)"
+                        ".join(' | ')"))) from None
+
+        # A coefficient of variation is never registered: the repository's declared one is.
+        self.type_into("Coefficient of variation (optional)", "0.5")
+        self.wait_text("A registration plans from the repository's declared variance; clear the "
+                       "coefficient of variation to register.")
+        self.assertFalse(self.js("__buttonReady('Register this test')"))
+        self.type_into("Coefficient of variation (optional)", "")
+
+        # Over the evidence standard's 15% the route refuses, and nothing is written.
+        self.type_into("Change worth detecting (%)", "20")
+        plan_enough()
+        self.click("Register this test")
+        self.wait_text("The evidence standard caps the change to register at 15%.",
+                       "a 20% change was registered", seconds=120)
+        status, verdicts = self.api("POST", "/api/configure/test/verdicts", {"draft": draft})
+        self.assertEqual((status, verdicts["registrations"]), (200, []))
+
+        self.type_into("Change worth detecting (%)", "15")
+        plan_enough()
+        self.click("Register this test")
+        self.wait_text("Registered. It backs one run and is fixed", "the registration was not made",
+                       seconds=180)
+        status, verdicts = self.api("POST", "/api/configure/test/verdicts", {"draft": draft})
+        self.assertEqual(status, 200, verdicts)
+        registered = verdicts["registrations"]
+        self.assertEqual(len(registered), 1, registered)
+        self.assertEqual((registered[0]["revision"], sorted(registered[0]["tasks"]),
+                          registered[0]["effect"], registered[0]["stale"], registered[0]["used_by"]),
+                         (self.revision(draft), sorted(tasks), 0.15, False, None), registered[0])
+        self.wait_text("Registered checkpoint %s" % self.revision(draft)[:12],
+                       "the registration was not listed")
+        self.wait("!__has('Register the test before you start it, or untick pre-register.')",
+                  "the start stayed blocked after registering")
+
+        plan_enough()
+        self.wait_text("Matches the registration", "the plan was not compared with the registration")
+        self.assertTrue(self.js("__buttonReady('Confirm and test')"))
+        trials = self.js("__labelled('Trials per task').value")
+        self.type_into("Trials per task", str(int(trials) + 1))
+        self.click("Check power and spend")
+        self.wait_text("Differs from the registration", "a changed plan was not marked as deviating",
+                       seconds=120)
+        self.assertTrue(self.has("It would run exploratory."))
+        # Confirm and test is never pressed: it would start a paid replay.
+        self.assertEqual([item for item in self.cli_json("runs", "history").get("items", [])
+                          if item.get("suite_id") == "live-replay"], [], "registering started a replay")
+
+    def test_roll_back_from_the_drafts_own_panel(self):
+        draft = self.try_without()
+        live_before = self.config_path.read_bytes()
+        self.apply_from_cli(draft)
+        applied = self.config_path.read_bytes()
+        self.open_in_changes(draft)
+        panel = "document.querySelector('section[aria-labelledby=change-rollback-title]')"
+        self.wait(panel + " != null", "the applied draft offered no rollback panel", seconds=60)
+        self.js("[...%s.querySelectorAll('button')].find(b => b.textContent.trim() === 'Preview rollback')"
+                ".click()" % panel)
+        self.wait_text("Preview ready. Nothing has changed.", "the preview did not finish", seconds=60)
+        roll = "__button(%s)" % json.dumps("Roll back " + draft)
+        self.type_into("Confirm the applied draft to roll back", "not-" + draft)
+        self.js(roll + ".click()")
+        time.sleep(1)
+        self.assertEqual(self.js(roll + ".getAttribute('aria-disabled')"), "true")
+        self.assertTrue(self.has("Type %s to confirm." % draft))
+        self.assertEqual(self.config_path.read_bytes(), applied)
+
+        self.type_into("Confirm the applied draft to roll back", draft)
+        self.click("Roll back " + draft)
+        self.wait_text("Rolled back. The doctor checks", "the rollback did not finish", seconds=240)
+        self.assertTrue(self.has("Rollback of " + draft))
+        self.assertEqual(self.config_path.read_bytes(), live_before,
+                         "rollback did not restore live byte for byte")
+        history = ("document.querySelector('section[aria-labelledby=changes-history-title]')"
+                   "?.querySelector('table')")
+        self.wait("[...((%s)?.querySelectorAll('tbody tr') ?? [])].some(row =>"
+                  " row.textContent.includes('Rolled back') && row.textContent.includes(%s))"
+                  % (history, json.dumps(draft)), "history did not list the rollback", seconds=60)
+        self.wait(panel + " == null", "the rolled-back draft still offered its rollback panel",
+                  seconds=60)
+        self.assertEqual([entry["kind"] for entry in self.history()], ["rollback", "apply"])
+
+
 if __name__ == "__main__":
     unittest.main()
