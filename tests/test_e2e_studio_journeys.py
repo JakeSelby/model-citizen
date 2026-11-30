@@ -5,22 +5,23 @@ Where ``test_e2e_studio_flows`` proves each page works, each test here follows o
 user takes across pages, with real clicks, and checks what the user sees at every step: a
 setting saved into a draft; a draft opened, tested, applied, seen in history and rolled back; a
 free suite paused and cancelled; Sources drilled down to a module's layer; a setting sent to
-Changes with no draft picked; a rollback seen in Changes history; and a hook's detail opened
-into its Safety log. The fixture and its seals are described in ``studio_e2e_support``; the
-module runs only with ``STUDIO_E2E=1``, which ``.github/workflows/studio-e2e.yml`` sets. Every
-test ends by proving the tab requested nothing outside the Studio's loopback origin and no model
-client ran.
+Changes with no draft picked; a rollback seen in Changes history; a hook's detail opened into
+its Safety log; and an overdue routine followed from Home to its row in Routines. The fixture
+and its seals are described in ``studio_e2e_support``; the module runs only with
+``STUDIO_E2E=1``, which ``.github/workflows/studio-e2e.yml`` sets. Every test ends by proving
+the tab requested nothing outside the Studio's loopback origin and no model client ran.
 """
 from __future__ import annotations
 
 import datetime
 import json
+import os
 import time
 import unittest
 
 import draft_support
 import studio_e2e_support as support
-from harness_core.studio import periods, runs
+from harness_core.studio import periods, routines, runs
 from test_studio_surface_hooks import decision
 
 RULE = "cache-hygiene"
@@ -61,6 +62,22 @@ class StudioJourneys(support.StudioE2E):
             log = periods.state_dir(self.home) / "decisions.jsonl"
             log.parent.mkdir(parents=True, exist_ok=True)
             log.write_text(json.dumps(row) + "\n", encoding="utf-8")
+        if self._testMethodName == "test_an_overdue_routine_on_home_opens_at_its_row":
+            routines.agents_dir(self.home).mkdir(parents=True)
+            for name in ("rule-adherence", "hook-liveness"):
+                routines.plist_path(self.home, name).write_text("<plist/>\n", encoding="utf-8")
+            # Daily rule-adherence installed three days ago and never run: overdue.
+            old = (now - datetime.timedelta(days=3)).timestamp()
+            os.utime(str(routines.plist_path(self.home, "rule-adherence")), (old, old))
+            # Hourly hook-liveness ran fine a minute ago: healthy, and listed first.
+            runs_dir = routines.runs_dir(self.home, "hook-liveness")
+            runs_dir.mkdir(parents=True)
+            started = now - datetime.timedelta(minutes=1)
+            stamp = started.isoformat().replace("+00:00", "Z")
+            (runs_dir / ("%s-r1.json" % started.strftime("%Y%m%dT%H%M%S%fZ"))).write_text(json.dumps({
+                "run_id": "r1", "routine": "hook-liveness", "trigger": "citizen",
+                "started_at": stamp, "finished_at": stamp, "outcome": "ok",
+                "summary": "every hook answered", "details": {}}), encoding="utf-8")
 
     # Helpers.
     def nav(self, label: str) -> None:
@@ -449,6 +466,26 @@ class StudioJourneys(support.StudioE2E):
         self.wait("document.querySelector('table[aria-label=\"Safety log, worst first\"]"
                   " tr[data-outcome=refused]') !== null",
                   "the Safety log did not list the hook's block", seconds=60)
+
+    # Journey 9.
+    def test_an_overdue_routine_on_home_opens_at_its_row(self):
+        """Home lists an overdue routine as one item; its action opens Routines at that routine,
+        not at the first row."""
+        self.open("#/home")
+        item = "document.querySelector('tr[data-item-id=\"routines:rule-adherence:overdue\"]')"
+        self.wait(item + " !== null", "Home's queue did not list the overdue routine", seconds=180)
+        self.assertEqual(self.js(item + ".querySelectorAll('a').length"), 1)
+        self.assertEqual(self.js("[...document.querySelectorAll("
+                                 "'tr[data-item-id^=\"routines:hook-liveness\"]')].length"), 0,
+                         "the healthy routine was listed")
+        self.js(item + ".querySelector('a').click()")
+        self.wait("location.hash === '#/routines?routine=rule-adherence'",
+                  "the action did not open Routines at the routine")
+        self.wait("document.querySelector('tr[data-routine=\"rule-adherence\"]') !== null",
+                  "Routines did not render", seconds=60)
+        self.wait("document.querySelector('tr[aria-current=true]')?.dataset.routine"
+                  " === 'rule-adherence'", "Routines did not land at the overdue routine",
+                  seconds=10)
 
 
 if __name__ == "__main__":

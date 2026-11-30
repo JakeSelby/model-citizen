@@ -373,6 +373,11 @@ def listing(home: Path, *, now: Optional[dt.datetime] = None) -> Dict[str, Any]:
             "history": {name: history(home, name) for name in names()}}
 
 
+def _routine_action(name: str) -> Dict[str, str]:
+    """Home's one action for a routine item: Routines, opened at that routine."""
+    return {"label": "Open Routines", "href": "/routines?routine=%s" % name}
+
+
 def attention_items(home: Path, *, now: Optional[dt.datetime] = None) -> List[Dict[str, Any]]:
     """Home's items for routines: a failed last run, and an installed routine that is overdue."""
     items = []
@@ -383,14 +388,14 @@ def attention_items(home: Path, *, now: Optional[dt.datetime] = None) -> List[Di
                           "kind": "routine-failed", "severity": "high",
                           "title": "%s failed" % row["title"], "detail": last["summary"],
                           "at": last["finished_at"] or last["started_at"],
-                          "action": {"label": "Open Routines", "href": "/routines"}})
+                          "action": _routine_action(row["name"])})
         if row["overdue"]:
             items.append({"id": "routines:%s:overdue" % row["name"], "source": "routines",
                           "kind": "routine-overdue", "severity": "medium",
                           "title": "%s is overdue" % row["title"],
                           "detail": "It was due at %s and has not run since." % row["next_run"],
                           "at": row["next_run"],
-                          "action": {"label": "Open Routines", "href": "/routines"}})
+                          "action": _routine_action(row["name"])})
     return items
 
 

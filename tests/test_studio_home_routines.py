@@ -21,7 +21,10 @@ import test_studio_home as home_tests  # noqa: E402
 import test_studio_security as studio_security  # noqa: E402
 from harness_core.studio import home as studio_home, routines, server  # noqa: E402
 
-ACTION = {"label": "Open Routines", "href": "/routines"}
+
+def action(name):
+    """The item's one action: Routines, opened at the routine the item is about."""
+    return {"label": "Open Routines", "href": "/routines?routine=" + name}
 
 
 def fake_launchctl(args):
@@ -76,8 +79,8 @@ class RoutineAttentionTests(home_tests.HomeCase):
         self.assertEqual(failed["detail"], "1 erroring: grade-bash")
         self.assertEqual(overdue["id"], "routines:rule-adherence:overdue")
         self.assertIn("has not run since", overdue["detail"])
-        for item in (failed, overdue):
-            self.assertEqual(item["action"], ACTION)
+        self.assertEqual(failed["action"], action("hook-liveness"))
+        self.assertEqual(overdue["action"], action("rule-adherence"))
 
     def test_a_healthy_routine_is_no_item(self):
         healthy(self.home.root)
@@ -122,7 +125,7 @@ class RoutineHomeRouteTests(studio_security.StudioSecurityFixture):
         self.assertEqual(sorted(item["id"] for item in items),
                          ["routines:hook-liveness:failed", "routines:rule-adherence:overdue"])
         for item in items:
-            self.assertEqual(item["action"], ACTION)
+            self.assertEqual(item["action"], action(item["id"].split(":")[1]))
 
 
 if __name__ == "__main__":

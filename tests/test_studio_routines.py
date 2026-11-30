@@ -272,7 +272,8 @@ class AttentionTests(RoutinesTestCase):
             self.assertEqual(set(item), {"id", "source", "kind", "severity", "title", "detail",
                                          "at", "action"})
             self.assertEqual(item["source"], "routines")
-            self.assertEqual(item["action"], {"label": "Open Routines", "href": "/routines"})
+            self.assertEqual(item["action"], {"label": "Open Routines",
+                                              "href": "/routines?routine=" + item["id"].split(":")[1]})
             # The attention registry drops the whole source when either rule breaks.
             self.assertTrue(item["id"].startswith("routines:"), item["id"])
             self.assertTrue(item["action"]["href"].startswith("/"), item["action"])
