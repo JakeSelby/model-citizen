@@ -38,8 +38,14 @@ function Value({ value }: { value: string }) {
     : <Text size="sm" c="dimmed"><span aria-hidden="true">–</span><span className="visually-hidden">not set</span></Text>;
 }
 
+/** The save bar's count: edits held in the chosen draft, or not yet sent when none is chosen. */
+export function pendingLabel(count: number, draftChosen: boolean): string {
+  const noun = count === 1 ? "change" : "changes";
+  return draftChosen ? `${count} ${noun} in draft` : `${count} unsent ${noun}`;
+}
+
 // Kept free of hooks so tests can call it directly and reach its handlers.
-export function SettingsTable({ caption, rows, fields, edits, onEdit, onDiscard, onDraft, saving = false, saveError = null, itemHeading = "Item", draftControls, draftOnChange = false, footerNote }: {
+export function SettingsTable({ caption, rows, fields, edits, onEdit, onDiscard, onDraft, saving = false, saveError = null, itemHeading = "Item", draftControls, draftOnChange = false, draftChosen = true, footerNote }: {
   caption: string;
   rows: SettingRow[];
   fields: SettingField[];
@@ -55,6 +61,8 @@ export function SettingsTable({ caption, rows, fields, edits, onEdit, onDiscard,
   draftControls?: ReactNode;
   /** Shows the draft picker only once a row is edited, for a page that can save with no draft. */
   draftOnChange?: boolean;
+  /** Whether a draft is chosen to hold the edits; with none they are only unsent. */
+  draftChosen?: boolean;
   /** One line under the table that holds for every row, such as which fields are read-only. */
   footerNote?: ReactNode;
 }) {
@@ -133,7 +141,7 @@ export function SettingsTable({ caption, rows, fields, edits, onEdit, onDiscard,
           </Stack>
           {changes.length > 0 && <Group gap="xs">
             <Badge color="yellow" variant="light" tt="none">
-              {changes.length} {changes.length === 1 ? "change" : "changes"} in draft
+              {pendingLabel(changes.length, draftChosen)}
             </Badge>
             <Button variant="default" disabled={saving} onClick={onDiscard}>Discard</Button>
             <Button loading={saving} onClick={() => onDraft(changes)}>Send to Changes</Button>
