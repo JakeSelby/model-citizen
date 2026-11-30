@@ -1,0 +1,51 @@
+name: studio
+
+on:
+  push:
+    branches: [main, feature/v0.18.0-studio]
+  pull_request:
+  merge_group:
+
+permissions:
+  contents: read
+
+jobs:
+  studio:
+    name: studio
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: studio/package-lock.json
+      - name: Install pinned npm
+        run: |
+          required_npm=$(node -p "require('./studio/package.json').packageManager.split('@')[1]")
+          npm install --global "npm@$required_npm"
+          test "$(npm --version)" = "$required_npm"
+      - name: Install exact frontend tree
+        run: npm ci --prefix studio
+      - name: Check source
+        run: |
+          npm run lint --prefix studio
+          npm test --prefix studio
+          npm run typecheck --prefix studio
+      - name: Verify dependency evidence and audit
+        run: |
+          evidence_dir="$RUNNER_TEMP/studio-licensing"
+          mkdir "$evidence_dir"
+          python3 scripts/studio_bundle_manifest.py inventory \
+            --lock studio/package-lock.json \
+            --license-evidence studio/third-party/license-evidence.json \
+            --output "$evidence_dir/third-party.json" \
+            --notices-output "$evidence_dir/THIRD_PARTY_NOTICES.txt"
+          cmp "$evidence_dir/third-party.json" studio/public/third-party.json
+          cmp "$evidence_dir/THIRD_PARTY_NOTICES.txt" studio/public/THIRD_PARTY_NOTICES.txt
+          npm audit --prefix studio --audit-level=low
+      - name: Check committed bundle
+        run: |
+          python3 scripts/studio_bundle_manifest.py verify \
+            --source studio \
+            --committed studio/dist
