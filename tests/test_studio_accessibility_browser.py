@@ -23,13 +23,16 @@ import test_studio_browser as browser_support
 CLI = browser_support.CLI
 CHECKS = (Path(__file__).resolve().parent / "studio_a11y_checks.js").read_text(encoding="utf-8")
 
-# Every routed screen. The unknown run id renders the run page's not-found state. The Hooks
-# Safety log tab follows another page, never Hooks itself: a visit settles on a fresh h1.
+# Every routed screen. The unknown run id renders the run page's not-found state. A Harness page's
+# Safety log or Settings tab follows another page, never its own: a visit settles on a fresh h1.
+# The tabs mount only when chosen, so each Settings tab is a route of its own.
+SETTINGS_ROUTES = tuple("/harness/%s?tab=settings" % page for page in
+                        ("rules", "stances", "skills", "hooks", "roles", "workflows", "sources"))
 ROUTES = (
     "/home", "/sessions", "/harness/rules", "/harness/stances", "/harness/skills", "/harness/hooks",
     "/harness/roles", "/harness/hooks?tab=log", "/harness/workflows", "/harness/sources", "/routines",
     "/changes", "/evals", "/evals/runs/no-such-run", "/evals/trends", "/baseline",
-)
+) + SETTINGS_ROUTES
 FIXTURES = browser_support.REPO / "studio" / "tests" / "fixtures"
 # Report routes in their populated state, served from the committed fixtures the frontend unit
 # tests read, so charts, tables and legends are audited and not only the empty states.
@@ -433,6 +436,10 @@ class StudioAccessibilityBrowserTests(unittest.TestCase):
         self._wait("document.documentElement.dataset.mantineColorScheme === %s" % json.dumps(scheme),
                    "the %s theme did not apply" % scheme)
         self._wait(SETTLED, "%s did not settle" % route, seconds=30.0)
+        if route in SETTINGS_ROUTES:
+            self._wait("[...document.querySelectorAll('.harness-tabs [role=tab][aria-selected=true]')]"
+                       ".some(tab => tab.textContent.startsWith('Settings'))",
+                       "%s did not open its Settings tab" % route)
 
     def _audit(self) -> Dict[str, Any]:
         return json.loads(self.devtools.evaluate(CHECKS))
