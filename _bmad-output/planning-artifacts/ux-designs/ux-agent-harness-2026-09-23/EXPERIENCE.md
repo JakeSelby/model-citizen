@@ -2,7 +2,7 @@
 name: Model Citizen
 status: final
 created: 2026-09-23
-updated: 2026-09-27
+updated: 2026-11-30
 supersedes: ../ux-agent-harness-2026-09-19/EXPERIENCE.md
 sources:
   - DESIGN.md
@@ -13,6 +13,8 @@ sources:
 ---
 
 > Current delivery assignments: [Flow availability — 2026-09-28](../../roadmap-2026-09-28.md). Earlier dates below remain historical.
+>
+> As built for v0.16.0: [Amendment — 2026-11-30: the as-built Studio](#amendment--2026-11-30-the-as-built-studio) supersedes the Studio navigation, pages and flows below.
 
 # Model Citizen developer experience contract
 
@@ -581,3 +583,200 @@ inspection path an agent receives from the CLI.
 Independent Studio flows arrive in 0.16 after the Measured engines land; Superpowers/composition and judge journeys formerly marked 0.16 move to 0.17; field/Codex and stance-proposal flows formerly marked 0.17 move to 0.18. Four-arm/layer-swap Studio launch is #989 in 0.17; factorial launch is #1065 and proposals #996 in 0.18. No visual or interaction redesign occurs here. #1062 records the future reconciliation of sampling, evidence labels, comparisons and stale states with landed Measured behavior.
 
 See [the authoritative roadmap amendment](../../roadmap-2026-09-28.md) and #1061 for the issue-level moves, scope splits and added integration stories. These changes remain planned, not shipped.
+
+## Amendment — 2026-11-30: the as-built Studio
+
+This amendment records the Studio as it ships in v0.16.0 (#1358). On 2026-10-15 the Studio was rebuilt around the questions a user brings to it rather than the parts of the harness it reads. The Information Architecture above (Hub, Configure, Library, Experiments, Reports, Activity and Setup), its requirement closure and Studio Flows 1 to 6 stay as the record of the 2026-09-23 design; where they disagree with this amendment, this amendment governs. The user guide, [docs/studio.md](../../../../docs/studio.md), describes each page in full; this amendment records what changed in the experience contract. The visual contract is amended in DESIGN.md under the same date.
+
+### Information architecture as built
+
+The nav groups pages by the question each answers. Home and Sessions stand ungrouped at the top. The seven Harness pages form the Harness group, Routines and Changes form Operate, and Evals forms Measure. Baseline is pinned to the foot of the nav, apart from the groups. The header names each page's `citizen` command, the command its evidence comes from, so every page can be repeated in a terminal. Drafts remain a global working state rather than an area: the header's Drafts control opens them on Changes. Routes are hash routes, written below without the leading `#`.
+
+| Page | The question it answers | Route | `citizen` command |
+|---|---|---|---|
+| Home | Your last day in sessions, and what needs you first | `/home` | `citizen home` |
+| Sessions | What each session cost and how much context it carried, against your context stance | `/sessions`; one session at `/sessions/SESSION` | `citizen sessions list` |
+| Harness: Rules | Guidance the model reads every session, measured against the setting that was in effect | `/harness/rules` | `citizen usage --rules` |
+| Harness: Stances | Which variant of each stance decides how the agent works, measured against the variant that was in effect | `/harness/stances` | `citizen stances` |
+| Harness: Skills | Which skills each session loaded, and which it actually invoked | `/harness/skills` | `citizen harness skills` |
+| Harness: Hooks | Which guardrails that run outside the model are firing, failing or silent | `/harness/hooks`; one hook at `/harness/hooks/HOOK`; the Safety log at `/harness/hooks?tab=log` | `citizen activity` |
+| Harness: Roles | Which roles spawned, at what tier and effort, what they cost, and how often they ran past their budget | `/harness/roles` | `citizen usage --by role` |
+| Harness: Workflows | How many Workflow-tool runs there were, how many agents each started, and what they cost | `/harness/workflows` | `citizen usage --by role` |
+| Harness: Sources | Where everything that loads comes from, against the harness version in effect | `/harness/sources`; the module browser at `/harness/sources/modules` | `citizen catalog --library` |
+| Routines | Which checks run on a schedule on this Mac, and how their last runs went | `/routines` | `citizen studio routine list` |
+| Changes | Every draft change to the harness, waiting or applied, with its history; nothing applies until it is approved | `/changes` | `citizen draft list` |
+| Evals: Experiments | What the experiments have shown: suites to run, run history, pre-registrations and paired comparisons | `/evals`; one run at `/evals/runs/RUN_ID` | `citizen runs history` |
+| Evals: Before and after | What each setting change did, period against period | `/evals?tab=before-after` | `citizen runs history` |
+| Evals: Runtime qualification | Which runtimes the compatibility catalog qualifies | `/evals?tab=qualification` | `citizen runs history` |
+| Evals: Trends | Each measure across versions, beside the proof set | `/evals/trends` | `citizen reports trends` |
+| Baseline | What you have now, and the baselines you recorded | `/baseline`; the first-run guide at `/baseline?guide=first-run` | `citizen baseline show` |
+
+Every Harness page opens on an **Efficacy** tab whose rows are stamped with the setting in effect at the time, one row per item per setting period, and has a **Settings** tab whose edits go into a draft and never live. `?tab=settings` opens Settings. Hooks adds a third tab, the **Safety log**, which holds what the retired Activity page showed: blocked, asked and warned actions, hook decisions and governed changes, and the rollback of an apply. The three Evals tabs share `citizen runs history` in the header; Trends shows its own command.
+
+The guided first run is no longer a separate area: Home offers it on a fresh install and Baseline keeps it one link away. The Library is the Sources module browser, Configure's draft editor lives on Changes, Experiments and Reports are Evals, rule health is the Rules page, usage is Sessions, and Activity is the Hooks Safety log.
+
+### Studio flows as built
+
+Each flow below restates the 2026-09-23 flow of the same number on the as-built pages and names the end-to-end test that proves it. The tests drive the shipped bundle in headless Chrome against a fixture home (`tests/test_e2e_studio_flows.py` and `tests/test_e2e_studio_journeys.py`), and every one ends by proving that the tab requested nothing outside the Studio's loopback origin and that no model client ran.
+
+#### Studio Flow 1 as built: open the Studio and see the whole harness (Riley)
+
+1. Riley runs `citizen studio`; the launcher prints the loopback URL, opens it and exchanges its one-time token for the protected Studio session.
+2. The Studio opens on Home: the last 24 hours (sessions, spend, median context per call and calls past the context limit, each linking to Sessions), the attention queue and projection drift.
+3. Riley moves through the nav; every page renders, and the header names its command.
+4. Riley opens Sources, then its module browser, and finds the layer that switched a rule off in the module's state provenance.
+5. Riley opens Hooks, follows a hook to its detail page and reads its recent decisions, with inputs shown only as digests.
+6. Riley opens Baseline and reads the installed system, doctor checks, projection drift and release line under **What you have now**.
+7. **Climax:** Riley moves from a Home figure or queue item to the page, setting period and layer that prove it, with no model summary required.
+
+Failure: anonymous API access receives 401 and a foreign Host or Origin receives 403 (`tests/test_studio_security.py`). A lost live connection reads `Stale` in the header. Home makes no model call; there is no AI overview in v0.16.0.
+
+Proved by `test_open_the_studio_and_reach_every_area`, `test_sources_drill_down_to_a_module_layer` (journeys) and `HookDetailFlow.test_open_a_hook_from_the_hooks_page`.
+
+#### Studio Flow 2 as built: tune a draft (Morgan)
+
+1. Morgan opens Changes and opens a draft by name, or starts one under **Open or start a draft**.
+2. In the draft editor Morgan switches a rule off. The change runs the CLI checks and is checkpointed 750 ms after the last change.
+3. For a text change, the module editor shows lint, the context budget and the projection preview, and an explicit save creates one checkpoint.
+4. The draft reads `Nothing applied`, and the live configuration is byte-for-byte unchanged.
+5. Under **Test this draft** Morgan chooses tasks and presses **Check power and spend**. The plan pairs the draft's base and checkpoint and shows the exact native commands; planning starts no replay.
+6. **Climax:** the draft holds its checkpoints and a test plan, and nothing live has changed.
+
+Failure: a change the CLI refuses is refused for the same reason and nothing is saved.
+
+Proved by `test_tune_a_draft_then_plan_its_test_without_starting_it`.
+
+#### Studio Flow 3 as built: apply and roll back (Morgan)
+
+1. On Changes, Morgan presses **Review draft**. The review shows every changed file and key, lint and strict resolution run in the draft, the context-budget delta and the exact commands an apply runs, and ends `Review complete. Nothing has been applied.`
+2. Morgan types the draft's name into **Confirm the draft to apply** and presses **Apply NAME**. The apply runs under the sync and configuration locks, then sync and the doctor checks.
+3. The draft moves from **Waiting for you** to **Applied or rolled back**, and the apply appears in the Changes history.
+4. Morgan opens the apply's entry in the Hooks Safety log (or the apply on Changes) and presses **Preview rollback**, which answers `Preview ready. Nothing has changed.`
+5. Morgan types the draft's name to confirm and presses **Roll back NAME**.
+6. **Climax:** the live configuration returns byte for byte, and both the apply and its rollback stay in the history.
+
+Failure: apply refuses a draft with lint findings, one changed since the reviewed revision, and one that edits a core module in place. Rollback refuses, naming the later change, when a later apply or edit touched the same keys or files. An interrupted apply or rollback offers the recover choices.
+
+Proved by `test_apply_a_draft_then_roll_it_back_from_hooks` and `test_open_test_apply_and_roll_back_a_waiting_draft` (journeys).
+
+#### Studio Flow 4 as built: run a suite (Dana)
+
+1. Dana opens Evals on its Experiments tab. The free-suite launcher says `No model usage`.
+2. Dana chooses a suite and, for the unit tests, a test scope (all tests, or one module, class or test), and presses **Run SUITE**; the run's detail opens at `/evals/runs/RUN_ID`.
+3. Dana presses **Pause updates** while reading; the log stops moving, and resuming shows how many updates arrived meanwhile.
+4. Dana presses **Cancel**. The run is recorded as cancelled, and its detail stays reachable from the history.
+5. An evaluation tier's free run, such as the hook matrix, starts from the same tab and reads its engine's own result.
+6. **Climax:** the kept run record holds its target, command and finished cases, with no model usage and the live home unchanged.
+
+A paid suite (live replay, micro tier, unit eval or native acceptance) starts nothing until its estimate, per-run ceiling, whole-set cap and pricing basis are confirmed with a single-use confirmation. The end-to-end suites seal out every model call, so this guard is proved by the route and CLI tests, not by a browser journey.
+
+Proved by `test_free_suites_run_to_completion_with_no_model_usage` and `test_pause_then_cancel_a_free_suite_mid_flight` (journeys).
+
+#### Studio Flow 5 as built: judge a change (Sam)
+
+1. Sam opens Evals on its Experiments tab and, under **Compare two runs, paired by task.**, names a base run and a candidate run and their targets, then presses **Compare**.
+2. The engine compares the two finished replays paired by task. No figure shows without its interval and trial count, and a ratio whose interval spans 1.0 reads inconclusive whatever its point estimate.
+3. When the runs differ in tasks, model, trials, evaluator pack, per-trial cap or environment, the comparison is refused and each difference is named.
+4. Sam opens **Before and after** to read what a setting change did, period against period, labelled observational and exploratory.
+5. Sam opens Trends for each measure across versions beside the proof set, and the Rules page for rule health.
+6. A draft's own test verdict is kept per checkpoint on Changes and marked stale once the draft changes; only a registered test that matches its registration can read helped or worse.
+7. **Climax:** Sam judges the change from a paired comparison with its interval, never from a bare delta.
+
+The 2026-09-23 step 6, an evidence-backed stance proposal opened with `Try in draft`, is not in v0.16.0 (see below).
+
+Proved by `test_compare_two_finished_replays_from_the_compare_panel` and `EvalsFlow.test_evals_shows_pre_registrations_before_and_after_and_qualification`. At the time of writing the compare test accepts the served compare route's known `compare_not_found` answer as a fallback and asserts the panel shows it; the success path is asserted once that route's fix is present.
+
+#### Studio Flow 6 as built: adopt the Studio (Casey)
+
+1. Casey installs and runs `citizen studio`. On a fresh install Home offers **Set up Model Citizen**, which opens the guide on Baseline at `/baseline?guide=first-run`.
+2. The guide checks the install, then **Create the draft** makes the draft `first-run`.
+3. Casey enters their identity and saves, then picks a stance for each dimension; each pick previews its operative text. The live configuration is unchanged.
+4. Casey presses **Run the free check** (`citizen lint`) and continues to review.
+5. The review passes; Casey confirms by name and applies, and the doctor checks confirm the result.
+6. **Climax:** the setup is applied, and the guide's last page lists the CLI commands that reproduce it; `citizen draft first-run` prints where setup stands and those commands.
+
+Failure: leaving halfway changes nothing live, and the draft is kept so setup resumes where it stopped.
+
+Proved by `test_first_run_guide_goes_from_health_to_an_applied_setup`.
+
+### Flows the rebuild added
+
+#### Home: from the attention queue to its action
+
+1. Home's **Needs you** queue lists at most five items, most pressing first, each marked `Act now`, `Worth a look` or `When you can` and naming its source (context, drafts, drift, hooks, rules, routines or evals).
+2. Each item carries exactly one action. A hook silent past the Hooks page's seven days reads **Check hook** and opens that hook's page.
+3. A source still being read is named in a `Still checking` line, and a source that could not be read is named as missing from the queue.
+4. A drift fix goes through a reviewed `citizen sync --dry-run` on Changes; Home updates and syncs nothing by itself.
+5. With nothing to show, the queue reads `Nothing needs you`.
+
+Proved by `HomeQueueFlow.test_open_a_silent_hook_from_the_home_queue`.
+
+#### Sessions: drill down to one session
+
+1. Sessions lists sessions observed in the transcripts, with the top sessions by cost.
+2. A session's link opens its page, which draws context per call against the cost stance's two context lines and marks each compaction and harness reseed.
+3. A per-turn table beside the chart gives calls, cost and peak context.
+
+Proved by `SessionsFlow.test_open_a_session_from_the_sessions_page`.
+
+#### Skills: loaded versus invoked
+
+1. The Skills page reads each session's transcript and shows, per skill, the sessions that loaded it and those that invoked it.
+2. A skill loaded and never invoked reads `never invoked`; one invoked in one of two sessions reads `1 of 2`. The reading is labelled observational.
+3. Its Settings tab carries the draft picker like every Harness page.
+
+Proved by `SkillsFlow.test_skills_page_marks_a_skill_loaded_but_never_invoked`.
+
+#### A Settings edit into a draft, then into Changes
+
+1. On Rules, Settings tab, Morgan switches a rule off. The row reads `Draft, not applied`, and the footer counts `1 change in draft`.
+2. With no draft picked, the footer reads `Pick a draft, or send with none and each change becomes its own draft.` Morgan names a new draft and presses **Create draft**; the footer then reads `Edits save into draft NAME.`
+3. **Send to Changes** saves the edit and answers `Saved to draft NAME. Nothing is live until you apply it.`, with the link **Review NAME in Changes**. The Settings tab still shows the live setting.
+4. The link opens Changes on that draft, listed under **Waiting for you** as coming from Rules, and its review lists the switched key; the live configuration is unchanged.
+
+On Rules, a save with no draft picked makes one draft per change (**Try without it**, or `citizen draft try-without rules.NAME`). Each of the six other Harness pages moves between Efficacy and Settings the same way.
+
+Proved by `test_a_settings_edit_saved_into_a_new_draft_reaches_changes` (journeys), and for the tabs by the `test_*_page_reads_efficacy_and_settings` tests.
+
+#### Baseline: start from what you have
+
+1. Baseline opens on **Start from what you have**: the installed version, doctor checks, projection drift and release line, then the stances, rule switches, settings and enabled plugins in effect.
+2. Casey adds an optional label and presses **Record baseline**. One row is appended to the Studio's own state, never to `config.json`, so it asks for no confirmation.
+3. The recorded baseline starts a setting period on every Harness surface, which Evals can compare later periods against.
+4. **Open the guided first run** opens the first-run guide.
+
+Proved by `BaselineFlow.test_record_a_baseline_from_what_you_have`.
+
+#### Routines: a run, and an overdue routine on Home
+
+1. Routines lists the two shipped routines, the hourly hook liveness check and the daily rule adherence audit, with their schedules, whether each is installed and their last runs.
+2. **Run now** runs one; the run joins its history marked as started from the Studio.
+3. Installing a routine adds a per-user launchd agent after a confirmation; `citizen studio routine install|remove|run NAME` does the same from the CLI. A routine reads and never changes the setup.
+4. Home lists a routine only when its last run failed or it is overdue, as one queue item whose action opens Routines; a healthy routine is no item.
+
+Proved by `RoutinesFlow.test_run_a_routine_from_the_page_and_see_it_in_history` for the page. The Home items are proved by `tests/test_studio_home_routines.py`, against the route rather than in a browser, and a real launchd firing by `tests/test_studio_routines_launchd_live.py` when `STUDIO_LAUNCHD_LIVE=1` on macOS.
+
+### Old addresses
+
+An address from before the rebuild still opens its page, keeping its query and fragment:
+
+| Old address | Opens |
+|---|---|
+| `/` | `/home` |
+| `/setup` | `/baseline` |
+| `/configure` | `/changes`; `/configure?draft=NAME#drafts` still selects that draft |
+| `/library` | `/harness/sources/modules`; `?path=MODULE` still opens that module |
+| `/experiments` | `/evals` |
+| `/activity` | `/harness/hooks?tab=log` |
+| `/reports` | `/evals` |
+| `/reports/rules` | `/harness/rules` |
+| `/reports/usage` | `/sessions` |
+| `/reports/trends` | `/evals/trends` |
+
+A retired deep address, such as an old run detail under `/experiments/runs/`, and any other unknown address open Home. Proved by `test_old_bookmarks_land_on_their_new_page`, which also checks that it covers every entry of the old-address table in `studio/src/navigation.ts`.
+
+### Not in v0.16.0
+
+- **Stance proposals and `Try in draft` from a comparison** (issue #996) are planned for v0.18.0. Studio Flow 5 step 6 and the `proposal-card` do not ship.
+- **The AI overview** (issue #1275) moved to v0.17.0 and is re-homed from the retired Hub to Home. Its settings and generated investigation items go with it. The AI Health Overview section above describes its behaviour; its location is now Home. Studio Flows 1 and 6 make no model call.
+- **The definitive evaluation launch** needs a merged pre-registration that declares its budget. **Preview definitive evaluation** refuses unless exactly one pre-registration under `benchmarks/preregistrations/` declares a well-formed **Definitive budget**, and there is no default budget.
