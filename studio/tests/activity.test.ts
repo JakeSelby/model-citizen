@@ -36,7 +36,7 @@ const payload: ActivityPage = {
       draft: "",
       files: [],
       evidence_href: "/harness/sources/modules?path=policy/hooks/grade-bash.py",
-      evidence_label: "Open hooks/grade-bash in Library",
+      evidence_label: "Open hooks/grade-bash in Sources",
     },
     {
       id: "studio:apply-one",

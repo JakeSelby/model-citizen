@@ -19,11 +19,14 @@ const DECISION: ActivityEntry = {
   title: "Command refused", outcome: "refused", reason: "grade-bash refused this command.", actor: "codex",
   session: "", repository: "", hook: "hooks/grade-bash", grade: "3", command: "", draft: "", files: [],
   evidence_href: "/harness/sources/modules?path=policy/hooks/grade-bash.py",
-  evidence_label: "Open hooks/grade-bash in Library", apply_id: "", rollback_target: "",
+  evidence_label: "Open hooks/grade-bash in Sources", apply_id: "", rollback_target: "",
 };
 
 test("a decision's module link names the Sources page, not the retired Library", () => {
   assert.equal(evidenceLabel(DECISION), "Open hooks/grade-bash in Sources");
+  // A record written before the page was renamed still links to Sources.
+  assert.equal(evidenceLabel({ ...DECISION, evidence_label: "Open hooks/grade-bash in Library" }),
+    "Open hooks/grade-bash in Sources");
   assert.equal(evidenceLabel({ ...DECISION, hook: "", evidence_href: "/changes?apply=1", evidence_label: "Open the change this rolled back" }),
     "Open the change this rolled back");
   assert.equal(evidenceLabel({ ...DECISION, hook: "", evidence_href: "/x", evidence_label: "" }), "Open source evidence");

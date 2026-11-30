@@ -75,6 +75,7 @@ class ActivityTests(unittest.TestCase):
         self.assertEqual(entry["repository"], "")
         self.assertEqual(entry["command"], "<script>globalThis.bad = true</script>")
         self.assertEqual(entry["evidence_href"], "/harness/sources/modules?path=policy/hooks/grade-bash.py")
+        self.assertEqual(entry["evidence_label"], "Open hooks/grade-bash in Sources")
         self.assertEqual(result["command"], "citizen activity --json --limit 25")
         self.assertEqual(self.query(repository="agent-harness")["entries"], [])
 

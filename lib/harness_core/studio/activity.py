@@ -206,7 +206,7 @@ def _decision_entry(row: Dict[str, object]) -> Optional[Dict[str, object]]:
         "draft": "",
         "files": [],
         "evidence_href": _library_href(module),
-        "evidence_label": "Open %s in Library" % module if module else "",
+        "evidence_label": "Open %s in Sources" % module if module else "",
         "apply_id": "",
         "rollback_target": "",
     }
