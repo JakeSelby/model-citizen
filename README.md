@@ -97,6 +97,8 @@ Reasonable developers disagree about testing, autonomy and how much to delegate.
 
 A local browser view over the same commands the CLI runs. Edits stay in a draft until you apply them, and every run keeps the native result files as its record.
 
+- [One local dashboard](docs/studio.md): `citizen studio` opens a loopback-only, launcher-authenticated view of health, configuration, modules, experiments and activity that refreshes as files change.
+- [Experiments down to one test](docs/studio.md): Run a suite or one test against the installed version, a release, a branch or a draft, each in its own profile, with history, reruns and flaky marks.
 - [Hand-edit in a draft](lib/harness_core/studio/module_editing.py): Edit a rule, skill or stance in a draft with live lint, context budget and runtime projection, then save an explicit checkpoint.
 - [Templates and forks](lib/harness_core/studio/module_authoring.py): Add your own module from a template, or fork a core one into your root; the draft switches the original off and shows its upstream diff.
 - [Live replay against two targets](lib/harness_core/studio/replay.py): Run the replay benchmark against two explicit targets, each built into its own profile, under one spend cap, with a per-task table per arm.
@@ -108,7 +110,6 @@ Planned, not promised.
 
 - **Measured against bare:** Proof set 1 runs the harness against bare Claude Code, and harness evidence verify re-derives every published figure from its rows, whatever they show.
 - **The superpowers mode:** One switch hands planning and testing to Superpowers while every hook stays on, and doctor names the mode when it finds the plugin.
-- **A local Studio for the whole harness:** One launcher-authenticated, loopback-only dashboard brings health, configuration, a searchable module library, experiments, reports and activity into a shared light and dark frame. Pages refresh within two seconds of relevant local changes through an authenticated live connection. Its Hub reads the CLI's health and recent-run sources; Configure traces effective selections through every source layer and hand-edits draft-owned rules, skills and stances with live lint, context budgets and runtime projections before an explicit checkpoint; Library shows source-to-runtime provenance and static context cost; Experiments discovers, launches, streams and stops suites down to one test with an exact CLI command, building the installed version, a release, branch, worktree or draft into an isolated profile first, then keeps filterable history, run detail, rerun lineage and commit-scoped flaky marks; Activity pages through decisions and governed changes with source provenance.
 
 ## The delivery loop
 
