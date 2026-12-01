@@ -236,6 +236,24 @@ def arm_configuration(config, checkout, arm_root, keep_outside=False):
     return out
 
 
+def _file_sha256(full, total=0):
+    """`(sha256, total)` of one root file read in chunks, `total` the root's running byte count;
+    refused once that count passes `MAX_ROOT_BYTES`, before the rest of the file is read."""
+    sha = hashlib.sha256()
+    try:
+        with open(full, "rb") as stream:
+            for chunk in iter(lambda: stream.read(1 << 20), b""):
+                total += len(chunk)
+                if total > MAX_ROOT_BYTES:
+                    raise ConfigurationRefused(CONFIG_ROOT_UNREADABLE, "a primitive root outside the checkout "
+                                               "exceeds %d files or %d bytes" % (MAX_ROOT_FILES, MAX_ROOT_BYTES))
+                sha.update(chunk)
+    except OSError:
+        raise ConfigurationRefused(CONFIG_ROOT_UNREADABLE, "a file in a primitive root outside the "
+                                   "checkout is unreadable")
+    return sha.hexdigest(), total
+
+
 def _root_files(path):
     """`{relative path: sha256}` of every file under one root; refused unless it is a readable
     directory of regular files within the size caps."""
@@ -243,7 +261,14 @@ def _root_files(path):
         raise ConfigurationRefused(CONFIG_ROOT_UNREADABLE, "a primitive root outside the checkout is not a "
                                    "readable directory, so the arm has nothing to copy")
     files, total = {}, 0
-    for parent, dirs, names in os.walk(path):
+
+    def unreadable(_error):
+        # `os.walk` skips a directory it cannot list unless told otherwise; a skipped one would
+        # pass as an incomplete root.
+        raise ConfigurationRefused(CONFIG_ROOT_UNREADABLE, "a directory in a primitive root outside the "
+                                   "checkout is unreadable")
+
+    for parent, dirs, names in os.walk(path, onerror=unreadable):
         for name in sorted(dirs + names):
             full = os.path.join(parent, name)
             if os.path.islink(full) or not (os.path.isdir(full) or os.path.isfile(full)):
@@ -251,14 +276,9 @@ def _root_files(path):
                                            "holds a link or special file, which the arm does not copy")
         for name in names:
             full = os.path.join(parent, name)
-            try:
-                data = Path(full).read_bytes()
-            except OSError:
-                raise ConfigurationRefused(CONFIG_ROOT_UNREADABLE, "a file in a primitive root outside the "
-                                           "checkout is unreadable")
-            total += len(data)
-            files[Path(os.path.relpath(full, path)).as_posix()] = hashlib.sha256(data).hexdigest()
-            if len(files) > MAX_ROOT_FILES or total > MAX_ROOT_BYTES:
+            sha, total = _file_sha256(full, total)
+            files[Path(os.path.relpath(full, path)).as_posix()] = sha
+            if len(files) > MAX_ROOT_FILES:
                 raise ConfigurationRefused(CONFIG_ROOT_UNREADABLE, "a primitive root outside the checkout "
                                            "exceeds %d files or %d bytes" % (MAX_ROOT_FILES, MAX_ROOT_BYTES))
     return files
@@ -425,6 +445,9 @@ def _copy_roots(decl, harness, sources):
             target = Path(harness) / EXTERNAL_ROOTS / number / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(os.path.join(source, relative), str(target))
+            # A file can change between the check above and the copy; the image holds the copy.
+            if _file_sha256(str(target))[0] != files[relative]:
+                raise SystemExit("replay-arms: configuration root %s changed while it was copied" % number)
 
 
 def build_context(decl, parent, snapshot, repo=ROOT, root_sources=None):

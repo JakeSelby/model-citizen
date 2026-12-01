@@ -398,5 +398,76 @@ class ReplayTagTests(unittest.TestCase):
         self.assertIsNone(seen["selection"])
 
 
+class ReviewRoundTests(unittest.TestCase):
+    """Configuration files and roots that cannot be read whole are refused, never half measured."""
+
+    main = CommandTests.main
+
+    def test_check_config_refuses_an_unreadable_undecodable_or_null_file_in_json(self):
+        head = BENCH._git_required(REPO, "rev-parse", "HEAD").stdout.strip()
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "latin.json").write_bytes(b'{"x": "\xff"}')
+            (Path(tmp) / "null.json").write_text("null", encoding="utf-8")
+            for name in ("missing.json", "latin.json", "null.json"):
+                with self.subTest(name=name):
+                    got, out = self.main(["check-config", "--tag", head, "--harness-config",
+                                          str(Path(tmp) / name)])
+                    answer = json.loads(out)
+                    self.assertEqual((got, answer["code"], answer["applied"]), (2, ARMS.CONFIG_INVALID, False))
+            got, out = self.main(["check-config", "--tag", head, "--harness-config", write(tmp, {}, "e.json")])
+            self.assertEqual((got, json.loads(out)["code"]), (0, None))
+
+    def test_snapshot_config_answers_the_other_inputs_when_one_file_is_missing(self):
+        head = BENCH._git_required(REPO, "rev-parse", "HEAD").stdout.strip()
+        with tempfile.TemporaryDirectory() as tmp:
+            got, text = self.main(["snapshot-config", "--tag", head, "--harness-config",
+                                   str(Path(tmp) / "missing.json"), "--tag", head, "--harness-config",
+                                   write(tmp, EDITED, "a.json"), "--out", str(Path(tmp) / "snapshot")])
+        self.assertEqual((got, [a["code"] for a in json.loads(text)["configs"]]), (2, [ARMS.CONFIG_INVALID, None]))
+
+    def test_a_root_with_an_unreadable_directory_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = personal_root(Path(tmp) / "root")
+            hidden = root / "stances" / "hidden"
+            hidden.mkdir()
+            (hidden / "variant.md").write_text("# Hidden\n")
+            hidden.chmod(0)
+            try:
+                with self.assertRaises(ARMS.ConfigurationRefused) as caught:
+                    ARMS._root_files(str(root))
+            finally:
+                hidden.chmod(0o700)
+        self.assertEqual(caught.exception.code, ARMS.CONFIG_ROOT_UNREADABLE)
+
+    def test_an_oversized_root_file_is_refused_without_reading_it_whole(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "root"
+            root.mkdir()
+            (root / "big.md").write_bytes(b"x" * (3 << 20))
+            with mock.patch.object(ARMS, "MAX_ROOT_BYTES", 1 << 20), \
+                    mock.patch.object(Path, "read_bytes", side_effect=AssertionError("read whole")), \
+                    self.assertRaises(ARMS.ConfigurationRefused) as caught:
+                ARMS._root_files(str(root))
+        self.assertEqual(caught.exception.code, ARMS.CONFIG_ROOT_UNREADABLE)
+        self.assertIn("bytes", caught.exception.reason)
+
+    def test_a_root_file_changed_during_the_copy_stops_the_build_context(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            personal = personal_root(Path(tmp) / "personal")
+            config = dict(EDITED, stances={"voice": "mine"}, primitive_roots=[str(personal)])
+            sources, roots = ARMS.configuration_roots(config, REPO)
+            decl = ARMS.declaration("harness", ARMS.qualification_inputs(), HARNESS,
+                                    configuration=ARMS.arm_configuration(config, REPO, ARMS.HARNESS_ROOT),
+                                    configuration_roots=roots)
+
+            def copy_changed(_source, target):
+                Path(target).write_text("changed after the check\n")
+
+            with mock.patch.object(ARMS.shutil, "copyfile", side_effect=copy_changed), \
+                    self.assertRaises(SystemExit) as caught:
+                ARMS._copy_roots(decl, Path(tmp) / "harness", sources)
+        self.assertIn("changed while it was copied", str(caught.exception))
+
+
 if __name__ == "__main__":
     unittest.main()

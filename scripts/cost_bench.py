@@ -2866,15 +2866,20 @@ def declarations(tags, repo=None, effort=arms.DEFAULT_EFFORT, configuration=None
 
 
 def read_configuration(path, flag):
-    """The JSON configuration at `path`; SystemExit naming `flag` when it cannot be read."""
+    """The JSON configuration at `path`; `ConfigurationRefused` naming `flag` when it cannot be
+    read or decoded, or holds `null`, which is not the omitted flag's defaults."""
     try:
         text = Path(path).expanduser().read_text(encoding="utf-8")
-    except OSError as exc:
-        raise SystemExit("cost-bench: cannot read the %s file %s: %s" % (flag, path, exc))
+    except (OSError, UnicodeError) as exc:
+        raise arms.ConfigurationRefused(arms.CONFIG_INVALID, "cannot read the %s file %s: %s"
+                                        % (flag, path, exc))
     try:
-        return json.loads(text, parse_constant=lambda name: float(name))
+        value = json.loads(text, parse_constant=lambda name: float(name))
     except (ValueError, RecursionError):
         raise arms.ConfigurationRefused(arms.CONFIG_INVALID, "the %s file is not JSON" % flag)
+    if value is None:
+        raise arms.ConfigurationRefused(arms.CONFIG_INVALID, "the %s file holds null, not a JSON object" % flag)
+    return value
 
 
 def harness_configuration(args):
