@@ -18,6 +18,10 @@ import draft_support
 import test_studio_browser as browser_support
 from harness_core.studio import drafts
 
+# The editor binds CodeMirror's `Mod-a` and `Mod-s`: Command on macOS, Control elsewhere. The
+# DevTools modifier bits are Alt 1, Ctrl 2, Meta 4, Shift 8.
+MOD = 4 if sys.platform == "darwin" else 2
+
 
 class ModuleEditorBrowserTests(unittest.TestCase):
     _bootstrap = browser_support.StudioBrowserTests._bootstrap
@@ -142,7 +146,7 @@ class ModuleEditorBrowserTests(unittest.TestCase):
         self.devtools.evaluate("document.querySelector('.cm-content').focus()")
         for kind in ("keyDown", "keyUp"):
             self.devtools.call("Input.dispatchKeyEvent", {
-                "type": kind, "key": "a", "code": "KeyA", "modifiers": 4,
+                "type": kind, "key": "a", "code": "KeyA", "modifiers": MOD,
                 "windowsVirtualKeyCode": 65,
             })
         self.devtools.call("Input.insertText", {"text": text})
@@ -196,11 +200,11 @@ class ModuleEditorBrowserTests(unittest.TestCase):
         secret = "AKIA" + "A" * 16
         self.devtools.evaluate("document.querySelector('.cm-content').focus()")
         self.devtools.call("Input.dispatchKeyEvent", {
-            "type": "keyDown", "key": "a", "code": "KeyA", "modifiers": 4,
+            "type": "keyDown", "key": "a", "code": "KeyA", "modifiers": MOD,
             "windowsVirtualKeyCode": 65,
         })
         self.devtools.call("Input.dispatchKeyEvent", {
-            "type": "keyUp", "key": "a", "code": "KeyA", "modifiers": 4,
+            "type": "keyUp", "key": "a", "code": "KeyA", "modifiers": MOD,
             "windowsVirtualKeyCode": 65,
         })
         self.devtools.call("Input.insertText", {"text": "# Browser rule\n" + secret + "\n"})
@@ -231,11 +235,11 @@ class ModuleEditorBrowserTests(unittest.TestCase):
             "[...document.querySelectorAll('button')].find(b => b.textContent === 'Save checkpoint').disabled"
         ))
         self.devtools.call("Input.dispatchKeyEvent", {
-            "type": "keyDown", "key": "s", "code": "KeyS", "modifiers": 4,
+            "type": "keyDown", "key": "s", "code": "KeyS", "modifiers": MOD,
             "windowsVirtualKeyCode": 83,
         })
         self.devtools.call("Input.dispatchKeyEvent", {
-            "type": "keyUp", "key": "s", "code": "KeyS", "modifiers": 4,
+            "type": "keyUp", "key": "s", "code": "KeyS", "modifiers": MOD,
             "windowsVirtualKeyCode": 83,
         })
         time.sleep(0.3)
@@ -406,7 +410,7 @@ class ModuleEditorBrowserTests(unittest.TestCase):
         self.devtools.evaluate("document.querySelector('.cm-content').focus()")
         for kind in ("keyDown", "keyUp"):
             self.devtools.call("Input.dispatchKeyEvent", {
-                "type": kind, "key": "s", "code": "KeyS", "modifiers": 4,
+                "type": kind, "key": "s", "code": "KeyS", "modifiers": MOD,
                 "windowsVirtualKeyCode": 83,
             })
         time.sleep(0.5)
@@ -472,7 +476,7 @@ class ModuleEditorBrowserTests(unittest.TestCase):
         self.devtools.evaluate("document.querySelector('.cm-content').focus()")
         for kind in ("keyDown", "keyUp"):
             self.devtools.call("Input.dispatchKeyEvent", {
-                "type": kind, "key": "s", "code": "KeyS", "modifiers": 4,
+                "type": kind, "key": "s", "code": "KeyS", "modifiers": MOD,
                 "windowsVirtualKeyCode": 83,
             })
         self._wait("document.body.textContent.includes('Draft checkpoint saved')",
@@ -626,7 +630,7 @@ class ModuleEditorBrowserTests(unittest.TestCase):
         self.devtools.evaluate("document.querySelector('.cm-content').focus()")
         for kind in ("keyDown", "keyUp"):
             self.devtools.call("Input.dispatchKeyEvent", {
-                "type": kind, "key": "a", "code": "KeyA", "modifiers": 4,
+                "type": kind, "key": "a", "code": "KeyA", "modifiers": MOD,
                 "windowsVirtualKeyCode": 65,
             })
         self.devtools.call("Input.insertText", {"text": text})
@@ -762,7 +766,7 @@ class ModuleEditorBrowserTests(unittest.TestCase):
         self.devtools.evaluate("document.querySelector('.cm-content').focus()")
         for kind in ("keyDown", "keyUp"):
             self.devtools.call("Input.dispatchKeyEvent", {
-                "type": kind, "key": "a", "code": "KeyA", "modifiers": 4,
+                "type": kind, "key": "a", "code": "KeyA", "modifiers": MOD,
                 "windowsVirtualKeyCode": 65,
             })
         self.devtools.call("Input.insertText", {"text": "# Browser rule\n\nClean.\n"})
@@ -969,7 +973,7 @@ class ModuleEditorBrowserTests(unittest.TestCase):
         self.devtools.evaluate("document.querySelector('.cm-content').focus()")
         for kind in ("keyDown", "keyUp"):
             self.devtools.call("Input.dispatchKeyEvent", {
-                "type": kind, "key": "a", "code": "KeyA", "modifiers": 4,
+                "type": kind, "key": "a", "code": "KeyA", "modifiers": MOD,
                 "windowsVirtualKeyCode": 65,
             })
         self.devtools.call("Input.insertText", {"text": "# Browser rule\n\nLate preview marker.\n"})
@@ -1122,7 +1126,7 @@ class ModuleEditorBrowserTests(unittest.TestCase):
         self.devtools.evaluate("document.querySelector('.cm-content').focus()")
         for kind in ("keyDown", "keyUp"):
             self.devtools.call("Input.dispatchKeyEvent", {
-                "type": kind, "key": "a", "code": "KeyA", "modifiers": 4,
+                "type": kind, "key": "a", "code": "KeyA", "modifiers": MOD,
                 "windowsVirtualKeyCode": 65,
             })
         self.devtools.call("Input.insertText", {"text": "# Browser rule\n\nLate draft marker.\n"})
