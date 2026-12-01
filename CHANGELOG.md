@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- A Studio draft test start that fails after its run was queued now binds its pre-registration to
+  that run, records the test with a deviation and names the run in its 500 answer, instead of
+  releasing the registration for reuse. (#1399)
+
 ## [0.15.0] — 2026-10-12
 
 ### Added
