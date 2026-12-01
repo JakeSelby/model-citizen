@@ -11,6 +11,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from test_harness import harness  # noqa: F401  (puts lib/ on the path)
 from harness_core import presence
@@ -62,8 +63,11 @@ class CheckStart(unittest.TestCase):
                 self.check(*case)
 
     def test_a_free_suite_needs_no_person(self):
-        with self.assertRaises(runs.RunError):
+        # Refused as free, before any token check: a token refusal would raise RunError too.
+        with mock.patch.object(self.supervisor, "_check_confirmation_locked") as token_check, \
+                self.assertRaisesRegex(runs.RunError, "only a suite that spends usage"):
             self.check("a" * 64, suite="free-suite")
+        token_check.assert_not_called()
 
 
 if __name__ == "__main__":
