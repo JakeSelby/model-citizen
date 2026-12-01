@@ -207,6 +207,23 @@ def _live_file(path: Path, display: str) -> Tuple[Optional[bytes], int]:
     return path.read_bytes(), stat.S_IMODE(metadata.st_mode)
 
 
+def applied_mode(operation: Mapping[str, Any]) -> Optional[int]:
+    """The permission bits a write sets on its file, recorded as `applied_mode`; None for a delete."""
+    if operation["action"] != "write":
+        return None
+    return 0o755 if operation["executable"] else 0o644
+
+
+def mode_changed(item: Mapping[str, Any], live: Optional[bytes], mode: int) -> bool:
+    """Whether a file still holds the bytes a journal row wrote but not the permission bits.
+
+    A row written before `applied_mode` was recorded has no mode to compare and never matches.
+    """
+    wanted = item.get("applied_mode")
+    return isinstance(wanted, int) and live is not None and \
+        _digest(live) == item.get("applied_sha256") and mode != wanted
+
+
 def _registered_root(repo: Path, worktree: Path, raw_config: Mapping[str, Any]) -> Tuple[bool, List[str]]:
     """Whether the draft registers its own root, and every other in-checkout root it registers."""
     own = False
@@ -369,7 +386,7 @@ def _write_root(dest: Path, operations: List[Dict[str, Any]], created: List[str]
                 target.unlink()
             continue
         _make_directories(target.parent, created)
-        drafts._atomic_bytes(target, item["content"], 0o755 if item["executable"] else 0o644)
+        drafts._atomic_bytes(target, item["content"], applied_mode(item))
 
 
 def _restore_root(dest: Path, operations: List[Dict[str, Any]], created: Iterable[str]) -> None:
@@ -1065,7 +1082,8 @@ def _execute(home: Path, state: Mapping[str, Any], planned: Dict[str, Any],
                      "applied": after.get(item["key"])} for item in commands],
             files=[{"path": item["path"], "action": item["action"],
                     "prior": _encoded(item["prior"]), "prior_mode": item["prior_mode"],
-                    "applied_sha256": _digest(item["content"])} for item in root_operations],
+                    "applied_sha256": _digest(item["content"]),
+                    "applied_mode": applied_mode(item)} for item in root_operations],
             created=missing_directories(dest, [item["path"] for item in root_operations
                                                if item["action"] == "write"])))
     except OSError as exc:
@@ -1210,9 +1228,13 @@ def _recover(home: Path, intent: Dict[str, Any], operations: Operations, log: Li
         operations_list = []
         for item in intent.get("files", []):
             target = _contained(dest, item["path"])
-            live, _mode = _live_file(target, item["path"])
-            if _digest(live) not in (_digest(_decoded(item.get("prior"))), item.get("applied_sha256")):
+            live, mode = _live_file(target, item["path"])
+            prior_digest = _digest(_decoded(item.get("prior")))
+            if _digest(live) not in (prior_digest, item.get("applied_sha256")):
                 conflicts.append(str(target))
+            elif mode_changed(item, live, mode) and not (
+                    _digest(live) == prior_digest and mode == item.get("prior_mode")):
+                conflicts.append(str(target) + " (its permissions changed since the apply)")
             operations_list.append({"path": item["path"], "prior": _decoded(item.get("prior")),
                                     "prior_mode": item.get("prior_mode")})
     except (ApplyError, OSError, ValueError, KeyError, TypeError) as exc:

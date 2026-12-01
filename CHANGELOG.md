@@ -12,6 +12,10 @@ All notable changes to this project are documented here. The format follows
   `personal-primitives` is already registered: the apply now moves that registration to the
   destination it writes the files to, and a rollback restores it. When that checkout folder holds
   files, both refuse `root-in-checkout` and ask you to move them to the destination first. (#1388)
+- Rollback and `citizen draft recover` no longer restore over a file whose permissions were changed
+  after the apply: each apply and rollback journal row now records the mode it wrote as
+  `applied_mode`, and a file with the written content but another mode is reported as a conflict.
+  A row recorded before this change restores as before. (#1391)
 
 ## [0.15.0] — 2026-10-12
 

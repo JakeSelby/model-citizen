@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Rollback's guards on journal rows written directly: a recheck right before each file write, a
 root dependency only when the rollback would un-register the root, and a restore that keeps an
-unrelated edit."""
+unrelated edit, and the applied mode each file row records and checks."""
 from __future__ import annotations
 
 import json
@@ -118,6 +118,57 @@ class RollbackGuardTests(unittest.TestCase):
         self.assertEqual(json.loads(self.config.read_text(encoding="utf-8")),
                          {"mode": "a", "telemetry": {}})
 
+
+    def applied(self, mode, **row):
+        """A completed apply that wrote rules/a.md over `old`, its file now at `mode`."""
+        self.config.write_bytes(b"{}\n")
+        path = self.root / "rules" / "a.md"
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"applied\n")
+        path.chmod(mode)
+        identity = uuid.uuid4().hex
+        item = {"path": "rules/a.md", "action": "write", "prior": draft_apply._encoded(b"old\n"),
+                "prior_mode": 0o600, "applied_sha256": draft_apply._digest(b"applied\n")}
+        item.update(row)
+        self.row(identity, "intent", prior_config=draft_apply._encoded(b"{}\n"), config=[],
+                 files=[item], destination=str(self.root))
+        self.row(identity, "completed")
+        return identity, path
+
+    def test_a_chmod_after_the_apply_conflicts_in_rollback(self):
+        identity, path = self.applied(0o755, applied_mode=0o644)
+        result = draft_rollback.rollback(identity, self.operations(), home=self.home)
+        self.assertEqual((result["status"], result["error_code"]), ("refused", "rollback-conflict"))
+        self.assertIn("its permissions changed since the apply", result["message"])
+        self.assertEqual((path.read_bytes(), path.stat().st_mode & 0o777), (b"applied\n", 0o755))
+
+    def test_a_row_without_the_mode_rolls_back_as_before(self):
+        identity, path = self.applied(0o755)
+        result = draft_rollback.rollback(identity, self.operations(), home=self.home)
+        self.assertEqual(result["status"], "rolled-back", result["message"])
+        self.assertEqual((path.read_bytes(), path.stat().st_mode & 0o777), (b"old\n", 0o600))
+
+    def test_the_rollback_intent_carries_the_mode_it_writes(self):
+        identity, path = self.applied(0o644, applied_mode=0o644)
+        result = draft_rollback.rollback(identity, self.operations(), home=self.home)
+        self.assertEqual(result["status"], "rolled-back", result["message"])
+        rows = [json.loads(line) for line in
+                draft_apply.journal_path(self.home).read_text(encoding="utf-8").splitlines()]
+        intent = [row for row in rows if row.get("kind") == "rollback" and row["phase"] == "intent"][0]
+        self.assertEqual([(row["path"], row["applied_mode"]) for row in intent["files"]],
+                         [("rules/a.md", 0o600)])
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+    def test_a_chmod_after_a_rollback_conflicts_in_its_recovery(self):
+        identity, path = self.applied(0o644, applied_mode=0o644)
+        with mock.patch.object(draft_apply, "_journal_outcome", return_value=""):
+            draft_rollback.rollback(identity, self.operations(), home=self.home)
+        path.chmod(0o640)
+        result = draft_apply.recover(self.operations(), home=self.home)
+        self.assertEqual((result["status"], result["error_code"]),
+                         ("refused", "interrupted-apply-conflict"), result["message"])
+        self.assertIn("its permissions changed since the apply", result["message"])
+        self.assertEqual(path.stat().st_mode & 0o777, 0o640)
 
 if __name__ == "__main__":
     unittest.main()

@@ -195,7 +195,7 @@ def _abandoned_holds(home: Path, target: Mapping[str, Any], entry: Mapping[str, 
         path = str(item.get("path"))
         if path not in target_files and not registered:
             continue
-        live, _mode = draft_apply._live_file(draft_apply._contained(dest, path), path)
+        live, mode = draft_apply._live_file(draft_apply._contained(dest, path), path)
         digest = draft_apply._digest(live)
         if digest != item.get("applied_sha256") or digest is None:
             continue
@@ -203,8 +203,11 @@ def _abandoned_holds(home: Path, target: Mapping[str, Any], entry: Mapping[str, 
             held.append("%s (in the personal root this rollback un-registers; move it out or "
                         "delete it)" % (dest / path))
         elif digest != draft_apply._digest(draft_apply._decoded(target_files[path].get("prior"))):
-            held.append("%s (put back the content %s wrote%s)" % (
-                dest / path, _label(target),
+            held.append("%s (%sput back the content %s wrote%s)" % (
+                dest / path,
+                "its permissions changed since the apply; "
+                if draft_apply.mode_changed(item, live, mode) else "",
+                _label(target),
                 ", or delete it" if target_files[path].get("action") == "delete" else ""))
     return held
 
@@ -329,6 +332,9 @@ def _restore_plan(home: Path, target: Mapping[str, Any]) -> Dict[str, Any]:
                "restored_sha256": draft_apply._digest(prior_bytes)}
         if draft_apply._digest(live) == draft_apply._digest(prior_bytes):
             row["action"] = "none"
+        elif draft_apply.mode_changed(item, live, mode):
+            conflicts.append("%s (its permissions changed since the apply)" % target_path)
+            row["action"] = "conflict"
         elif draft_apply._digest(live) == item.get("applied_sha256"):
             row["action"] = "delete" if prior_bytes is None else "write"
         else:
@@ -564,7 +570,9 @@ def _execute(home: Path, target: Mapping[str, Any], plan: Dict[str, Any], public
                      "applied": row["restored"]} for row in restoring],
             files=[{"path": row["path"], "action": row["action"],
                     "prior": draft_apply._encoded(row["current"]), "prior_mode": row["current_mode"],
-                    "applied_sha256": row["restored_sha256"]} for row in files],
+                    "applied_sha256": row["restored_sha256"],
+                    "applied_mode": row["prior_mode"] if row["action"] == "write" else None}
+                   for row in files],
             created=created))
     except OSError as exc:
         return _outcome("refused", "journal-unavailable",
