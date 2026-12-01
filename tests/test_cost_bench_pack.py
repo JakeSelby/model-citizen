@@ -224,7 +224,9 @@ class PackCliTests(unittest.TestCase):
 
             def replay(tasks, opts, launch=None, out=None):
                 seen.update(opts=opts, tasks=tasks)
-                return fake_replay(tasks, opts, launch, out)
+                rows, stopped = fake_replay(tasks, opts, launch, out)
+                # One row per requested task and arm, so the history writer's matrix check holds.
+                return [dict(row, task=task["id"]) for task in tasks for row in rows], stopped
 
             pinned = PACK.open_pack(Path(tmp) / "pack", harness_root=Path(tmp) / "repo")
             PACK.close_pack(pinned)
