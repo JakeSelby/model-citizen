@@ -296,6 +296,101 @@ class WorktreeTests(unittest.TestCase):
         self.assertEqual(harness.cmd_worktree(self.args("remove", "task-one")), 1)
         self.assertTrue(dest.exists())
 
+    def registered(self):
+        out = subprocess.run(["git", "-C", str(self.repo), "worktree", "list", "--porcelain"],
+                             check=True, capture_output=True, text=True)
+        return [Path(line[len("worktree "):]).resolve() for line in out.stdout.splitlines()
+                if line.startswith("worktree ")]
+
+    def cache_worktree(self):
+        """A worktree holding one cache file the removal check will see."""
+        self.assertEqual(harness.cmd_worktree(self.args("create", "task-one")), 0)
+        dest = (self.base / "worktrees" / "project" / "task-one").resolve()
+        self.ignore(dest, "__pycache__/\n*.log")
+        (dest / "__pycache__").mkdir()
+        (dest / "__pycache__" / "seen.pyc").write_text("bytecode\n")
+        return dest
+
+    def test_removal_keeps_files_that_appear_after_the_check(self):
+        dest = self.cache_worktree()
+
+        def plant(path):
+            (path / "notes.log").write_text("ignored, unseen\n")
+            (path / "scratch.txt").write_text("untracked, unseen\n")
+            (path / "__pycache__" / "late.pyc").write_text("inside a seen cache\n")
+
+        output = StringIO()
+        with mock.patch.object(harness, "after_removal_check", side_effect=plant), redirect_stdout(output):
+            self.assertEqual(harness.cmd_worktree(self.args("remove", "task-one")), 0)
+        self.assertEqual(sorted(p.name for p in dest.iterdir()), ["notes.log", "scratch.txt"])
+        self.assertIn("notes.log", output.getvalue())
+        self.assertIn("scratch.txt", output.getvalue())
+        self.assertNotIn(dest, self.registered())
+
+    def test_a_kept_removal_does_not_prune_another_stale_worktree(self):
+        dest = self.cache_worktree()
+        self.assertEqual(harness.cmd_worktree(self.args("create", "task-two")), 0)
+        other = (self.base / "worktrees" / "project" / "task-two").resolve()
+        other.rename(self.base / "unmounted")
+
+        def plant(path):
+            (path / "scratch.txt").write_text("untracked, unseen\n")
+
+        output = StringIO()
+        with mock.patch.object(harness, "after_removal_check", side_effect=plant), redirect_stdout(output):
+            self.assertEqual(harness.cmd_worktree(self.args("remove", "task-one")), 0)
+        self.assertIn("git worktree prune", output.getvalue())
+        self.assertIn(other, self.registered())
+        self.assertTrue((dest / "scratch.txt").exists())
+
+    def test_a_tracked_file_edited_after_the_check_refuses_and_deletes_nothing(self):
+        dest = self.cache_worktree()
+
+        def edit(path):
+            (path / "README.md").write_text("edited after the check\n")
+
+        output = StringIO()
+        with mock.patch.object(harness, "after_removal_check", side_effect=edit), redirect_stdout(output):
+            self.assertNotEqual(harness.cmd_worktree(self.args("remove", "task-one")), 0)
+        self.assertIn("README.md", output.getvalue())
+        self.assertEqual((dest / "README.md").read_text(), "edited after the check\n")
+        self.assertTrue((dest / ".gitignore").exists())
+        self.assertTrue((dest / "__pycache__" / "seen.pyc").exists())
+        self.assertIn(dest, self.registered())
+
+    def test_a_cache_swapped_for_a_link_after_the_check_is_not_followed(self):
+        dest = self.cache_worktree()
+        outside = self.base / "outside"
+        outside.mkdir()
+        (outside / "precious").write_text("not the worktree's\n")
+
+        def swap(path):
+            shutil.rmtree(path / "__pycache__")
+            os.symlink(outside, path / "__pycache__")
+
+        with mock.patch.object(harness, "after_removal_check", side_effect=swap), redirect_stdout(StringIO()):
+            self.assertEqual(harness.cmd_worktree(self.args("remove", "task-one")), 0)
+        self.assertEqual((outside / "precious").read_text(), "not the worktree's\n")
+        self.assertFalse(dest.exists())
+
+    def test_remove_refuses_a_locked_worktree(self):
+        dest = self.cache_worktree()
+        subprocess.run(["git", "-C", str(self.repo), "worktree", "lock", str(dest)], check=True)
+        output = StringIO()
+        with redirect_stdout(output):
+            self.assertEqual(harness.cmd_worktree(self.args("remove", "task-one")), 1)
+        self.assertIn("locked", output.getvalue())
+        self.assertTrue((dest / "__pycache__" / "seen.pyc").exists())
+        self.assertIn(dest, self.registered())
+
+    def test_clean_merged_removal_leaves_no_folder_branch_or_registration(self):
+        dest = self.cache_worktree()
+        self.stub_gh(self.merged_pr_stub(self.tip_of(dest)))
+        self.assertEqual(harness.cmd_worktree(self.args("remove", "task-one", merged=True)), 0)
+        self.assertFalse(dest.exists())
+        self.assertNotIn("task-one", self.branches())
+        self.assertNotIn(dest, self.registered())
+
     def test_same_named_repositories_cannot_share_a_bucket(self):
         other = self.base / "elsewhere" / "project"
         other.mkdir(parents=True)

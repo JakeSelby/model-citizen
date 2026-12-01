@@ -169,6 +169,10 @@ discarding are refused until it is finished. Resolve and stage the conflicts in 
 then run `citizen draft rebase NAME --continue`, which also adopts a rebase you finished with Git by
 hand; `--abort` returns the draft to its saved revision.
 
+Discard deletes only what its check saw: tracked files through Git's own up-to-date check, and the
+cache folders it found. A file that appears in the checkout after the check is left in place and
+named in the result, while the draft is still discarded.
+
 On Changes, pick a draft with **Drafts** in the header, then change it in the draft editor:
 
 - **Mode, stance variants and switches.** Each change is previewed by running `citizen config set`

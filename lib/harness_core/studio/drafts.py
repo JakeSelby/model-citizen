@@ -1441,7 +1441,7 @@ def rebase(repo: Path, name: str, action: Optional[str] = None) -> Dict[str, Any
 def discard(
     repo: Path,
     name: str,
-    remove_worktree: Callable[[Path, Path, str, str], None],
+    remove_worktree: Callable[[Path, Path, str, str], Optional[List[str]]],
 ) -> Dict[str, Any]:
     worktree, _ = find(repo, name)
     with _locked(worktree):
@@ -1453,7 +1453,10 @@ def discard(
         if symbolic.returncode or symbolic.stdout.strip() != state["branch"]:
             raise DraftError("branch-mismatch", "draft branch no longer matches its recorded branch")
         try:
-            remove_worktree(repo, worktree, state["branch"], state["revision"])
+            kept = remove_worktree(repo, worktree, state["branch"], state["revision"])
         except SystemExit as exc:
             raise DraftError("discard-failed", str(exc)) from exc
-    return {"discarded": state["name"], "draft_id": state["draft_id"], "branch": state["branch"]}
+    result = {"discarded": state["name"], "draft_id": state["draft_id"], "branch": state["branch"]}
+    if kept:
+        result["kept"] = list(kept)
+    return result

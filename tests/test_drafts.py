@@ -715,7 +715,7 @@ class DraftTests(unittest.TestCase):
         original_git = harness._git
 
         def refuse_removal(repo, *args, **kwargs):
-            if args[:2] == ("worktree", "remove"):
+            if args[:1] == ("read-tree",):
                 return subprocess.CompletedProcess(args, 128, "", "fatal: simulated refusal")
             return original_git(repo, *args, **kwargs)
 
@@ -729,6 +729,80 @@ class DraftTests(unittest.TestCase):
                          "draft/tone-down")
         drafts.discard(self.repo, "tone-down", self.remove_worktree)
         self.assertFalse(path.exists())
+
+    def registered(self):
+        out = self.git("worktree", "list", "--porcelain").stdout
+        return [Path(line[len("worktree "):]).resolve() for line in out.splitlines()
+                if line.startswith("worktree ")]
+
+    def cached_draft(self):
+        """A draft whose checkout holds one cache file the removal check will see."""
+        (self.repo / ".gitignore").write_text("__pycache__/\n*.log\n", encoding="utf-8")
+        self.git("add", ".gitignore")
+        self.git("commit", "-qm", "ignore caches")
+        created = self.create()
+        path = Path(created["path"])
+        (path / "__pycache__").mkdir()
+        (path / "__pycache__" / "seen.pyc").write_text("bytecode\n", encoding="utf-8")
+        return created, path
+
+    def test_discard_keeps_and_names_files_that_appear_after_the_check(self):
+        _, path = self.cached_draft()
+
+        def plant(dest):
+            (dest / "notes.log").write_text("ignored, unseen\n", encoding="utf-8")
+            (dest / "scratch.txt").write_text("untracked, unseen\n", encoding="utf-8")
+            (dest / "__pycache__" / "late.pyc").write_text("inside a seen cache\n", encoding="utf-8")
+
+        with mock.patch.object(harness, "after_removal_check", side_effect=plant):
+            result = drafts.discard(self.repo, "tone-down", harness._draft_remove_worktree)
+        self.assertEqual(result["discarded"], "tone-down")
+        self.assertEqual(result["kept"], [str(path / "notes.log"), str(path / "scratch.txt")])
+        self.assertEqual(sorted(p.name for p in path.iterdir()), ["notes.log", "scratch.txt"])
+        self.assertNotIn(path.resolve(), self.registered())
+        self.assertNotEqual(self.git("rev-parse", "--verify", "--quiet", "draft/tone-down",
+                                     check=False).returncode, 0)
+
+    def test_discard_refuses_a_tracked_file_edited_after_the_check_and_deletes_nothing(self):
+        created, path = self.cached_draft()
+
+        def edit(dest):
+            (dest / "README.md").write_text("edited after the check\n", encoding="utf-8")
+
+        with mock.patch.object(harness, "after_removal_check", side_effect=edit):
+            with self.assertRaises(drafts.DraftError) as refused:
+                drafts.discard(self.repo, "tone-down", harness._draft_remove_worktree)
+        self.assertEqual(refused.exception.code, "discard-failed")
+        self.assertIn("README.md", str(refused.exception))
+        self.assertEqual((path / "README.md").read_text(encoding="utf-8"), "edited after the check\n")
+        self.assertTrue((path / "projection.txt").exists())
+        self.assertTrue((path / "__pycache__" / "seen.pyc").exists())
+        self.assertIn(path.resolve(), self.registered())
+        self.assertEqual(self.git("rev-parse", "draft/tone-down").stdout.strip(), created["revision"])
+        self.assertEqual(self.git("symbolic-ref", "--short", "HEAD", cwd=path).stdout.strip(),
+                         "draft/tone-down")
+
+    def test_a_clean_discard_leaves_no_folder_branch_or_registration(self):
+        _, path = self.cached_draft()
+        result = drafts.discard(self.repo, "tone-down", harness._draft_remove_worktree)
+        self.assertNotIn("kept", result)
+        self.assertFalse(path.exists())
+        self.assertNotIn(path.resolve(), self.registered())
+        self.assertNotIn("draft/tone-down", self.git("branch", "--format=%(refname:short)").stdout.split())
+
+    def test_human_discard_output_names_the_kept_files(self):
+        _, path = self.cached_draft()
+        old_repo = harness.REPO
+        harness.REPO = self.repo
+        self.addCleanup(setattr, harness, "REPO", old_repo)
+
+        def plant(dest):
+            (dest / "scratch.txt").write_text("untracked, unseen\n", encoding="utf-8")
+
+        output = StringIO()
+        with mock.patch.object(harness, "after_removal_check", side_effect=plant), redirect_stdout(output):
+            self.assertEqual(harness.main(["draft", "discard", "tone-down"]), 0)
+        self.assertIn(str(path / "scratch.txt"), output.getvalue())
 
     def test_discard_is_serialized_by_the_draft_writer_lock(self):
         created = self.create()

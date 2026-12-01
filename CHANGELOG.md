@@ -15,6 +15,10 @@ All notable changes to this project are documented here. The format follows
 - A draft rebase that stops on a conflict can now be finished with `citizen draft rebase NAME
   --continue`, which also adopts a rebase finished by hand, or abandoned with `--abort`; until then
   saving, rebasing again and discarding the draft are refused with that guidance. (#1373)
+- `citizen draft discard` and `citizen worktree remove` delete only what their check saw: tracked
+  files through Git's own up-to-date check and the cache directories it found, refusing a locked
+  worktree; a file that appeared after the check is kept and named while the worktree is still
+  unregistered. (#1380)
 
 ## [0.15.0] — 2026-10-12
 
