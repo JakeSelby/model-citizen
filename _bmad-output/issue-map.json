@@ -4,7 +4,7 @@
   "native_type_projection": "labels-only",
   "generated_at": "2026-09-22",
   "next_ids": {
-    "bug": 193,
+    "bug": 214,
     "chore": 117,
     "decision": 15,
     "epic": 30,
@@ -10044,6 +10044,19 @@
       "type": "chore",
       "native_type": "Task",
       "artifact_path": "_bmad-output/implementation-artifacts/AH-C116.md",
+      "parent_bmad_id": null,
+      "parent_github_number": null,
+      "lifecycle": "active",
+      "provenance": "authored"
+    },
+    {
+      "bmad_id": "AH-B213",
+      "github_number": 1378,
+      "github_url": "https://github.com/JakeSelby/model-citizen/issues/1378",
+      "title": "A paid native acceptance launch can run a different commit than the one previewed",
+      "type": "bug",
+      "native_type": "Bug",
+      "artifact_path": "_bmad-output/implementation-artifacts/AH-B213.md",
       "parent_bmad_id": null,
       "parent_github_number": null,
       "lifecycle": "active",

@@ -358,6 +358,33 @@ def _load_json(directory_fd: int, name: str) -> Dict[str, Any]:
     return value
 
 
+def _valid_target_identity(value: Any) -> bool:
+    return (isinstance(value, dict) and set(value) == {"tree", "config_digest"}
+            and isinstance(value.get("tree"), str)
+            and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", value["tree"]) is not None
+            and isinstance(value.get("config_digest"), str)
+            and re.fullmatch(r"[0-9a-f]{64}", value["config_digest"]) is not None)
+
+
+def built_target_identity(prepared: Any) -> Optional[Dict[str, str]]:
+    """The content a built target runs: its source's git tree and its configuration digest.
+
+    The tree, not the commit, because a dirty worktree's snapshot commit is new on every build
+    while its tree stays the same for the same content. None when the build names no source."""
+    if not isinstance(prepared, Mapping) or not isinstance(prepared.get("source_path"), str):
+        return None
+    try:
+        done = subprocess.run(
+            ["git", "-C", prepared["source_path"], "rev-parse", "--verify", "HEAD^{tree}"],
+            capture_output=True, text=True, timeout=30, check=False)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RunError("run target identity is unavailable") from exc
+    value = {"tree": done.stdout.strip().lower(), "config_digest": prepared.get("config_digest")}
+    if done.returncode or not _valid_target_identity(value):
+        raise RunError("run target identity is unavailable")
+    return value
+
+
 def _open_directory(parent_fd: int, name: str, create: bool = False) -> int:
     if not name or name in (".", "..") or os.sep in name:
         raise RunError("run state has an unsafe directory name")
@@ -879,26 +906,40 @@ class RunSupervisor:
             raise RunError("paid run requires a valid confirmation token")
         return hashlib.sha256(token.encode("ascii")).hexdigest() + ".json"
 
-    def _issue_confirmation_locked(self, request_digest: str) -> str:
-        token = secrets.token_hex(32)
-        _atomic_json(self._confirmations_fd, self._confirmation_name(token), {
+    def _issue_confirmation_locked(
+            self, request_digest: str,
+            target_identity: Optional[Mapping[str, str]] = None) -> str:
+        value: Dict[str, Any] = {
             "schema_version": 1,
             "request_digest": request_digest,
             "created_at": utc_now(),
-        })
+        }
+        if target_identity is not None:
+            if not _valid_target_identity(target_identity):
+                raise RunError("paid run target identity is invalid")
+            value["target_identity"] = dict(target_identity)
+        token = secrets.token_hex(32)
+        _atomic_json(self._confirmations_fd, self._confirmation_name(token), value)
         return token
 
-    def _check_confirmation_locked(self, token: Optional[str], request_digest: str) -> str:
+    def _load_confirmation_locked(self, token: Optional[str],
+                                  request_digest: str) -> Tuple[str, Dict[str, Any]]:
         name = self._confirmation_name(token or "")
         try:
             pending = _load_json(self._confirmations_fd, name)
         except RunError as exc:
             raise RunError("paid run confirmation is missing, invalid, or already used") from exc
-        if (set(pending) != {"schema_version", "request_digest", "created_at"}
+        keys = {"schema_version", "request_digest", "created_at"}
+        if (set(pending) not in (keys, keys | {"target_identity"})
+                or ("target_identity" in pending
+                    and not _valid_target_identity(pending["target_identity"]))
                 or not isinstance(pending.get("request_digest"), str)
                 or not hmac.compare_digest(pending["request_digest"], request_digest)):
             raise RunError("paid run confirmation does not match the exact displayed request")
-        return name
+        return name, pending
+
+    def _check_confirmation_locked(self, token: Optional[str], request_digest: str) -> str:
+        return self._load_confirmation_locked(token, request_digest)[0]
 
     def _consume_confirmation_locked(self, token: Optional[str], request_digest: str) -> None:
         name = self._check_confirmation_locked(token, request_digest)
@@ -1372,7 +1413,12 @@ class RunSupervisor:
                         or prepared.get("profile_path") != expected_profile):
                     raise RunError("target service returned paths outside the reserved run target")
                 if request_digest is not None:
-                    self._check_confirmation_locked(confirmed, request_digest)
+                    _name, pending = self._load_confirmation_locked(confirmed, request_digest)
+                    # The preview built its own copy; a branch that moved or a worktree edited
+                    # since then builds different content under the same request digest.
+                    bound = pending.get("target_identity")
+                    if bound is not None and built_target_identity(prepared) != bound:
+                        raise RunError("target changed since the preview; preview again")
                 target = {
                     "kind": target_kind,
                     "ref": target_ref,
@@ -1438,7 +1484,10 @@ class RunSupervisor:
     def spend_preview(self, suite_id: str, parameters: Mapping[str, str], target_kind: str,
                       target_ref: str, max_budget_usd: Any, spend_cap_usd: Any,
                       pricing_source: Optional[str], *,
-                      case_identities: Optional[Sequence[str]] = None) -> Dict[str, Any]:
+                      case_identities: Optional[Sequence[str]] = None,
+                      target_identity: Optional[Mapping[str, str]] = None) -> Dict[str, Any]:
+        """A paid request's estimate and one-use confirmation token. A caller that built the
+        target passes its `target_identity`, and `start` then refuses a build that differs."""
         suite = SuiteCatalog.load(self.catalog_path).get(suite_id)
         suite.render(parameters, target_kind, target_ref)
         if suite.cost_class != "spends_usage":
@@ -1459,7 +1508,8 @@ class RunSupervisor:
                 raise RunError(str(exc)) from exc
             request = spend_guard.confirmation_request(
                 suite.suite_id, suite.version, parameters, target_kind, target_ref, cases, preview)
-            token = self._issue_confirmation_locked(spend_guard.confirmation_digest(request))
+            token = self._issue_confirmation_locked(spend_guard.confirmation_digest(request),
+                                                    target_identity)
             return dict(preview, confirmation_token=token, cost_class=suite.cost_class,
                         case_identities=cases)
 
