@@ -55,7 +55,12 @@ _UNIT_RESULT = re.compile(
     r"^(?P<label>.+?) \((?P<id>[A-Za-z0-9_.]+)\) \.\.\. "
     r"(?P<status>ok|FAIL|ERROR|skipped .+|expected failure|unexpected success)$"
 )
-_UNIT_FAILURE = re.compile(r"^(?:FAIL|ERROR): .+ \((?P<id>[A-Za-z0-9_.]+)\)$")
+_UNIT_FAILURE = re.compile(r"^(?:FAIL|ERROR): (?P<label>.+?) \((?P<id>[A-Za-z0-9_.]+)\)$")
+# With a docstring, verbose output names the test on one line and puts the docstring's first
+# line and the status on the next.
+_UNIT_DESCRIBED = re.compile(r"^(?P<label>[A-Za-z_][A-Za-z0-9_]*) \((?P<id>[A-Za-z0-9_.]+)\)$")
+_UNIT_STATUS = re.compile(
+    r"^.* \.\.\. (?P<status>ok|FAIL|ERROR|skipped .+|expected failure|unexpected success)$")
 _SEPARATOR = re.compile(r"^-{10,}$")
 _LINT_FINDING = re.compile(
     r"^(?P<path>[^:\n]+):(?P<line>[1-9][0-9]*)(?::(?P<column>[1-9][0-9]*))?:\s*(?P<message>.+)$"
@@ -64,6 +69,11 @@ _LINT_FINDING = re.compile(
 
 class FreeSuiteError(ValueError):
     """A free suite request is not one of the discovered allowlisted operations."""
+
+
+def _unit_id(label: str, identity: str) -> str:
+    """The full test id: Python 3.11 prints `test_a (m.C.test_a)`, 3.9 and 3.10 `test_a (m.C)`."""
+    return identity if identity.rsplit(".", 1)[-1] == label else identity + "." + label
 
 
 def _tests(suite: unittest.TestSuite) -> Iterable[unittest.TestCase]:
@@ -283,6 +293,15 @@ class UnitOutputState:
         self.failure_id: Optional[str] = None
         self.failure_lines: List[str] = []
         self.failure_boundary = False
+        self.described: Optional[str] = None
+
+    def _record(self, identity: str, status_text: str) -> None:
+        status = ("passed" if status_text in ("ok", "expected failure") else
+                  "skipped" if status_text.startswith("skipped ") else "failed")
+        self.results[identity] = {
+            "id": identity, "status": status,
+            "detail": status_text[8:] if status_text.startswith("skipped ") else "",
+        }
 
     def _finish_failure(self) -> None:
         if self.failure_id in self.results:
@@ -301,19 +320,26 @@ class UnitOutputState:
             line = raw_line.rstrip("\r\n")
             result = _UNIT_RESULT.match(line.strip())
             if result is not None:
-                status_text = result.group("status")
-                status = ("passed" if status_text in ("ok", "expected failure") else
-                          "skipped" if status_text.startswith("skipped ") else "failed")
-                self.results[result.group("id")] = {
-                    "id": result.group("id"), "status": status,
-                    "detail": status_text[8:] if status_text.startswith("skipped ") else "",
-                }
+                self.described = None
+                self._record(_unit_id(result.group("label"), result.group("id")),
+                             result.group("status"))
                 continue
+            described = _UNIT_DESCRIBED.match(line.strip())
+            if described is not None and self.failure_id is None:
+                self.described = _unit_id(described.group("label"), described.group("id"))
+                continue
+            if self.described is not None:
+                status = _UNIT_STATUS.match(line.strip())
+                if status is not None:
+                    self._record(self.described, status.group("status"))
+                    self.described = None
+                    continue
             failure = _UNIT_FAILURE.match(line.strip())
             if failure is not None:
                 if self.failure_id is not None:
                     self._finish_failure()
-                self.failure_id = failure.group("id")
+                self.described = None
+                self.failure_id = _unit_id(failure.group("label"), failure.group("id"))
                 continue
             if self.failure_id is None:
                 continue
