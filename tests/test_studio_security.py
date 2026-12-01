@@ -41,6 +41,10 @@ class StudioSecurityFixture(unittest.TestCase):
         base = {key: value for key, value in os.environ.items() if key != "HARNESS_QUIET"}
         self.env = dict(base, HOME=str(self.home), HARNESS_HOME=str(self.home),
                         PYTHONDONTWRITEBYTECODE="1")
+        # Registered after the home's cleanup, so it runs first, and before the start, so a
+        # setUp that fails later (here or in a subclass) still stops the detached Studio.
+        self._studio_stopped = False
+        self.addCleanup(StudioSecurityFixture.tearDown, self)
         done = subprocess.run(
             [sys.executable, str(CLI), "studio", "--detach", "--no-open", "--json"],
             env=self.env, capture_output=True, text=True, timeout=45)
@@ -49,6 +53,9 @@ class StudioSecurityFixture(unittest.TestCase):
         self.record = json.loads((state_root(self.home) / "instance.json").read_text())
 
     def tearDown(self):
+        if self._studio_stopped:
+            return
+        self._studio_stopped = True
         subprocess.run([sys.executable, str(CLI), "studio", "stop", "--json"],
                        env=self.env, capture_output=True, text=True, timeout=5)
 
