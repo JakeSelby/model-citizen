@@ -370,10 +370,24 @@ class VerdictTests(unittest.TestCase):
             test = draft_tests.verdicts(supervisor, REPO, supervisor.state_root, "tuned")["checkpoints"][0]["latest"]
         self.assertEqual((test["verdict"], test["spend_usd"]), ("running", None))
         del supervisor.records[RUN_ONE]
+        # As the real supervisor sees an unknown run: no state directory of its own.
+        (supervisor.root / RUN_ONE).rename(supervisor.root / "gone")
         with draft_at():
             test = draft_tests.verdicts(supervisor, REPO, supervisor.state_root, "tuned")["checkpoints"][0]["latest"]
         self.assertEqual((test["verdict"], test["reasons"]),
                          ("unavailable", ["the run is no longer known"]))
+
+    def test_a_missing_file_of_another_run_is_a_retryable_read_not_an_unknown_run(self):
+        # `show` reconciles every run first, so another run's missing run.json surfaces here.
+        supervisor = tested(self.tmp.name, [(RUN_ONE, FIRST_REV, CHEAPER, "2026-10-01T00:00:00+00:00")])
+
+        def failing_show(_run_id):
+            raise runs.RunError("run state is unreadable") from FileNotFoundError("run.json")
+
+        with draft_at(), mock.patch.object(supervisor, "show", failing_show):
+            with self.assertRaises(compare.CompareError) as raised:
+                draft_tests.verdicts(supervisor, REPO, supervisor.state_root, "tuned")
+        self.assertEqual(raised.exception.code, compare.UNREADABLE)
 
     def test_a_verdict_is_kept_for_each_checkpoint_and_marked_stale_once_the_draft_changes(self):
         supervisor = tested(self.tmp.name, [

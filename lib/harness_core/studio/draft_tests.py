@@ -590,7 +590,7 @@ def verdict(supervisor: Any, repository: Path, item: Mapping[str, Any],
         try:
             shown = supervisor.show(run_id)
         except (runs.RunError, OSError) as exc:
-            if compare.unknown_run(exc):
+            if compare.unknown_run(exc, supervisor, run_id):
                 return None, None
             raise compare.CompareError("run %s could not be read now (%s); try again"
                                        % (run_id, exc), compare.UNREADABLE) from exc
