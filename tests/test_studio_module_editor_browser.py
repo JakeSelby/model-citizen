@@ -1001,7 +1001,15 @@ class ModuleEditorBrowserTests(unittest.TestCase):
             "document.querySelector('.cm-content')?.getAttribute('aria-label')?.includes('browser-rule')",
             "first module did not load after the stale save settled",
         )
-        self.assertIn("Clean", self.devtools.evaluate("document.querySelector('.cm-content').textContent"))
+        # The first module comes back with the text left unsaved in it, and the other module's late
+        # save has written nothing into it.
+        self._wait(
+            "document.body.textContent.includes('Your unsaved text for this module is restored')",
+            "the first module's unsaved text was not restored",
+        )
+        restored = self.devtools.evaluate("document.querySelector('.cm-content').textContent")
+        self.assertIn("Late preview marker.", restored)
+        self.assertNotIn("Late save response", restored)
         self.assertNotIn("Draft checkpoint saved", self.devtools.evaluate("document.body.textContent"))
 
     def test_delayed_inventory_and_keyed_reads_cannot_replace_newer_editor_ownership(self):
