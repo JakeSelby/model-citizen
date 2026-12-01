@@ -42,6 +42,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "lib"))
 from harness_core import cache_prefix  # noqa: E402  the ledger's miss ratio, one definition
 from harness_core import catalog  # noqa: E402  the resolver the hooks load, for the profile fingerprint
+from harness_core.studio import replay as studio_replay  # noqa: E402  shared release-history lock
 from harness_core import observation  # noqa: E402  the shared observer registration
 from harness_core import observer  # noqa: E402  benchmark-owned destination variables
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -150,6 +151,7 @@ STREAM_FIELDS = ("first_call_cache_write", "first_call_context", "tool_counts", 
 INSTALLED_CHECKOUT = "/opt/model-citizen"
 CONTAMINATION_CONTROL = "installed-checkout-oracle-and-transcript-v1"
 RESULTS = "results.jsonl"
+SPEND = "spend.json"
 # The model classes a re-spawn is ranked on, read once from this checkout's bindings.
 TIERS = replay_pair.load_tiers(ROOT)
 LONG_SESSION = replay_pack.LONG_SESSION
@@ -555,10 +557,12 @@ def arm_profile(arm, env, opts):
 
 
 def declared_selection(opts, arm):
-    """An ablation arm's declared selection, which its image holds as the user configuration, so
-    its profile and attribution resolve with it; None for every other arm, which resolves with
-    the empty home's own (absent) configuration as before."""
-    return (opts.get("ablation_selections") or {}).get(arm)
+    """An ablation arm's declared selection, or a configured harness arm's configuration re-rooted
+    into the profile checkout, which its image holds as the user configuration, so its profile and
+    attribution resolve with it; None for every other arm, which resolves with the empty home's own
+    (absent) configuration as before."""
+    selected = (opts.get("ablation_selections") or {}).get(arm)
+    return selected if selected is not None else (opts.get("arm_configurations") or {}).get(arm)
 
 
 def arm_attribution(arm, env, opts):
@@ -1482,7 +1486,16 @@ def arm_stamp(record):
             "arm_declaration_sha256": record["declaration_sha256"],
             "arm_manifest_sha256": record["manifest_sha256"],
             "arm_base_image": record["declaration"]["base_image"],
-            "harness_ref": record["harness_ref"], "harness_commit": record["harness_commit"]}
+            "harness_ref": record["harness_ref"], "harness_commit": record["harness_commit"],
+            **configuration_stamp(record)}
+
+
+def configuration_stamp(record):
+    """`{arm_configuration_sha256}` for a harness arm built from a configuration, the digest of the
+    configuration as given, which is what the run measured; nothing for any other arm, whose rows
+    are what they always were."""
+    sha = (record.get("declaration") or {}).get(arms.CONFIGURATION_SHA256)
+    return {"arm_configuration_sha256": sha} if sha else {}
 
 
 def _scorer(opts, launch, stream=None):
@@ -1848,7 +1861,7 @@ def reply_text(stdout):
     return str(texts[-1] or "").strip() if texts else ""
 
 
-def preflight(tasks, opts, launch=subprocess.run):
+def preflight(tasks, opts, launch=subprocess.run, report_spend=None):
     """([{arm, passed, reply, cost_usd, effort, observed_effort}], spent).
 
     Each runs in the arm's own container, so this asks the question the scored runs depend on:
@@ -1856,29 +1869,38 @@ def preflight(tasks, opts, launch=subprocess.run):
     spends its turns on that instead of on the task, and the comparison measures the runner rather
     than the harness. The verdict is read from the gate's own output (`gate_passed`)."""
     checks, spent = [], 0.0
-    cap = opts.get("preflight_cap", PREFLIGHT_CAP_USD)
     for arm in arm_names(opts):
+        # Never let one gate run take spend past the whole-set or per-run cap.
+        preflight_cap = min(opts.get("preflight_cap", PREFLIGHT_CAP_USD),
+                            opts["spend_cap"] - spent, opts["run_cap"])
+        if preflight_cap <= 0:
+            break
         workdir = Path(tempfile.mkdtemp(prefix="cost-preflight-", dir=opts.get("tmp"))) / "repo"
         collector = None
         try:
             task_workdir(tasks[0], opts["repo"], workdir)
             env = arm_env(arm, opts.get("stance_cost"), opts.get("proxy"), selection_of(opts, arm))
             collector = observation_run(opts, "preflight-%s" % arm, arm_profile(arm, env, opts))
-            command = arm_command("claude", opts["model"], opts.get("preflight_prompt", PREFLIGHT_PROMPT), cap,
-                                  PREFLIGHT_TURNS, opts["arms"][arm]["declaration"]["effort"])
+            command = arm_command("claude", opts["model"], opts.get("preflight_prompt", PREFLIGHT_PROMPT),
+                                  preflight_cap, PREFLIGHT_TURNS,
+                                  opts["arms"][arm]["declaration"]["effort"])
             try:
                 done = launch_arm(opts["arms"][arm], workdir, command, opts,
                                   container_name("preflight", arm), launch, arm, collector)
             except subprocess.TimeoutExpired:
-                spent += cap
+                spent += preflight_cap
+                if report_spend:
+                    report_spend(spent)
                 fields, problem = observation_result(collector)
                 checks.append({"arm": arm, "passed": False, "reply": "timeout", "cost_usd": None,
                                "effort": opts["arms"][arm]["declaration"]["effort"],
                                "observed_effort": None, **fields})
                 continue
-            if opts.get("raw"):
-                raw = Path(opts["raw"]); raw.mkdir(parents=True, exist_ok=True)
-                (raw / ("preflight-%s.json" % arm)).write_text(done.stdout or "", encoding="utf-8")
+            except BaseException:
+                spent += preflight_cap
+                if report_spend:
+                    report_spend(spent)
+                raise
             reply = reply_text(done.stdout)
             try:
                 parsed = parse_result(done.stdout)
@@ -1889,10 +1911,15 @@ def preflight(tasks, opts, launch=subprocess.run):
             effort = opts["arms"][arm]["declaration"]["effort"]
             effort_matches = observed_effort is None or observed_effort == effort
             fields, observation_problem = observation_result(collector)
-            spent += cap if cost is None else cost
+            spent += preflight_cap if cost is None else cost
+            if report_spend:
+                report_spend(spent)
+            if opts.get("raw"):
+                raw = Path(opts["raw"]); raw.mkdir(parents=True, exist_ok=True)
+                (raw / ("preflight-%s.json" % arm)).write_text(done.stdout or "", encoding="utf-8")
             # Every reason a preflight is red is named: an effort mismatch never hides a
             # collector failure behind it.
-            problems = ["a budget stop at %.4f USD reported, against its %g USD cap" % (cost, cap)] \
+            problems = ["a budget stop at %.4f USD reported, against its %g USD cap" % (cost, preflight_cap)] \
                 if budget_stop else []
             problems += ([] if effort_matches else
                          ["observed effort %s, pinned %s" % (observed_effort, effort)])
@@ -1901,7 +1928,8 @@ def preflight(tasks, opts, launch=subprocess.run):
                            and effort_matches
                            and not observation_problem,
                            "reply": "; ".join(problems) if problems else reply,
-                           "cost_usd": cost, "budget_stop": budget_stop, "cap_usd": cap, "effort": effort,
+                           "cost_usd": cost, "budget_stop": budget_stop, "cap_usd": preflight_cap,
+                           "effort": effort,
                            "observed_effort": observed_effort, **fields})
         finally:
             shutil.rmtree(str(workdir.parent), ignore_errors=True)
@@ -1919,6 +1947,22 @@ def probe_workdirs(tasks, opts, launch=subprocess.run):
             arms.probe_workdir(opts["arms"][arm], workdir, launch, container_name("probe", arm))
     finally:
         shutil.rmtree(str(parent), ignore_errors=True)
+
+
+def _write_spend_sidecar(results, opts, preflight_spent, total_spent, stopped):
+    """Persist the replay's own cap accounting beside its authoritative native rows."""
+    if not results:
+        return
+    path = Path(results).parent / SPEND
+    value = {"schema_version": 1, "tag": opts["tag"],
+             "run_cap_usd": opts["run_cap"], "spend_cap_usd": opts["spend_cap"],
+             "preflight_spend_usd": round(preflight_spent, 6),
+             "scored_spend_usd": round(total_spent - preflight_spent, 6),
+             "charged_spend_usd": round(total_spent, 6), "stopped_at_cap": stopped}
+    temporary = path.with_name("." + path.name + ".tmp")
+    temporary.write_text(json.dumps(value, sort_keys=True) + "\n", encoding="utf-8")
+    os.chmod(temporary, 0o600)
+    os.replace(temporary, path)
 
 
 def replay(tasks, opts, launch=subprocess.run, out=None):
@@ -1942,18 +1986,23 @@ def replay(tasks, opts, launch=subprocess.run, out=None):
     record already beside a new result is refused the same way, since a complete rerun writes
     none and `summarise` would read the earlier run's reason."""
     if not tasks:
+        if out is not None and not Path(out).parent.joinpath(SPEND).exists():
+            _write_spend_sidecar(out, opts, 0.0, 0.0, False)  # refused before any paid call
         raise SystemExit("cost-bench: no contamination-safe replay tasks are eligible")
     if out is None:
-        return _replay(tasks, opts, launch, None)
+        return _replay(tasks, opts, launch, None, None)
     stale = Path(out).parent / STOP
     if stale.exists():
+        if not Path(out).parent.joinpath(SPEND).exists():
+            _write_spend_sidecar(out, opts, 0.0, 0.0, False)  # refused before any paid call
         raise SystemExit("cost-bench: refusing to write results beside an existing stop record: %s" % stale)
     try:
         sink = open(str(out), "x", encoding="utf-8")
     except FileExistsError:
+        # The earlier cohort's spend record beside it is left as it is.
         raise SystemExit("cost-bench: refusing to append to existing saved results: %s" % out)
     with sink:
-        return _replay(tasks, opts, launch, sink, lambda reason: write_stop(out, reason))
+        return _replay(tasks, opts, launch, sink, out, lambda reason: write_stop(out, reason))
 
 
 def admit_pair_arms(opts):
@@ -1992,9 +2041,32 @@ def admit_design_cells(opts):
     unit_economy.admit_cells(opts["arms"], fingerprints)
 
 
-def _replay(tasks, opts, launch, sink, stop=lambda reason: None):
-    refuse_observation_collisions(tasks, opts)
+def _replay(tasks, opts, launch, sink, out, stop=lambda reason: None):
     names = arm_names(opts)
+    try:
+        _admit_replay(tasks, opts, launch, names)
+    except BaseException:
+        # Refused before any paid call: the results file this attempt created exclusively holds
+        # no row, so it goes, and the spend sidecar records that nothing was spent.
+        if sink is not None and sink.tell() == 0:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(str(out))
+        observations = opts.get("observation_dir")
+        try:
+            if observations is not None and Path(observations).is_dir() and {
+                    p.name for p in Path(observations).iterdir()} <= {arms.OBSERVATION_MARKER}:
+                # Nothing was observed, so a retry into the same folder is not refused for it.
+                shutil.rmtree(str(observations), ignore_errors=True)
+        except OSError:
+            pass  # the $0 spend record below is written whatever the folder holds
+        _write_spend_sidecar(out, opts, 0.0, 0.0, False)
+        raise
+    return _run_replay(tasks, opts, launch, sink, out, names, stop)
+
+
+def _admit_replay(tasks, opts, launch, names):
+    """Every refusal that comes before a paid call: admission, contamination, workdir probe."""
+    refuse_observation_collisions(tasks, opts)
     harness_arms = [arm for arm in names if arm != "bare"]
     for arm in names:
         arms.admit(dict(opts["arms"][arm], protocol=opts["stamp"]))
@@ -2017,14 +2089,23 @@ def _replay(tasks, opts, launch, sink, stop=lambda reason: None):
         print("cost-bench: refusing the replay before any model call", file=sys.stderr)
         raise SystemExit(2)
     probe_workdirs(tasks, opts, launch)
-    rows, spent = [], 0.0
+
+
+def _run_replay(tasks, opts, launch, sink, out, names, stop):
+    rows, spent, preflight_spent = [], 0.0, 0.0
     # A strata run's running record of what was spent, so a stratum that stops can report it.
     ledger = opts.get("spend_ledger")
     if not opts.get("skip_preflight"):
-        checks, spent = preflight(tasks, opts, launch)
+        checks, spent = preflight(tasks, opts, launch, lambda current: _write_spend_sidecar(
+            out, opts, current, current, False))
+        preflight_spent = spent
         if ledger is not None:
             ledger.append(spent)
         red = [c for c in checks if not c["passed"]]
+        if len(checks) != len(names):
+            stop(STOP_SPEND_CAP)
+            _write_spend_sidecar(out, opts, preflight_spent, spent, True)
+            return rows, True
         for check in red:
             if check.get("budget_stop"):
                 print("cost-bench: the %s arm's preflight stopped at its budget: %.4f USD reported, cap %g USD"
@@ -2033,18 +2114,20 @@ def _replay(tasks, opts, launch, sink, stop=lambda reason: None):
             print("cost-bench: the %s arm's gate is red in its own container: %s"
                   % (check["arm"], check["reply"] or "no reply"), file=sys.stderr)
         if red:
+            _write_spend_sidecar(out, opts, preflight_spent, spent, False)
             print("cost-bench: refusing the replay; no scored run launched", file=sys.stderr)
             raise SystemExit(2)
         opts = dict(opts, preflight="passed")
     firsts, allowed = {}, bool(opts["stamp"].get("surface_drift_allowed"))
     seeded = opts.get("ablation") is not None or opts.get("design") is not None
-    order = ablations.schedule(tasks, opts["reps"], names, opts["schedule_seed"]) \
+    planned = ablations.schedule(tasks, opts["reps"], names, opts["schedule_seed"]) \
         if seeded else schedule(tasks, opts["reps"], names)
-    for task, rep, arm in order:
+    for position, (task, rep, arm) in enumerate(planned):
         if replay_pack.is_scenario(task):
             # A session's worst case, not its cap: its last turn's budget may reach past the cap.
             if spent + replay_session.session_ceiling(task, opts["run_cap"]) > opts["spend_cap"]:
                 stop(STOP_SPEND_CAP)
+                _write_spend_sidecar(out, opts, preflight_spent, spent, True)
                 return rows, True
             session = run_long_session(task, rep, arm, dict(opts, run_left=opts["spend_cap"] - spent), launch)
             spent += session[-1]["cost_usd"]
@@ -2057,11 +2140,19 @@ def _replay(tasks, opts, launch, sink, stop=lambda reason: None):
                 sink.flush()
             if session[-1]["error_kind"].startswith("effort:"):
                 stop(STOP_EFFORT)
+                _write_spend_sidecar(out, opts, preflight_spent, spent, True)
                 raise SystemExit("cost-bench: stopping the set: the %s arm's session of %s rep %d %s"
                                  % (arm, task["id"], rep, session[-1]["error_kind"]))
+            # Work remains past the cap; an overspent last run completes the set, and spend.json
+            # records the charge above the cap.
+            if spent >= opts["spend_cap"] and position < len(planned) - 1:
+                stop(STOP_SPEND_CAP)
+                _write_spend_sidecar(out, opts, preflight_spent, spent, True)
+                return rows, True
             continue
         if spent + opts["run_cap"] > opts["spend_cap"]:
             stop(STOP_SPEND_CAP)
+            _write_spend_sidecar(out, opts, preflight_spent, spent, True)
             return rows, True
         row = run_one(task, rep, arm, opts, launch)
         surface = surface_of(row)
@@ -2078,13 +2169,22 @@ def _replay(tasks, opts, launch, sink, stop=lambda reason: None):
         where = "the %s arm's run of %s rep %d" % (arm, task["id"], rep)
         if row.get("observed_effort") is not None and row["observed_effort"] != row["effort"]:
             stop(STOP_EFFORT)
+            _write_spend_sidecar(out, opts, preflight_spent, spent, True)
             raise SystemExit("cost-bench: stopping the set: %s ran at effort %s, pinned %s"
                              % (where, row["observed_effort"], row["effort"]))
         if row["surface_drift"] and not allowed:
             stop(STOP_SURFACE_DRIFT)
+            _write_spend_sidecar(out, opts, preflight_spent, spent, True)
             raise SystemExit("cost-bench: stopping the set: %s loaded a different surface from the arm's "
                              "first run:\n  %s\nthe %d row(s) so far are written; --allow-surface-drift "
                              "runs on and stamps every row" % (where, "\n  ".join(row["surface_drift"]), len(rows)))
+        # Work remains past the cap; an overspent last run completes the set, and spend.json
+        # records the charge above the cap.
+        if spent >= opts["spend_cap"] and position < len(planned) - 1:
+            stop(STOP_SPEND_CAP)
+            _write_spend_sidecar(out, opts, preflight_spent, spent, True)
+            return rows, True
+    _write_spend_sidecar(out, opts, preflight_spent, spent, False)
     return rows, False
 
 
@@ -2216,6 +2316,23 @@ def sm2(rows, seed=replay_stats.SEED, resamples=replay_stats.RESAMPLES):
         return {"unavailable": str(exc)}
 
 
+def reconcile_replay_rows(rows, tasks, repetitions, complete=True):
+    """Refuse rows outside the requested task/rep/arm matrix before history is written."""
+    expected = {(task["id"], repetition, arm) for task in tasks
+                for repetition in range(1, repetitions + 1) for arm in ARMS}
+    actual = set()
+    for row in rows:
+        identity = (row.get("task"), row.get("rep"), row.get("arm"))
+        if identity not in expected:
+            raise ValueError("replay produced an unknown or out-of-range task, repetition or arm")
+        if identity in actual:
+            raise ValueError("replay produced a duplicate task, repetition and arm row")
+        actual.add(identity)
+    if complete and actual != expected:
+        raise ValueError("replay completed without every requested task, repetition and arm row")
+    return actual
+
+
 def arm_records(rows):
     """Per arm, the container its rows ran in, from the first row of that arm that names one:
     `{image_id, manifest_sha256, harness_ref, harness_commit}`. An arm with no such row,
@@ -2299,6 +2416,15 @@ def render_history(rows):
                                                                             block.get("registered", False)))
         lines.extend(replay_detect.render_mechanisms(r.get("mechanisms") or {}))
     return "\n".join(lines) + "\n"
+
+
+def write_history_pair(home_dir, row):
+    """Update the existing JSONL/Markdown history pair under the shared release-history lock."""
+    home_dir = Path(home_dir)
+    with studio_replay.history_lock(home_dir):
+        kept = upsert_history(home_dir / HISTORY.name, row)
+        (home_dir / HISTORY_MD.name).write_text(render_history(kept), encoding="utf-8")
+        return kept
 
 
 def _span(interval):
@@ -2723,15 +2849,162 @@ def tag_version(repo, commit, ref):
     return done.stdout.strip() if not done.returncode and done.stdout.strip() else ref
 
 
-def declarations(tags, repo=None, effort=arms.DEFAULT_EFFORT):
+def declarations(tags, repo=None, effort=arms.DEFAULT_EFFORT, configuration=None):
     """`(bare declaration, [(tag, harness declaration)])` for a replay, each ref resolved to its
     full commit first, so a typo costs nothing and a moved tag is a new declaration. Every arm
-    declares the one pinned `effort` it launches at."""
+    declares the one pinned `effort` it launches at. `configuration`, from `harness_configuration`,
+    is applied to every harness arm, re-rooted into the image; None builds each from its defaults."""
     repo, inputs = repo or ROOT, arms.qualification_inputs()
+    applied = {}
+    if configuration is not None:
+        applied = {"configuration": arms.arm_configuration(configuration["config"], repo, arms.HARNESS_ROOT),
+                   "configuration_sha": configuration["sha256"], "configuration_roots": configuration.get("roots")}
     harness = [(tag, arms.declaration("harness", inputs, {"ref": tag, "commit": resolve_tag(repo, tag)},
-                                      effort=effort))
+                                      effort=effort, **applied))
                for tag in tags]
     return arms.declaration("bare", inputs, effort=effort), harness
+
+
+def read_configuration(path, flag):
+    """The JSON configuration at `path`; SystemExit naming `flag` when it cannot be read."""
+    try:
+        text = Path(path).expanduser().read_text(encoding="utf-8")
+    except OSError as exc:
+        raise SystemExit("cost-bench: cannot read the %s file %s: %s" % (flag, path, exc))
+    try:
+        return json.loads(text, parse_constant=lambda name: float(name))
+    except (ValueError, RecursionError):
+        raise arms.ConfigurationRefused(arms.CONFIG_INVALID, "the %s file is not JSON" % flag)
+
+
+def harness_configuration(args):
+    """`{config, sha256, sources, roots}` for `--harness-config`, or None when the harness arm is built
+    from its commit's defaults: no flag, an empty configuration, or the configuration the draft
+    inherited (`--inherited-config`), so those runs are the plain harness arm's, digests and all.
+    Refused with the flags that declare arms or settings of their own; a configuration that is
+    not an object of finite JSON, or names an unreadable root, raises `ConfigurationRefused`."""
+    path = getattr(args, "harness_config", None)
+    inherited_path = getattr(args, "inherited_config", None)
+    if not path:
+        if inherited_path:
+            raise SystemExit("cost-bench: --inherited-config needs --harness-config")
+        return None
+    clashes = [flag for flag, value in (("--pair", getattr(args, "pair", None)),
+                                        ("--ablations", getattr(args, "ablations", None)),
+                                        ("--design", getattr(args, "design", None)),
+                                        ("--arm-config", getattr(args, "arm_config", None)),
+                                        ("--stance-cost", getattr(args, "stance_cost", None))) if value]
+    if clashes:
+        raise SystemExit("cost-bench: --harness-config is refused with %s, which set the harness arm's "
+                         "selection another way" % ", ".join(clashes))
+    config = read_configuration(path, "--harness-config")
+    inherited = read_configuration(inherited_path, "--inherited-config") if inherited_path else None
+    applied = arms.applied_configuration(config, inherited)
+    if applied is None:
+        return None
+    sources, roots = arms.configuration_roots(applied, ROOT)
+    return {"config": applied, "sha256": arms.measured_sha256(applied, ROOT), "sources": sources, "roots": roots}
+
+
+def configuration_refusal(configuration, commit, tmp=None):
+    """`(code, reason)` when the arm built from `commit` cannot apply `configuration`, else None:
+    `replay_arms.configuration_problem` against a clone of that commit, read by its own resolver.
+    No image is built and no model is called."""
+    parent = Path(tempfile.mkdtemp(prefix="cost-harness-config-check-", dir=tmp))
+    try:
+        root = snapshot(ROOT, commit, parent / "checkout")
+        posture = catalog.posture_module(root)
+        if posture is None:
+            return arms.CONFIG_UNRESOLVED, "the commit has no selection resolver"
+        return arms.configuration_problem(configuration["config"], posture, root, ROOT)
+    finally:
+        shutil.rmtree(str(parent), ignore_errors=True)
+
+
+def cmd_check_config(args):
+    """Whether the harness arm built from `--tag` applies `--harness-config`, as one JSON line:
+    `{applied, config_sha256, code, reason}`. 0 when it is applied or not needed, 2 when refused.
+    Calls no model and builds no image: the same check a replay makes before anything is built."""
+    try:
+        configuration = harness_configuration(args)
+    except arms.ConfigurationRefused as exc:
+        print(json.dumps({"applied": False, "config_sha256": None, "code": exc.code, "reason": exc.reason},
+                         sort_keys=True))
+        return 2
+    out = {"applied": configuration is not None,
+           "config_sha256": configuration["sha256"] if configuration else None, "code": None, "reason": None}
+    if configuration is not None:
+        refused = configuration_refusal(configuration, resolve_tag(ROOT, args.tag), args.tmp)
+        if refused:
+            out.update(applied=False, code=refused[0], reason=refused[1])
+    print(json.dumps(out, sort_keys=True))
+    return 2 if out["code"] else 0
+
+
+def snapshot_configurations(pairs, out, tmp=None):
+    """Check and snapshot several configurations at once: `pairs` is `[(tag, config)]`. Every root
+    outside the checkout any of them names is copied once into `out/roots/<n>`, and each
+    configuration is written to `out/config-<i>.json` pointing at those copies, so every run that
+    reads the snapshot measures the same bytes whatever happens to the originals. Each answer is
+    check-config's, plus the `path` to give `--harness-config`."""
+    out = Path(out)
+    if arms._inside(os.path.realpath(str(out)), os.path.realpath(str(ROOT))):
+        raise SystemExit("cost-bench: a configuration snapshot must lie outside the checkout")
+    (out / "roots").mkdir(parents=True, exist_ok=True)
+    copied, answers = {}, []
+    for index, (tag, config) in enumerate(pairs):
+        answer = {"applied": False, "config_sha256": None, "code": None, "reason": None, "path": None}
+        answers.append(answer)
+        try:
+            found = arms._roots(config, ROOT)
+            rewritten = json.loads(json.dumps(config))
+            mapped = []
+            for entry, kind, path in found:
+                if kind != "outside":
+                    mapped.append(entry)
+                    continue
+                if path not in copied:
+                    files = arms._root_files(path)
+                    target = out / "roots" / str(len(copied))
+                    for relative in sorted(files):
+                        (target / relative).parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copyfile(os.path.join(path, relative), str(target / relative))
+                    if arms._root_files(str(target)) != files:
+                        raise arms.ConfigurationRefused(arms.CONFIG_ROOT_UNREADABLE, "a primitive root outside "
+                                                        "the checkout changed while it was copied")
+                    copied[path] = str(target)
+                mapped.append(copied[path])
+            if "primitive_roots" in rewritten:
+                rewritten["primitive_roots"] = mapped
+            path = out / ("config-%d.json" % index)
+            path.write_text(json.dumps(rewritten, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+            applied = arms.applied_configuration(rewritten)
+            if applied is None:
+                continue
+            answer.update(applied=True, path=str(path), config_sha256=arms.measured_sha256(applied, ROOT))
+            refused = configuration_refusal({"config": applied}, resolve_tag(ROOT, tag), tmp)
+        except arms.ConfigurationRefused as exc:
+            refused = (exc.code, exc.reason)
+        if refused:
+            answer.update(applied=False, code=refused[0], reason=refused[1])
+    return answers
+
+
+def cmd_snapshot_config(args):
+    """`snapshot-config`: `snapshot_configurations` for each `--tag` and `--harness-config` in
+    order, as one JSON line `{configs: [...]}`; 0 when every one is applied or not needed, 2 when
+    any is refused. Calls no model and builds no image."""
+    if len(args.tag) != len(args.harness_config):
+        raise SystemExit("cost-bench: snapshot-config takes one --tag per --harness-config")
+    pairs = []
+    for tag, path in zip(args.tag, args.harness_config):
+        try:
+            pairs.append((tag, read_configuration(path, "--harness-config")))
+        except arms.ConfigurationRefused:
+            pairs.append((tag, float("nan")))  # answered as invalid below
+    answers = snapshot_configurations(pairs, args.out, args.tmp)
+    print(json.dumps({"configs": answers}, sort_keys=True))
+    return 2 if any(answer["code"] for answer in answers) else 0
 
 
 def refuse_candidate(tags):
@@ -2985,6 +3258,7 @@ def _cmd_replay(args, pack):
         print("cost-bench: %s" % exc, file=sys.stderr)
         raise SystemExit(2)
     configs = arm_configs(args)
+    configuration = harness_configuration(args)
     if getattr(args, "design", None):
         return replay_design(args, tasks, protocol)
     if getattr(args, "unit", None):
@@ -3005,7 +3279,14 @@ def _cmd_replay(args, pack):
     refuse_candidate(tags)
     if not args.model:
         raise SystemExit("cost-bench: --model is required, and every arm gets the same one")
-    bare_decl, harness_decls = declarations(tags, effort=args.effort)  # every ref resolves before anything is built
+    # every ref resolves, and the configuration is checked against each, before anything is built
+    bare_decl, harness_decls = declarations(tags, effort=args.effort, configuration=configuration)
+    if configuration is not None:
+        for _tag, decl in harness_decls:
+            refused = configuration_refusal(configuration, decl["harness"]["commit"], args.tmp)
+            if refused:
+                raise SystemExit("cost-bench: refusing the harness configuration before any spend (%s): %s"
+                                 % refused)
     if configs:
         errors = [error for _tag, decl in harness_decls
                   for error in arm_config_errors(configs, decl["harness"]["commit"], args.tmp)]
@@ -3048,6 +3329,8 @@ def _cmd_replay(args, pack):
         for tag, decl in harness_decls:
             print("  tag %s: arm %s at %s: %s" % (tag, arms.label(decl), decl["harness"]["commit"],
                                                    arms.image_name(decl)))
+            if decl.get(arms.CONFIGURATION_SHA256):
+                print("    harness configuration sha256 %s applied" % decl[arms.CONFIGURATION_SHA256])
             for (name, config), (_name, config_decl) in zip(configs, config_declarations(configs, decl, args.effort)):
                 print("    arm %s (config sha256 %s) sets %s: %s" % (
                     name, arms.arm_config_sha256(config)[:12],
@@ -3088,7 +3371,9 @@ def _cmd_replay(args, pack):
     status = 0
     with arms.egress(bare["image"]) as net:
         for tag, decl in harness_decls:
-            harness = arms.build_arm(decl, arms_dir, snapshot, tmp=args.tmp)
+            # Only a configured arm has roots to copy; every other build is called as it always was.
+            sources = {"root_sources": configuration["sources"]} if configuration else {}
+            harness = arms.build_arm(decl, arms_dir, snapshot, tmp=args.tmp, **sources)
             extra = {}
             if configs:
                 stamps = {name: arms.arm_config_stamp(name, config) for name, config in configs}
@@ -3402,6 +3687,7 @@ def replay_tag(tag, args, common, harness):
     and attribution are resolved over a clone of that commit with an empty home, as the image has
     no configuration of the user's; see `arm_profile`."""
     tasks, commit = common["tasks"], harness["harness_commit"]
+    configured = (harness.get("declaration") or {}).get(arms.CONFIGURATION)
     version = tag_version(ROOT, commit, tag)
     # The arms are part of what is compared, so they rotate the series: a container run is not
     # comparable with one whose harness arm read a host profile.
@@ -3457,6 +3743,11 @@ def replay_tag(tag, args, common, harness):
                         schedule_seed=common["schedule_seed"],
                         ablation_selections=ablations.selections(ablation),
                         arms=dict({"bare": common["bare"], "harness": harness}, **common["ablation_records"]))
+        if configured is not None:
+            # The image holds the configuration re-rooted at /opt/model-citizen; the profile
+            # resolves the same configuration re-rooted at this clone of the same commit.
+            opts["arm_configurations"] = {"harness": arms.arm_configuration(
+                configured, arms.HARNESS_ROOT, profile_root)}
         if common.get("config_records"):
             # Each config arm is its own declared-selection image beside the tag's harness arm.
             opts.update(arm_names=ARMS + tuple(common["config_records"]), arm_configs=common["arm_configs"],
@@ -3471,7 +3762,14 @@ def replay_tag(tag, args, common, harness):
         # Resolved now, while the tag's checkout exists: which stance-gated detector applies to whom.
         stances = dict((arm, arm_stances(arm, opts)) for arm in arm_names(opts))
         out.mkdir(parents=True, exist_ok=True)
-        opts["observation_dir"] = prepare_observation_dir(out)
+        try:
+            opts["observation_dir"] = prepare_observation_dir(out)
+        except SystemExit:
+            # Refused before any paid call. An earlier cohort's spend record is kept as it is;
+            # otherwise the folder records that this attempt spent nothing.
+            if not (out / SPEND).exists():
+                _write_spend_sidecar(out / RESULTS, opts, 0.0, 0.0, False)
+            raise
         rows, stopped = replay(tasks, opts, out=out / RESULTS)
     finally:
         shutil.rmtree(str(parent), ignore_errors=True)
@@ -3502,6 +3800,9 @@ def replay_tag(tag, args, common, harness):
     if common.get("config_records"):
         print("cost-bench: a run with config arms writes no history row; its rows are in %s, and summarise "
               "reads them" % (out / RESULTS), file=sys.stderr)
+    elif configured is not None:
+        print("cost-bench: a run with a harness configuration writes no history row; its rows are in %s, "
+              "and summarise reads them" % (out / RESULTS), file=sys.stderr)
     elif pair or common.get("ablation") or design or is_long:
         print("cost-bench: %s writes no history row; results are in %s, and summarise reads them"
               % ("a pair" if pair else "a grid" if design else "a long-session set" if is_long
@@ -3511,14 +3812,17 @@ def replay_tag(tag, args, common, harness):
     elif rows and len(tasks) == full_set_size(args) and not stopped:
         home_dir = Path(args.history_dir) if args.history_dir else ROOT / home
         home_dir.mkdir(parents=True, exist_ok=True)
+        # The rows must be exactly the requested task, repetition and arm matrix.
+        reconcile_replay_rows(rows, tasks, args.reps)
         if is_micro:
-            kept = upsert_history(home_dir / micro.HISTORY_NAME,
-                                  micro.history_row(rows, series, ARMS, arm_records(rows)))
-            (home_dir / micro.HISTORY_MD_NAME).write_text(micro.render_history(kept, ARMS), encoding="utf-8")
+            with studio_replay.history_lock(home_dir):
+                kept = upsert_history(home_dir / micro.HISTORY_NAME,
+                                      micro.history_row(rows, series, ARMS, arm_records(rows)))
+                (home_dir / micro.HISTORY_MD_NAME).write_text(micro.render_history(kept, ARMS),
+                                                              encoding="utf-8")
         else:
             break_even = getattr(args, "break_even", delegation_verdict.BREAK_EVEN_CALLS)
-            kept = upsert_history(home_dir / HISTORY.name, history_row(rows, series, detections, break_even))
-            (home_dir / HISTORY_MD.name).write_text(render_history(kept), encoding="utf-8")
+            kept = write_history_pair(home_dir, history_row(rows, series, detections, break_even))
         print(json.dumps(kept[-1], indent=2))
     else:
         print("cost-bench: a partial set is not a history row; results are in %s" % out, file=sys.stderr)
@@ -3700,6 +4004,12 @@ def main(argv=None):
                      help="a further harness arm built from the stance selection in an arm config "
                      "(benchmarks/arms/<name>.json), beside bare and harness; repeatable; needs "
                      "--spend-cap; writes no history row")
+    run.add_argument("--harness-config", metavar="PATH",
+                     help="a whole user configuration, such as a draft's, installed as the harness arm's "
+                     "before its sync once it resolves strictly against the tag; empty, or equal to "
+                     "--inherited-config, it is not applied; writes no history row when applied")
+    run.add_argument("--inherited-config", metavar="PATH",
+                     help="with --harness-config, the configuration the draft inherited when it was created")
     run.add_argument("--schedule-seed", type=int, help="with --ablations or --design, the seed the schedule's order is "
                      "drawn from; default derived from the manifest's digest; recorded on every row")
     run.add_argument("--design", choices=(unit_economy.MANIFEST_DESIGN,),
@@ -3763,6 +4073,19 @@ def main(argv=None):
                       "pooled as well; refused unless the run's pre-registration names a pooled analysis")
     summ.add_argument("--correction", choices=("bonferroni",), help="for an ablation run, the multiplicity "
                       "correction its pre-registration names; without one, several arms read exploratory")
+    conf = sub.add_parser("check-config", help="whether the harness arm of --tag applies --harness-config, "
+                          "as one JSON line; exit 2 when refused; builds nothing and calls no model")
+    conf.add_argument("--tag", required=True, help="the harness ref the arm is built from")
+    conf.add_argument("--harness-config", required=True, metavar="PATH", help="the configuration to apply")
+    conf.add_argument("--inherited-config", metavar="PATH", help="the configuration the draft inherited")
+    conf.add_argument("--tmp", help="parent for the checkout the configuration is resolved in")
+    snap = sub.add_parser("snapshot-config", help="check several configurations and copy each root outside "
+                          "the checkout once into --out, as one JSON line; exit 2 when any is refused")
+    snap.add_argument("--tag", action="append", required=True, help="the harness ref each arm is built from")
+    snap.add_argument("--harness-config", action="append", required=True, metavar="PATH",
+                      help="a configuration, in the order of --tag")
+    snap.add_argument("--out", required=True, help="a new directory outside the checkout for the snapshot")
+    snap.add_argument("--tmp", help="parent for the checkouts the configurations are resolved in")
     back = sub.add_parser("backfill", help="derive the diagnostic fields for rows already written")
     back.add_argument("--results", required=True, help="directory holding %s" % RESULTS)
     back.add_argument("--raw", required=True, help="directory of the runs' raw CLI output")
@@ -3784,6 +4107,10 @@ def main(argv=None):
         return cmd_replay(args)
     if args.command == "backfill":
         return cmd_backfill(args)
+    if args.command == "check-config":
+        return cmd_check_config(args)
+    if args.command == "snapshot-config":
+        return cmd_snapshot_config(args)
     if args.command == "summarise":
         return cmd_summarise(args)
     if args.command == "arms":
