@@ -333,6 +333,8 @@ class ModuleEditingTests(unittest.TestCase):
             result = module_editing.preview(
                 self.worktree, "draft-one", self.item["key"], candidate,
             )
+        self.assertFalse(result["valid"], result)
+        self.assertEqual([row["label"] for row in result["budgets"]], ["Claude Code", "Codex"])
         self.assertTrue(all(row["lines"] < row["line_cap"] for row in result["budgets"]))
         self.assertTrue(all(row["tokens"] > row["token_cap"] for row in result["budgets"]))
         self.assertTrue(all(row["over_cap"] for row in result["budgets"]), result)
