@@ -381,8 +381,14 @@ class StudioJsonTests(unittest.TestCase):
                                   cwd=REPO, env=env, capture_output=True, text=True, timeout=60)
             return done.returncode, json.loads(done.stdout.strip().splitlines()[-1])
 
+        def stop():
+            # Registered before the launch and parsing nothing, so a launch whose output does
+            # not parse still has its server stopped; with no instance it exits 1, harmlessly.
+            subprocess.run([sys.executable, str(REPO / "bin" / "harness"), "studio", "stop",
+                            "--json"], cwd=REPO, env=env, capture_output=True, timeout=60)
+
+        self.addCleanup(stop)
         code, launched = citizen("studio", "--detach", "--no-open", "--json")
-        self.addCleanup(citizen, "studio", "stop", "--json")
         self.assertEqual(code, 0, launched)
         url = urllib.parse.urlsplit(launched["url"])
         self.assertEqual(url.scheme, "http")
