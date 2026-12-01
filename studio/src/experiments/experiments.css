@@ -1,0 +1,7 @@
+/* A verdict reads whole. The reading beside it wraps, so the table took the badge's column down
+   to a few letters and the badge label ended in an ellipsis; the column now fits the word. */
+.compare-verdict { width: 1%; white-space: nowrap; }
+.compare-verdict .mantine-Badge-root { max-width: none; flex-shrink: 0; }
+.compare-verdict .mantine-Badge-label { overflow: visible; text-overflow: clip; }
+/* A section brought into view on request starts below the fixed header, not under it. */
+.reveal-target { scroll-margin-top: calc(var(--studio-header-height) + var(--studio-space-4)); }
