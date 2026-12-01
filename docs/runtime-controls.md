@@ -21,6 +21,62 @@ check a file run without hooks, the fsmonitor hook, filter drivers, or inherited
 variables and global configuration, so a configuration planted in the repository cannot run code
 while a command is graded.
 
+A Studio spend or apply needs a person at the Mac, in two layers. First, `grade-bash` asks about
+every `citizen runs replay|eval|native|draft-test start`, `citizen runs start --confirm-spend`
+and `citizen draft apply`, `rollback` (without `--preview`) and `recover`, whatever the stance
+and grade: an ask in a prompting mode, and in `auto` and `bypassPermissions` a refusal with an
+approval code for that exact line; the confirm marker does not count, Codex refuses, and a spend
+inside a substitution, a shell's or an interpreter's inline text, or a wrapper the grader does
+not look through is refused. The grader files nothing. Second, the CLI, and each Studio spend
+route on both its faces, first checks the request (the confirmation token against the exact
+spend, the draft and its reviewed revision, the apply id, the interrupted apply), then asks macOS
+LocalAuthentication for Touch ID or the login password (`lib/harness_core/presence.py`) in a
+dialog that names the action: the suite, its targets, the estimate and the caps for a paid run,
+or the draft, revision or apply id for an apply, rollback or recover. It refuses with
+`person_confirmation_required` when that is declined, fails or cannot be shown: off macOS,
+without a desktop session, or in a Codex sandbox. A Studio apply runs the CLI, which asks the
+same way, outside the Studio's shared executor so a pending dialog holds no other request; a
+Studio session or its bootstrap token alone applies nothing. No token, revision, `--via-studio`,
+file, environment variable, typed answer or marker is a person's yes.
+`scripts/presence_check.py` raises the dialog once and prints what it answered and which
+program asked.
+
+The dialog names Model Citizen, with its icon, because a small helper app named Model Citizen
+asks for it (`lib/harness_core/presence_app/`, `lib/harness_core/presence_helper.py`). macOS
+titles the dialog with the app's name, so the helper is given the action as a verb phrase,
+"apply draft tune-stances (revision a1b2c3) to your live harness configuration, so your edits
+take effect"; the `osascript` fallback, which macOS names "osascript", is given the whole
+sentence, "Model Citizen wants to ..., so ...", or "Model Citizen Studio" when the request came
+through the Studio. A refusal says what was not done: "Model Citizen did not apply draft ...".
+No binary is checked in: at first use the helper is compiled with `swiftc` and ad-hoc signed
+(`codesign -s -`) into `~/.local/state/agent-harness/presence-helper/<source digest>/`, a home
+taken from the password database rather than `HOME`, and the hash of its code signature is
+recorded there. Before each use the bundle's signature is verified and its hash compared with
+that record, under a file lock that a rebuild must wait for; a mismatch, or source that changed
+since the build, rebuilds it. A failed build is not retried for a day unless the toolchain or the
+source changes. The helper only calls LocalAuthentication and relays its answer; a decline is a
+refusal. Where the developer tools are missing or the build fails, the check asks through
+`/usr/bin/osascript` as before, so it is never skipped.
+
+The CLI, and the Studio and its CLI children (started with `python3 -I` and no `PYTHON*`
+variables), refuse a spend or apply while `PYTHONPATH`, `PYTHONSTARTUP`, `PYTHONHOME` or
+`PYTHONINSPECT` is set, and `citizen studio` will not start with one set: each can load other code
+into the process that asks. Each confirmation is a `studio.person-confirmed` row in the decision
+ledger, or, with `telemetry.decisions` off, in `confirmations.jsonl` beside it; Activity pages
+both as one stream under one limit and cursor.
+
+**Limits.** This check guards the governed paths, the `citizen` CLI and the Studio, and it is not
+a sandbox. Code running as the same user can still reach the files and APIs underneath them
+directly: the run library, the draft and apply modules, the configuration and the state
+directory. The ledgers are that user's files too, so an Activity row is a record, not proof that
+a person confirmed. The presence helper, its recorded hash and the compiler's own caches are that
+user's files as well: same-user code can steer the build or replace the helper and its record
+together, and the check would trust the result. Unlike a change to `presence.py`, such a helper
+lives outside git, so no `git status`, review or repository scan sees it. Each confirmation row
+in Activity therefore names the program that answered and the helper's signature hash; a hash
+that changes without a change to the helper's source, or an unexpected program, is the sign to
+look for. Containing same-user code is the runtime's sandbox.
+
 ### Three layers under a shell command
 
 1. **The sandbox is the boundary.** With `sandbox.enabled` set in the user config (`bin/citizen
