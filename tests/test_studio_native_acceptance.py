@@ -80,7 +80,11 @@ class StudioNativeAcceptanceTests(unittest.TestCase):
         def build(self, kind, ref, destination):
             value = self.delegate.build(kind, ref, destination)
             shutil.rmtree(value["source_path"])
-            subprocess.run(["git", "clone", "-q", str(REPO), value["source_path"]], check=True)
+            subprocess.run(["git", "clone", "-q", "--no-checkout", str(REPO),
+                            value["source_path"]], check=True)
+            subprocess.run(["git", "-C", value["source_path"], "checkout", "-q", "--detach",
+                            COMMIT], check=True)
+            value = {**value, "revision": COMMIT}
             self.identities[destination.name] = {
                 "kind": kind, "ref": ref, "source_commit": value["revision"],
                 "version": value["version"], "draft": value.get("draft"),
@@ -659,6 +663,8 @@ class StudioNativeAcceptanceTests(unittest.TestCase):
             record = supervisor._read(started["run_id"])
         self.assertEqual(record["case_identities"], ["native-acceptance"])
         self.assertEqual(record["parameters"]["progress_id"], self.selection.progress_id)
+        self.assertEqual(record["target"]["revision"], COMMIT)
+        self.assertEqual(target_service.identities[started["run_id"]]["source_commit"], COMMIT)
 
     def test_real_target_service_previews_and_starts_every_supported_target_kind(self):
         root = Path(os.path.realpath(self.directory))
