@@ -166,10 +166,26 @@ def execute(supervisor: RunSupervisor, run_id: str, admission_token: str) -> int
         try:
             supervisor._write(record)
         except (OSError, RunError):
-            terminate_owned_group(process.pid, process=process)
+            stopped = terminate_owned_group(process.pid, process=process)
             stdout.close()
             stderr.close()
-            raise
+            if stopped:
+                raise
+            # The command outlived its stop: keep its slot reserved rather than letting the
+            # ordinary failure path admit queued work beside it.
+            with contextlib.suppress(OSError, RunError):
+                current = supervisor._read(run_id)
+                if current["status"] not in TERMINAL:
+                    current.pop("admission_token", None)
+                    current["status"] = "orphaned"
+                    current["command_pid"] = record["command_pid"]
+                    current["command_identity"] = record["command_identity"]
+                    current.setdefault("started_at", record["started_at"])
+                    current["completed_at"] = utc_now()
+                    current["reason"] = "owned process group could not be stopped"
+                    current["capacity_reserved"] = True
+                    supervisor._write(current)
+            return 1
         timeout = record["timeout_seconds"]
     timed_out = False
     try:
@@ -271,7 +287,8 @@ def main(argv=None) -> int:
         if supervisor is not None:
             with contextlib.suppress(OSError, RunError):
                 detail = str(exc) if isinstance(exc, RunError) else "I/O failure"
-                supervisor.fail(args.run_id, "run worker failed: " + detail)
+                supervisor.fail(args.run_id, "run worker failed: " + detail,
+                                admission_token=args.admission_token)
         return 2
 
 

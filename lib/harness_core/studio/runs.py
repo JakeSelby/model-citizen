@@ -1784,11 +1784,18 @@ class RunSupervisor:
             record["spend_stop_reason"] = reported["stop_reason"]
         record["usage_ledger_state"] = "pending"
 
-    def fail(self, run_id: str, reason: str) -> None:
-        """Record a pre-launch worker failure and release its slot to the FIFO queue."""
+    def fail(self, run_id: str, reason: str, admission_token: Optional[str] = None) -> None:
+        """Record a pre-launch worker failure and release its slot to the FIFO queue.
+
+        With `admission_token`, only the worker that holds the run's handoff, or that the run
+        names as its runner, may fail it."""
         with self.lock():
             record = self._read(run_id)
-            if record["status"] not in TERMINAL:
+            owned = (admission_token is None
+                     or record.get("admission_token") == admission_token
+                     or (record.get("runner_pid") == os.getpid()
+                         and process_matches(os.getpid(), record.get("runner_identity"))))
+            if owned and record["status"] not in TERMINAL:
                 record.pop("admission_token", None)
                 record["status"] = "failed"
                 record["completed_at"] = utc_now()
