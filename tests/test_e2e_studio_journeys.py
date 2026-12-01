@@ -44,10 +44,18 @@ def _selected_tab(title: str) -> str:
 
 class StudioJourneys(support.StudioE2E):
     def tearDown(self):
-        if hasattr(self, "devtools"):
-            self.assert_no_network()
-        self.assert_no_model_calls()
+        # Both seals run even when the first fails, so neither hides the other.
+        failures = []
+        seals = ([self.assert_no_network] if hasattr(self, "devtools") else []) \
+            + [self.assert_no_model_calls]
+        for seal in seals:
+            try:
+                seal()
+            except AssertionError as failure:
+                failures.append(str(failure))
         super().tearDown()
+        if failures:
+            raise AssertionError("\n".join(failures))
 
     def prepare_home(self):
         if self._testMethodName == "test_sources_drill_down_to_a_module_layer":
@@ -100,9 +108,13 @@ class StudioJourneys(support.StudioE2E):
         try:
             self.wait(expression, message, seconds=seconds)
         except AssertionError as failure:
-            status, answer = self.api("GET", path)
-            raise AssertionError("%s\n%s answered %s: %s"
-                                 % (failure, path, status, json.dumps(answer)[:2000])) from None
+            # The diagnostic is best-effort: a failed request never replaces the page's failure.
+            try:
+                status, answer = self.api("GET", path)
+                detail = "%s answered %s: %s" % (path, status, json.dumps(answer)[:2000])
+            except Exception as error:
+                detail = "%s could not be read for the diagnostic: %r" % (path, error)
+            raise AssertionError("%s\n%s" % (failure, detail)) from None
 
     def waiting_card(self, draft: str) -> str:
         return ("document.querySelector('section[aria-labelledby=changes-waiting] "
@@ -299,7 +311,14 @@ class StudioJourneys(support.StudioE2E):
         self.wait("/^Resume \\(([1-9]\\d*) queued\\)$/.test(%s || '')" % queued,
                   "no update was queued while paused", seconds=120)
         self.assertEqual(self.js(log), frozen, "the live log moved while updates were paused")
-        self.click(self.js(queued))
+        # The queued count can change between a read and a click, so find the button by its
+        # pattern in the same call that clicks it.
+        resume = ("[...document.querySelectorAll('button')].find(b => "
+                  "/^Resume \\(\\d+ queued\\)$/.test(b.textContent.trim()) && !b.disabled"
+                  " && b.getAttribute('aria-disabled') !== 'true' && !b.dataset.loading)")
+        self.wait(resume + " != null", "Resume never became ready")
+        self.assertTrue(self.js("(b => Boolean(b) && (b.click(), true))(%s)" % resume),
+                        "Resume was gone when it was clicked")
         self.wait("__button('Pause updates') != null", "Resume did not end the pause")
         self.wait("%s.length > %d" % (log, len(frozen)), "resuming delivered no queued update")
 

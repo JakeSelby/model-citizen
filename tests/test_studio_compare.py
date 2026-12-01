@@ -404,14 +404,15 @@ class CompareTests(unittest.TestCase):
                          (409, {"error": "compare_unavailable"}))
 
     def test_the_cli_names_a_malformed_side(self):
-        output = io.StringIO()
+        output, errors = io.StringIO(), io.StringIO()
         with mock.patch.object(runs, "RunSupervisor", return_value=mock.Mock(wraps=self.runs)), \
                 mock.patch.dict(os.environ, {"HARNESS_QUIET": ""}), \
-                contextlib.redirect_stdout(output):
+                contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
             code = harness.main(["runs", "compare", FIRST_RUN, FIRST_RUN + ":2", "--json"])
         self.assertEqual(code, 2)
         # The route's code on stdout; the reason, naming the side, goes to stderr.
         self.assertEqual(json.loads(output.getvalue()), {"error": "compare_invalid"})
+        self.assertIn("base must be RUN_ID:TARGET", errors.getvalue())
 
     def test_the_route_names_its_citizen_command(self):
         route = next(item for item in server.ROUTES.entries if item.path == "/api/runs/compare")
@@ -482,7 +483,11 @@ class CompareRouteSecurityTests(studio_security.StudioSecurityFixture):
 if __name__ == "__main__":
     if sys.argv[1:] == ["--write"]:
         with tempfile.TemporaryDirectory() as tmp:
-            _status, produced = route_call(two_runs(tmp), sides((FIRST_RUN, 1), (FIRST_RUN, 2)))
+            status, produced = route_call(two_runs(tmp), sides((FIRST_RUN, 1), (FIRST_RUN, 2)))
+        # An error answer must never replace the fixture.
+        if status != 200 or not isinstance(produced, dict) or "error" not in produced \
+                or produced["error"] is not None or not produced.get("comparable"):
+            sys.exit("not written: the route answered %s %s" % (status, json.dumps(produced)))
         FIXTURE.write_text(json.dumps(produced, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         print("wrote " + str(FIXTURE))
     else:

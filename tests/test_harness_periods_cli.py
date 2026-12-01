@@ -62,7 +62,8 @@ class HarnessPeriodsCommandTests(unittest.TestCase):
                 self.assertEqual((status, code), (200, 0), err)
                 self.assertEqual(json.loads(out), sent)
         status, sent = self.route({"surface": "stances"})
-        code, out, _err = self.cli("--surface", "stances", "--json")
+        code, out, err = self.cli("--surface", "stances", "--json")
+        self.assertEqual((status, code), (200, 0), err)
         self.assertEqual(json.loads(out), sent)
         voice = [(r["setting_label"], r["status"]) for r in sent["rows"] if r["item_id"] == "voice"]
         self.assertEqual(voice, [("answer-card", "measured"), ("concise", "measuring")])

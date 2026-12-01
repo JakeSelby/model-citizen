@@ -73,7 +73,9 @@ class SelectionBudgetTests(Environment):
         repository.mkdir(exist_ok=True)
         env = {key: value for key, value in os.environ.items() if not key.startswith("HARNESS_")}
         env.update({"HOME": str(self.home), "HARNESS_HOME": str(self.home)})
-        return selection.report(ROOT, str(repository), "", env)["budgets"]
+        budgets = selection.report(ROOT, str(repository), "", env)["budgets"]
+        self.assertTrue(budgets, "the Studio reported no context budgets")
+        return budgets
 
     def test_the_lint_figure_is_discounted_and_the_worst_case_is_not(self):
         rule = (ROOT / "claude" / "rules" / "secrets.md").read_text(encoding="utf-8")
