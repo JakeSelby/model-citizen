@@ -66,7 +66,7 @@ def _worktrees_dir(repo_root: Path) -> Optional[Path]:
                       if pointer.is_file() else git_dir)
         else:
             return None
-    except (OSError, UnicodeError):
+    except (OSError, RuntimeError, UnicodeError):  # RuntimeError: a symlink loop on 3.9
         return None
     return common / "worktrees"
 
@@ -75,7 +75,7 @@ def _within(path: Path, root: Path) -> bool:
     try:
         target = path.resolve(strict=True)
         approved = root.resolve(strict=True)
-    except (FileNotFoundError, NotADirectoryError, PermissionError, OSError):
+    except (OSError, RuntimeError):  # RuntimeError: Python 3.9's symlink-loop error
         return False
     return target == approved or approved in target.parents
 
@@ -106,7 +106,7 @@ def _fingerprint(path: str, allowed_root: Optional[Path] = None,
             return ("symlink", info.st_ino, info.st_size, info.st_mtime_ns, str(target),
                     stat.S_IFMT(target_info.st_mode), target_info.st_ino, target_info.st_size,
                     target_info.st_mtime_ns, digest)
-        except (FileNotFoundError, NotADirectoryError, PermissionError, OSError):
+        except (OSError, RuntimeError):
             return None
     if not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode)):
         return None
