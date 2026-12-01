@@ -2,7 +2,9 @@
 """The session caps: live subagents against the cost variant's fan-out cap, web searches against the
 research rule's, a warning past 80% of either and a denial at it. Run: python3 -m unittest discover tests
 """
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import tempfile
@@ -299,6 +301,17 @@ class PermissionDeniedTests(Fixture):
         self.refused()
         self.refused("toolu_none", tool="Bash", tool_input={"command": "rm -rf build"})
         self.assertEqual(CAPS.tally(CAPS.records(self.journal))["live"], 6)
+
+    def test_a_refused_non_spawn_tool_with_a_bare_payload_is_silent(self):
+        for tool in ("Bash", "Read"):
+            payload = {"hook_event_name": "PermissionDenied", "session_id": SESSION, "tool_name": tool,
+                       "tool_input": {}, "tool_use_id": "toolu_bare", "reason": "[Fixture]"}
+            printed = io.StringIO()
+            with patch("sys.stdin", io.StringIO(json.dumps(payload))), \
+                    contextlib.redirect_stdout(printed):
+                lifecycle.main("claude-code", [])
+            self.assertEqual(printed.getvalue(), "", msg=tool)
+        self.assertFalse(self.journal.exists())
 
     def test_the_event_is_registered_for_claude_code_only(self):
         self.assertIn("PermissionDenied", lifecycle.registration(REPO, "claude-code")["hooks"])

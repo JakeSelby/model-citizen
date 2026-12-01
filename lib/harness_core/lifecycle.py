@@ -1367,6 +1367,12 @@ def _dispatch(runtime, payload):
     are `allow-readonly-bash`; the integration notice is `tier-agent-spawns`. Role confinement,
     by name, marker, framework mapping or evasion, has no id and runs with every hook off, as the
     Workflow launch guard does: a switch routes spawns, it never unconfines a role."""
+    if payload.get("hook_event_name") in DENIED_EVENTS:
+        # Registered without a matcher, so it fires for every refused tool; only a spawn is
+        # read, and before `normalize` so no other tool's payload shape can raise here.
+        name = str(payload.get("tool_name", "")).rsplit(".", 1)[-1]
+        if ALIASES.get(name, name) != "Agent":
+            return {}
     event = normalize(payload)
     kind, tool = event.get("hook_event_name"), event.get("tool_name")
     if kind == "PreToolUse":
