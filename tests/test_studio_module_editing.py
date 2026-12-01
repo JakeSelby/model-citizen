@@ -1755,9 +1755,20 @@ class ModuleEditingTests(unittest.TestCase):
                        name, key, "--base-revision", seeded["revision"],
                        "--source-digest", loaded["source_digest"],
                        "--idempotency-key", "shared-process-key", "--content", str(content), "--json"]
-            processes = [subprocess.Popen(command, cwd=ROOT, env=environment, stdout=subprocess.PIPE,
-                                          stderr=subprocess.PIPE, text=True) for _ in range(2)]
-            outputs = [process.communicate(timeout=600) for process in processes]
+            processes = []
+            try:
+                for _ in range(2):
+                    processes.append(subprocess.Popen(
+                        command, cwd=ROOT, env=environment, stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE, text=True,
+                    ))
+                outputs = [process.communicate(timeout=600) for process in processes]
+            finally:
+                # Never let real_draft discard the draft while a save may still hold its lock.
+                for process in processes:
+                    if process.returncode is None:
+                        process.kill()
+                        process.communicate()
             for process, (stdout, stderr) in zip(processes, outputs):
                 self.assertEqual(process.returncode, 0, stderr or stdout)
             payloads = [json.loads(stdout) for stdout, _stderr in outputs]
