@@ -4,7 +4,7 @@
   "native_type_projection": "labels-only",
   "generated_at": "2026-09-22",
   "next_ids": {
-    "bug": 200,
+    "bug": 201,
     "chore": 117,
     "decision": 15,
     "epic": 30,
@@ -10057,6 +10057,19 @@
       "type": "bug",
       "native_type": "Bug",
       "artifact_path": "_bmad-output/implementation-artifacts/AH-B199.md",
+      "parent_bmad_id": "AH-E023",
+      "parent_github_number": 956,
+      "lifecycle": "active",
+      "provenance": "authored"
+    },
+    {
+      "bmad_id": "AH-B200",
+      "github_number": 1391,
+      "github_url": "https://github.com/JakeSelby/model-citizen/issues/1391",
+      "title": "Rollback and recovery restore over a changed file mode",
+      "type": "bug",
+      "native_type": "Bug",
+      "artifact_path": "_bmad-output/implementation-artifacts/AH-B200.md",
       "parent_bmad_id": "AH-E023",
       "parent_github_number": 956,
       "lifecycle": "active",
