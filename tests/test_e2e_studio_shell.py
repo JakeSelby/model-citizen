@@ -152,6 +152,11 @@ class ShellE2E(support.StudioE2E):
         local = ((origin + "/", "ws" + origin[len("http"):] + "/") + support.LOCAL_SCHEMES
                  + tuple(self.opened_elsewhere))
         urls = self.devtools.requested_urls()
+        # As the base seal does: an empty capture proves nothing, so one request must be recorded
+        # at the Studio's origin or at an address the test opened on purpose.
+        self.assertTrue(any(url.startswith((origin + "/",) + tuple(self.opened_elsewhere))
+                            for url in urls),
+                        "no request was recorded at all, so the seal saw nothing")
         foreign = sorted({url for url in urls if not url.startswith(local)})
         self.assertEqual(foreign, [], "the tab requested outside the Studio's loopback origin")
 
@@ -257,9 +262,12 @@ class SessionBoundary(ShellE2E):
 
         # The same token again, from a browser that holds no session: refused, no shell.
         self.drop_session()
-        self.navigate(kept.as_uri())
-        self.wait("document.body && document.body.innerText.trim() === %s" % json.dumps(UNAUTHORIZED),
-                  "a reused launcher token was not refused")
+        # Not navigate(): the kept form submits itself while it parses, so the tab may leave the
+        # file: address before any poll sees it loaded. The refusal below is the wait.
+        self.devtools.call("Page.navigate", {"url": kept.as_uri()})
+        self.wait("location.protocol !== 'file:' && document.body"
+                  " && document.body.innerText.trim() === %s" % json.dumps(UNAUTHORIZED),
+                  "a reused launcher token was not refused", seconds=60)
         self.assertFalse(self.js("document.querySelector('.studio-frame') !== null"))
         self.assertEqual(self.js("document.cookie"), "")
 
@@ -435,8 +443,11 @@ class ShellNavigation(ShellE2E):
                         break
                     time.sleep(0.2)
                 self.assertEqual(saved["color_scheme"], value, "the choice was not saved")
-        # A reload reads the saved choice back.
+        # A reload reads the saved choice back. Each poll must read the new document: the old one
+        # already shows light, so a read of it would pass without observing the reload.
+        before = self.js("performance.timeOrigin")
         self.devtools.call("Page.reload")
+        self.wait("performance.timeOrigin !== %r" % before, "the tab did not reload", seconds=60)
         self.wait("document.querySelector('.studio-frame') !== null", "the reload lost the shell")
         self.wait("%s && !%s.disabled && %s.value === 'light'" % (picker, picker, picker),
                   "the reload did not keep the light theme")
@@ -951,6 +962,12 @@ class BaselinePaths(ShellE2E):
                        " tbody tr')].map(r => [...r.children].map(c => c.innerText.trim()))")
 
     def test_record_twice_on_the_same_day(self):
+        # Baselines are stamped in UTC by the server's own clock, which this test cannot fix, so
+        # it starts past any UTC midnight close enough for the two records to straddle it.
+        now = time.time()
+        to_midnight = 86400 - now % 86400
+        if to_midnight < 180:
+            time.sleep(to_midnight + 1)
         live_before = self.config_path.read_bytes()
         self.open_baseline()
         self.js("__setLabelValue('Label (optional)', 'morning')")
