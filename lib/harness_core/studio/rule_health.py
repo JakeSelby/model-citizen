@@ -135,7 +135,9 @@ def _module_key(rule: Any) -> str:
     """The selection module a rule file is, as the scorecard and `config set` key it: `rules/<stem>`
     for a rule (front matter may give the rule another name), `stances/<dimension>` for a stance."""
     path = Path(str(rule.path))
-    if "stances" in path.parts[:-1]:
+    # A stance is `stances/<dimension>/<variant>.md`: only the nearest folders decide, so an
+    # unrelated ancestor named `stances` never makes a rule a stance.
+    if path.parent.parent.name == "stances":
         return "stances/%s" % path.parent.name
     return "rules/%s" % path.stem
 
@@ -396,7 +398,9 @@ def report(root: Path, cwd: Optional[Path] = None, run: Optional[Runner] = None,
             "rule": rule.rule, "module": key, "kind": kind, "unit": unit,
             "path": rule_coverage.short(str(rule.path), relative_to, home),
             "state": rule.state, "reason": rule.reason, "detectors": detectors, "hits": hits,
-            "advice": _advice(results, advice_modules.get(key, [])),
+            # A shadowed copy's module names the selected file, so it borrows no advice either.
+            "advice": ({"status": NOT_MEASURED, "reason": cost["tokens"]["reason"], "groups": []}
+                       if shadowed else _advice(results, advice_modules.get(key, []))),
             "selection_state": cost["selection_state"], "tokens": cost["tokens"], "effect": cost["effect"],
             "try_without": offer,
         })

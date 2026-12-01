@@ -45,6 +45,7 @@ from __future__ import annotations
 import datetime
 import hashlib
 import json
+import math
 import os
 import stat
 import uuid
@@ -105,7 +106,8 @@ def declared_planning(repository: Path) -> Dict[str, Any]:
     except (OSError, UnicodeError, ValueError, KeyError, TypeError) as exc:
         raise DraftTestError("no planning assumption is declared; state a coefficient of "
                              "variation", "draft_test_planning_unavailable") from exc
-    if not _number(cv) or cv <= 0 or not isinstance(source, str) or not source.strip():
+    if (not _number(cv) or not math.isfinite(cv) or cv <= 0 or not isinstance(source, str)
+            or not source.strip()):
         raise DraftTestError("the declared planning assumption is malformed; state a "
                              "coefficient of variation", "draft_test_planning_unavailable")
     return {"cv": float(cv), "source": "%s: %s" % (PLANNING_MANIFEST.as_posix(), source)}
@@ -324,6 +326,11 @@ def _read_record(directory: int, name: str) -> Optional[Dict[str, Any]]:
     if not isinstance(value, dict) or set(value) not in (RECORD_KEYS, RECORD_KEYS | REGISTRATION_KEYS) \
             or value["schema_version"] != SCHEMA_VERSION or name != "%s.json" % value["run_id"]:
         return None
+    # The fields readers sort, slice and compare on; one of another type would raise there.
+    if (not all(isinstance(value[key], str) and value[key] for key in
+                ("run_id", "draft", "draft_id", "revision", "base_revision", "created_at"))
+            or value["config_digest"] is not None and not isinstance(value["config_digest"], str)):
+        return None
     value.setdefault("registration", None)
     value.setdefault("deviations", [])
     if (value["registration"] is not None and not isinstance(value["registration"], str)
@@ -500,7 +507,7 @@ def _cached(root: Path, run_id: str, digest: str) -> Optional[Dict[str, Any]]:
     finally:
         os.close(descriptor)
     if (not isinstance(value, dict) or set(value) != CACHE_KEYS
-            or value.get("verdict") not in HEADLINES or not isinstance(value.get("reasons"), list)
+            or not isinstance(value.get("verdict"), str) or value["verdict"] not in HEADLINES or not isinstance(value.get("reasons"), list)
             or not isinstance(value.get("readings"), dict)):
         return None
     return value

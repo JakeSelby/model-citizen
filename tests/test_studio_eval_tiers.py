@@ -504,6 +504,18 @@ class ResultTests(unittest.TestCase):
                 eval_tiers.result_payload(supervisor, RUN_ID)
 
 
+    def test_a_truncated_paid_analysis_is_an_analysis_error_not_a_failed_request(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            supervisor = FakeSupervisor(tmp)
+            run_dir = Path(tmp) / RUN_ID
+            (run_dir / "eval").mkdir(parents=True)
+            supervisor.records[RUN_ID] = {"run_id": RUN_ID, "suite_id": "unit-eval",
+                                          "status": "succeeded"}
+            (run_dir / "eval" / eval_tiers.ANALYSIS_NAME).write_text('{"result": {"des')
+            payload = eval_tiers.result_payload(supervisor, RUN_ID)
+            self.assertIsNone(payload["result"])
+            self.assertEqual(payload["analysis_error"], "no engine analysis was recorded for this run")
+
 class AdmissionTests(unittest.TestCase):
     def test_a_paid_tier_previews_through_the_guard_and_starts_on_the_same_revision(self):
         with tempfile.TemporaryDirectory() as tmp:

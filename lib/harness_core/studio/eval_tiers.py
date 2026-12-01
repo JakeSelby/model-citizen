@@ -29,6 +29,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import uuid
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
@@ -388,7 +389,10 @@ def result_payload(supervisor: Any, run_id: str) -> Dict[str, Any]:
                 error = "the engine printed no result for this run"
         else:
             text = _bounded_read(run_root / OUTPUT_DIR / ANALYSIS_NAME, MAX_ANALYSIS_BYTES)
-            recorded = json.loads(text) if text else None
+            try:
+                recorded = json.loads(text) if text else None
+            except ValueError:  # a partial document is no analysis, never a failed request
+                recorded = None
             if not isinstance(recorded, dict):
                 error = "no engine analysis was recorded for this run"
             else:
@@ -589,8 +593,10 @@ def run_paid(suite: str, repository: Path, revision: str, run_cap: str, spend_ca
         analysis["error"] = "the replay wrote no results (exit %d)" % done.returncode
     if failure:
         analysis["spend_error"] = "spend unknown, the whole cap was charged: " + failure
-    (output / ANALYSIS_NAME).write_text(json.dumps(analysis, indent=2, sort_keys=True) + "\n",
-                                        encoding="utf-8")
+    # Published whole by rename, so a stop mid-write never leaves a partial document.
+    partial = output / (".%s.%s.tmp" % (ANALYSIS_NAME, uuid.uuid4().hex))
+    partial.write_text(json.dumps(analysis, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(str(partial), str(output / ANALYSIS_NAME))
     if interrupted is not None:
         raise interrupted
     return 0 if done.returncode == 0 and not failure else (1 if stopped and not failure else 2)

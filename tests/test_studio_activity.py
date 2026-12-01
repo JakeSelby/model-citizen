@@ -33,6 +33,21 @@ class ActivityTests(unittest.TestCase):
             for row in rows:
                 stream.write(json.dumps(row, sort_keys=True) + "\n")
 
+    def test_a_decision_ledger_that_vanishes_before_its_stat_keeps_the_confirmation_page(self):
+        confirmations = self.state / activity.CONFIRMATIONS
+        confirmations.write_text(json.dumps({
+            "event": "studio.person-confirmed", "id": "confirmed-one",
+            "ts": "2026-10-01T00:00:00Z", "detail": {}}) + "\n", encoding="utf-8")
+        real_exists = Path.exists
+
+        def rotated(path, *args, **kwargs):
+            return True if path == self.log else real_exists(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "exists", rotated):
+            page = activity.query(self.state, {})
+        self.assertEqual(page["sources"][0]["status"], "failed")
+        self.assertEqual([entry["kind"] for entry in page["entries"]], ["person-confirmed"])
+
     @staticmethod
     def decision(index, answer="deny", session="session-a"):
         return {

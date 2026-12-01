@@ -54,7 +54,8 @@ def _request(record: Dict[str, object], path: str, method: str = "GET") -> Dict[
         if not isinstance(value, dict):
             raise ValueError("control response is not an object")
         return value
-    except (OSError, UnicodeError, ValueError) as exc:
+    except (OSError, UnicodeError, ValueError, http.client.HTTPException) as exc:
+        # `HTTPException` covers a truncated body (`IncompleteRead`) or status line.
         raise InstanceError("Studio instance did not complete its control handshake") from exc
     finally:
         connection.close()
@@ -109,6 +110,23 @@ def _launch_ready(root: Path) -> Optional[Dict[str, object]]:
         raise InstanceError(str(exc)) from exc
 
 
+def _remove_record(store: Store, record: Dict[str, object]) -> bool:
+    """Remove `record`'s state under the instance lock; False when another process holds it.
+
+    The state is re-read under the lock, so a replacement instance's record is never removed.
+    """
+    lock = store.acquire()
+    if lock is None:
+        return False
+    try:
+        state = store.read()
+        if state is not None and state.get("instance_epoch") == record.get("instance_epoch"):
+            store.remove()
+    finally:
+        os.close(lock)
+    return True
+
+
 def _cleanup_failed_launch(process: subprocess.Popen, root: Path) -> None:
     if process.poll() is None:
         try:
@@ -124,12 +142,7 @@ def _cleanup_failed_launch(process: subprocess.Popen, root: Path) -> None:
             record = store.read()
             if record is None or record.get("pid") != process.pid:
                 return
-            lock = store.acquire()
-            if lock is not None:
-                try:
-                    store.remove()
-                finally:
-                    os.close(lock)
+            _remove_record(store, record)
     except (OSError, StateError):
         pass
 
@@ -142,23 +155,13 @@ def current(root: Path) -> Optional[Dict[str, object]]:
                 return None
             running = _process_running(record)
             if running is not True:
-                lock = store.acquire()
-                if lock is not None:
-                    try:
-                        store.remove()
-                    finally:
-                        os.close(lock)
+                if _remove_record(store, record):
                     return None
                 raise InstanceError("Studio state is stale but its instance lock is still held")
             try:
                 health = _request(record, server.CONTROL_HEALTH)
             except InstanceError:
-                lock = store.acquire()
-                if lock is not None:
-                    try:
-                        store.remove()
-                    finally:
-                        os.close(lock)
+                if _remove_record(store, record):
                     return None
                 raise
             if not _matches(record, health):
@@ -297,13 +300,10 @@ def stop(root: Path) -> Optional[Dict[str, object]]:
         with Store(root) as store:
             state = store.read()
             if state is not None and state.get("instance_epoch") == record.get("instance_epoch"):
-                lock = store.acquire()
-                if lock is None:
+                # A held lock proves the old instance is alive only while its process is; once
+                # it has exited, the holder is a replacement that has not yet published.
+                if not _remove_record(store, record) and _process_running(record) is not False:
                     raise InstanceError("Studio did not stop within two seconds")
-                try:
-                    store.remove()
-                finally:
-                    os.close(lock)
     except (OSError, StateError) as exc:
         raise InstanceError(str(exc)) from exc
     return {"stopped": True, "pid": record["pid"]}
