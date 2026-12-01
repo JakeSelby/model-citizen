@@ -5,6 +5,7 @@ from __future__ import annotations
 import http.client
 import json
 import os
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -56,6 +57,9 @@ CPU_SAMPLES = 5
 POLLS_PER_WINDOW = 10
 # A hang guard, not a speed check: a starved watcher thread may need far longer than its cadence.
 POLL_HANG_GUARD_SECONDS = 60
+PROCESS_WINDOW_SECONDS = 3.0
+PROCESS_SAMPLES = 3
+REPO = Path(__file__).resolve().parent.parent
 
 
 def least_cpu_seconds(work, samples: int = CPU_SAMPLES) -> float:
@@ -91,8 +95,16 @@ class ScannerTests(unittest.TestCase):
         state = self.root / "state"
         state.mkdir()
         self.state = state.resolve()
+        # A private copy of the watched repository: the checkout's git directory is shared with
+        # every other worktree, and a draft made there by another process would publish an event.
+        self.repo = self.root / "repo"
+        for part in ("primitives", "policy/hooks"):
+            shutil.copytree(str(REPO / part), str(self.repo / part), symlinks=True,
+                            ignore=shutil.ignore_patterns("__pycache__"))
+        (self.repo / "studio" / "dist").mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
         self.scanner = WatchScanner(
-            Path(__file__).resolve().parent.parent, self.state,
+            self.repo, self.state,
             {"HOME": str(self.home), "HARNESS_HOME": str(self.home)},
         )
 
@@ -112,6 +124,13 @@ class ScannerTests(unittest.TestCase):
         self.assertEqual(snapshot[ledger][1], ("activity", "overview", "reports"))
         self.assertEqual(snapshot[run][1], ("overview", "reports", "runs"))
         self.assertNotIn(str(self.home.resolve()), snapshot)
+
+    def test_the_fixture_watches_nothing_outside_its_temporary_directory(self):
+        roots = (str(self.root) + os.sep, str(self.root.resolve()) + os.sep)
+        outside = [path for path in self.scanner.scan()
+                   if path != OVERFLOW_PATH and not path.startswith(roots)]
+        self.assertEqual(outside, [])
+        self.assertIsNotNone(self.scanner.worktrees)
 
     def test_one_module_change_emits_only_the_views_that_show_its_effect(self):
         before = self.scanner.scan()
@@ -390,7 +409,7 @@ class ScannerTests(unittest.TestCase):
         try:
             with Store(self.state) as store:
                 server, _fallback = studio_server.bind(
-                    Path(__file__).resolve().parent.parent / "studio" / "dist",
+                    self.repo.resolve() / "studio" / "dist",
                     "performance-credential", store, 0)
                 thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
                 thread.start()
@@ -435,9 +454,23 @@ class ScannerTests(unittest.TestCase):
                         measured.set()
                     return current
 
-                # The budget is per poll, so the polls need not wait out the real cadence; a
-                # fixed count of them keeps the wall clock out of the measurement.
                 watcher.scanner.scan = recorded_scan
+                # The whole process at the real cadence, so a stream thread that spins without
+                # scanning still counts. The budget is 2% of the nominal window, a constant, and
+                # the least window is judged, so a window a loaded machine stretches cannot fail it.
+                scans_before = watcher.scan_count
+                process_windows = []
+                for _ in range(PROCESS_SAMPLES):
+                    started = time.process_time()
+                    time.sleep(PROCESS_WINDOW_SECONDS)
+                    process_windows.append(time.process_time() - started)
+                self.assertGreater(watcher.scan_count, scans_before,
+                                   "watcher never polled at its real cadence")
+                self.assertLess(min(process_windows), PROCESS_WINDOW_SECONDS * 0.02,
+                                "20 live streams with 500 modules exceeded 2% of one core")
+
+                # The per-poll budget need not wait out the real cadence; a fixed count of polls
+                # keeps the wall clock out of the measurement.
                 watcher.poll = measured_poll
                 watcher._wait = lambda _interval: watcher._stopped.wait(0.01)
                 self.assertTrue(measured.wait(POLL_HANG_GUARD_SECONDS),
