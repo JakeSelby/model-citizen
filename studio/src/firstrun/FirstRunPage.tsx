@@ -11,10 +11,10 @@ import type { FieldDescriptor } from "../configure/model";
 import { loadCatalog, startRun, streamRun } from "../experiments/api";
 import { commandFor, streamComplete, terminal, type FreeSuite, type RunUpdate } from "../experiments/model";
 import { loadOverview } from "../overview/api";
-import { attentionCount, type Overview } from "../overview/model";
+import type { Overview } from "../overview/model";
 import { afterApply, beginSetup, loadStatus, saveIdentity } from "./flow";
 import {
-  checkEndedMessage, doctorPassed, errorMessage, FIRST_RUN_DRAFT, liveChangeNotice, nextStep, resumeStep, stepReachable,
+  checkEndedMessage, doctorPassed, errorMessage, FIRST_RUN_DRAFT, healthBadge, liveChangeNotice, nextStep, resumeStep, stepReachable,
   type FirstRunStatus, type StepId,
 } from "./model";
 import "./firstrun.css";
@@ -56,16 +56,14 @@ export function LiveMessages({ message, error }: { message: string; error: strin
 
 export function HealthSummary({ overview }: { overview: Overview | null }) {
   if (!overview) return <Text c="dimmed" size="sm">Reading the install's health…</Text>;
-  const attention = attentionCount(overview);
+  const badge = healthBadge(overview);
   return (
     <Stack gap="sm">
       <Text size="sm">
         Installed {overview.installed.version ? `v${overview.installed.version}` : "version unavailable"}
         {overview.mode.value ? `, mode ${overview.mode.value}` : ""}.
       </Text>
-      <StatusBadge tone={attention ? "warning" : "success"}>
-        {attention ? `${attention} doctor item${attention === 1 ? "" : "s"} to review` : "Doctor checks clear"}
-      </StatusBadge>
+      <StatusBadge tone={badge.tone}>{badge.label}</StatusBadge>
       <ul className="message-list">
         {overview.doctor.checks.map((check) => <li key={check.id}>{check.message}</li>)}
       </ul>
