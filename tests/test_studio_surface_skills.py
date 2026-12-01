@@ -117,6 +117,14 @@ class SkillsSurfaceTests(unittest.TestCase):
         self.assertEqual((metrics["loaded_in"], metrics["invoked_in"], metrics["use"],
                           metrics["invoked_rate"]), (0, 1, skills.INVOKED, skills.NOT_LOADED))
 
+    def test_the_rate_counts_only_sessions_that_loaded_and_invoked_the_skill(self):
+        self.fixture.session("s1", 4, ["sandbox"], invoked=["sandbox"])
+        self.fixture.session("s2", 2, [], invoked=["sandbox"])
+        self.fixture.warm()
+        metrics = self.by_item(self.answer())["sandbox"]["metrics"]
+        self.assertEqual((metrics["loaded_in"], metrics["invoked_in"], metrics["invocations"],
+                          metrics["invoked_rate"]), (1, 2, 2, 1.0))
+
     def test_a_switch_applied_through_the_studio_splits_the_skill_into_two_periods(self):
         self.fixture.session("s1", 15, ["sandbox"], invoked=["sandbox"])
         self.fixture.session("s2", 2, ["sandbox"])
