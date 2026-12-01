@@ -7,7 +7,7 @@ import { EvidenceState } from "../components/StudioKit";
 import { usePeriods } from "./api";
 import { EfficacyTable } from "./EfficacyTable";
 import {
-  efficacySummary, metricColumns, parseTab, settingsSummary, tabSearch, withEdit,
+  efficacySummary, metricColumns, parseTab, settingsSummary, tabSearch, withEdit, withoutSent,
   type DraftChange, type HarnessTab, type Loadable, type MetricColumn, type PeriodRow,
   type SettingEdits, type SettingField, type SettingRow,
 } from "./model";
@@ -214,7 +214,8 @@ export function HarnessPage({ surface, settings, onDraft, draftOptional = false,
     setSavedDraft(null);
     try {
       setSavedDraft(await saveToDraft(changes, draft, onDraft, draftOptional) || null);
-      setEdits({});
+      // The controls stay live while saving: keep any edit made since these changes were sent.
+      setEdits((current) => withoutSent(current, changes));
     } catch (error) {
       setSaveError(error instanceof Error ? error.message : String(error));
     } finally {
