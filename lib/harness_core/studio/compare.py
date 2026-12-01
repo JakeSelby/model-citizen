@@ -35,6 +35,9 @@ DIRECTIONS = ("higher", "lower")
 # require equal across a comparison; a difference refuses it. `(field, what it names)`.
 STAMP_FIELDS = (("cli_version", "CLI versions"), ("os", "container platforms"),
                 ("prices_sha256", "price tables"), ("tier", "replay tiers"))
+# Two sides that both left the price table unrecorded would otherwise match on it, so a side with
+# any unstamped row is refused on its own rather than compared.
+PRICE_FIELD = "prices_sha256"
 # The run date is item 4's run window. Two runs are never in one window, so a different date is
 # named and withholds a direction (the result is not citable) rather than refusing the comparison.
 DATE_FIELD = "date"
@@ -237,7 +240,12 @@ def refusals(base: Mapping[str, Any], candidate: Mapping[str, Any]) -> List[str]
     if base["max_budget_usd"] != candidate["max_budget_usd"]:
         out.append("different per-trial budget caps: the base ran $%s, the candidate $%s"
                    % (base["max_budget_usd"], candidate["max_budget_usd"]))
+    unpriced = [name for name, side in ((BASE, base), (CANDIDATE, candidate))
+                if None in side["stamps"][PRICE_FIELD]]
+    out.extend("the %s run did not record its price table" % name for name in unpriced)
     for field, label in STAMP_FIELDS:
+        if field == PRICE_FIELD and unpriced:
+            continue
         if base["stamps"][field] != candidate["stamps"][field]:
             out.append("different %s: the base ran %s, the candidate %s"
                        % (label, _shown(base["stamps"][field]), _shown(candidate["stamps"][field])))
