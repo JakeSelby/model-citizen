@@ -127,7 +127,7 @@ class ResponseSchema:
                 "runner_pid", "runner_identity", "command_pid", "command_identity",
                 "started_at", "completed_at", "reason", "returncode", "capacity_reserved",
                 "spend_actual", "spend_stop_reason", "case_results", "usage_ledger_state",
-                "rerun_of",
+                "rerun_of", "spend_basis",
             }
             if (not isinstance(payload, dict) or required - set(payload)
                     or set(payload) - required - optional):

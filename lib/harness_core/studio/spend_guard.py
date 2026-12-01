@@ -219,7 +219,9 @@ def read_result(directory_fd: int, run_id: str,
 
 
 def upsert_usage(path: Path, record: Mapping[str, Any]) -> bool:
-    """Idempotently write one terminal Studio run through the ledger's schema writer."""
+    """Idempotently write one terminal Studio run through the ledger's schema writer.
+
+    A row whose spend was assumed at the cap, not reported, carries `spend_basis: "cap"`."""
     usage = decision._hook_module("usage-log")
     if usage is None:
         return False
@@ -233,6 +235,8 @@ def upsert_usage(path: Path, record: Mapping[str, Any]) -> bool:
         "spend_cap_usd": record["spend_cap"]["spend_cap_usd"],
         "ended": record.get("completed_at"),
     }
+    if "spend_basis" in record:
+        row["spend_basis"] = record["spend_basis"]
     try:
         usage.upsert(row, path=path)
         return True

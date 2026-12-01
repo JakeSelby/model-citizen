@@ -12,8 +12,8 @@ from decimal import Decimal
 from pathlib import Path
 
 from . import free_suites, run_store, spend_guard
-from .runs import (RunError, RunSupervisor, SuiteCatalog, TERMINAL, process_identity,
-                   terminate_owned_group, utc_now)
+from .runs import (RunError, RunSupervisor, SuiteCatalog, TERMINAL, charge_spend_cap,
+                   process_identity, terminate_owned_group, utc_now)
 
 MAX_FREE_RESULT_BYTES = 4 * 1024 * 1024
 
@@ -159,8 +159,11 @@ def execute(supervisor: RunSupervisor, run_id: str, admission_token: str) -> int
             record["reason"] = "suite process identity could not be established"
             if not stopped:
                 record["capacity_reserved"] = True
+            else:
+                supervisor._record_final_spend_locked(record)
             supervisor._write(record)
             if stopped:
+                supervisor._settle_usage_locked(record)
                 supervisor._admit_locked()
             return 1
         try:
@@ -233,9 +236,12 @@ def execute(supervisor: RunSupervisor, run_id: str, admission_token: str) -> int
                     record["case_results"] = paid_result["cases"]
                     if paid_result["stop_reason"] is not None:
                         record["spend_stop_reason"] = paid_result["stop_reason"]
+                else:
+                    charge_spend_cap(record)
             elif paid_error is not None:
                 record["status"] = "failed"
                 record["reason"] = paid_error
+                charge_spend_cap(record)
             elif paid_result is not None:
                 record["spend_actual"] = paid_result["spend_usd"]
                 record["case_results"] = paid_result["cases"]

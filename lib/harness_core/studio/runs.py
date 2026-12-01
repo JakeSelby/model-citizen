@@ -99,6 +99,30 @@ def utc_now() -> str:
     return dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+def command_started(record: Mapping[str, Any]) -> bool:
+    """Whether the run's command was launched: only the worker writes `started_at`, right after
+    the command process exists, and no later write removes it."""
+    return "started_at" in record
+
+
+def charge_spend_cap(record: Dict[str, Any]) -> bool:
+    """Charge a final paid run that left no readable spend result its whole-run cap.
+
+    Unknown spend is assumed to be the most the run was allowed to spend, so a lost or corrupt
+    result never records less than may have been charged. A run whose command never started is
+    charged nothing, and a reported spend is never replaced."""
+    if (record.get("cost_class") != "spends_usage" or not command_started(record)
+            or "spend_actual" in record):
+        return False
+    cap = record["spend_cap"]["spend_cap_usd"]
+    record["spend_actual"] = float(Decimal(cap))
+    record["spend_basis"] = "cap"
+    record["usage_ledger_state"] = "pending"
+    note = "spend assumed at the %s USD cap because no spend result was readable" % cap
+    record["reason"] = record["reason"] + "; " + note if record.get("reason") else note
+    return True
+
+
 def _strict_keys(value: Mapping[str, Any], allowed: Iterable[str], where: str) -> None:
     extra = set(value) - set(allowed)
     if extra:
@@ -605,7 +629,7 @@ class RunSupervisor:
         optional = {"admission_token", "runner_pid", "runner_identity", "command_pid", "command_identity",
                     "started_at", "completed_at", "reason", "returncode", "capacity_reserved",
                     "spend_actual", "spend_stop_reason", "case_results", "usage_ledger_state",
-                    "rerun_of"}
+                    "rerun_of", "spend_basis"}
         lifecycle_optional = optional - {"rerun_of"}
         if set(record) - required - optional or required - set(record):
             raise RunError("run state record has unsupported or missing fields")
@@ -749,6 +773,9 @@ class RunSupervisor:
         if ("spend_stop_reason" in record
                 and record["spend_stop_reason"] not in spend_guard.STOP_REASONS):
             raise RunError("run state record has invalid spend stop reason")
+        if "spend_basis" in record and (record["spend_basis"] != "cap" or not paid
+                                         or "spend_actual" not in record):
+            raise RunError("only a paid run with actual spend may carry a spend basis")
         if "case_results" in record:
             results = record["case_results"]
             paid_shape = (paid and all(isinstance(item, dict)
@@ -1142,6 +1169,7 @@ class RunSupervisor:
                 command_pid = record.get("command_pid")
                 if not isinstance(command_pid, int) or not _group_exists(command_pid):
                     record.pop("capacity_reserved")
+                    self._record_final_spend_locked(record)
                     self._write(record)
                 continue
             if record.get("status") not in ACTIVE:
@@ -1162,6 +1190,8 @@ class RunSupervisor:
             record["reason"] = "supervisor or command identity was not recoverable"
             if not stopped:
                 record["capacity_reserved"] = True
+            else:
+                self._record_final_spend_locked(record)
             self._write(record)
         for record in self._records():
             self._settle_usage_locked(record)
@@ -1230,7 +1260,9 @@ class RunSupervisor:
                 command_pid = record.get("command_pid")
                 if not isinstance(command_pid, int) or not _group_exists(command_pid):
                     record.pop("capacity_reserved")
+                    self._record_final_spend_locked(record)
                     self._write(record)
+                    self._settle_usage_locked(record)
                     released = True
             if released:
                 continue
@@ -1740,7 +1772,11 @@ class RunSupervisor:
                 record["reason"] = "run ownership could not be recovered for cancellation"
                 if isinstance(command_pid, int) and _group_exists(command_pid):
                     record["capacity_reserved"] = True
+                else:
+                    self._record_final_spend_locked(record)
                 self._write(record)
+                if record.get("usage_ledger_state") == "pending":
+                    record = self._settle_usage_locked(record)
                 with contextlib.suppress(RunError):
                     self._admit_locked()
                 return self._public(record)
@@ -1759,8 +1795,8 @@ class RunSupervisor:
                 if stopped is False:
                     record["reason"] = "process identity could not be stopped safely"
                     record["capacity_reserved"] = True
-                if stopped and record.get("cost_class") == "spends_usage":
-                    self._record_cancelled_spend_locked(record)
+                if stopped:
+                    self._record_final_spend_locked(record)
                 self._write(record)
                 if record.get("usage_ledger_state") == "pending":
                     self._settle_usage_locked(record)
@@ -1768,16 +1804,22 @@ class RunSupervisor:
                 self._admit_locked()
             return self._public(self._read(run_id))
 
-    def _record_cancelled_spend_locked(self, record: Dict[str, Any]) -> None:
-        """Keep the spend a cancelled paid runner reported before it was stopped, if it did."""
+    def _record_final_spend_locked(self, record: Dict[str, Any]) -> None:
+        """Keep the spend a stopped paid runner reported, or charge its cap when none is readable."""
+        if (record.get("cost_class") != "spends_usage" or not command_started(record)
+                or "spend_actual" in record):
+            return
         descriptor = self._run_directory(record["run_id"])
         try:
             reported = spend_guard.read_result(descriptor, record["run_id"],
                                                record["case_identities"])
         except spend_guard.SpendGuardError:
-            return
+            reported = None
         finally:
             os.close(descriptor)
+        if reported is None:
+            charge_spend_cap(record)
+            return
         record["spend_actual"] = reported["spend_usd"]
         record["case_results"] = reported["cases"]
         if reported["stop_reason"] is not None:
