@@ -19,6 +19,7 @@ fires an agent without `RunAtLoad` one interval after it loads, and the CLI then
 """
 import datetime as dt
 import os
+import plistlib
 import subprocess
 import sys
 import tempfile
@@ -87,13 +88,21 @@ class LaunchdFiringTests(unittest.TestCase):
         self.assertNotEqual(launchctl("print", self.target).returncode, 0,
                             "a stale agent already holds %s" % self.label)
         loaded_at = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+        before_load = time.monotonic()
         row = routines.install(self.home, NAME, launchctl=routines.run_launchctl,
                                label_suffix=self.suffix, interval_seconds=INTERVAL)
         self.assertTrue(row["installed"])
+        with self.plist.open("rb") as stream:
+            loaded = plistlib.load(stream)
+        self.assertIs(loaded["RunAtLoad"], False, "the agent must not run at load")
+        self.assertEqual(loaded["StartInterval"], INTERVAL)
         printed = launchctl("print", self.target)
         self.assertEqual(printed.returncode, 0, printed.stderr)
         self.assertIn(self.label, printed.stdout)
-        self.assertEqual(routines.history(self.home, NAME), [], "nothing ran at load")
+        history = routines.history(self.home, NAME)
+        # Past one interval a scheduled run may already be on record, which is not a load run.
+        if time.monotonic() - before_load < INTERVAL:
+            self.assertEqual(history, [], "nothing ran at load")
 
         run = self.wait_for_scheduled_run()
         self.assertEqual(run["outcome"], "ok", "%s\nagent log:\n%s" % (run, self.log()))
