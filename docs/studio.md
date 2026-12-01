@@ -237,6 +237,7 @@ citizen draft rollback APPLY_ID --preview   # what would be restored, or why not
 citizen draft rollback APPLY_ID [--draft NAME]
 citizen draft recover [--draft NAME]        # restore after an interrupted apply or rollback
 citizen draft recover --abandon             # close it and keep what it wrote
+citizen draft recover --complete            # record an unrecorded apply or rollback as finished
 citizen draft recover --apply-id ID --revision REV   # only if that interrupted apply is open
 ```
 
@@ -244,6 +245,14 @@ Recovery acts only on the interrupted apply it showed when you confirmed. If a d
 open by the time it holds the locks, it is refused as `recovery-changed`, naming the one open
 now, and nothing changes; review and confirm again. `citizen draft apply` holds to what it showed
 the same way: an apply confirmed with nothing interrupted never restores one that appeared since.
+
+An apply or rollback whose writes, sync and doctor checks all finished but whose journal could not
+record it reports the status `unrecorded` (error code `journal-unavailable`, exit 1). It is live,
+yet reads as interrupted. Once the journal is writable, `citizen draft recover --complete` checks
+that every key and file it wrote still holds that value, runs sync and the doctor again and records
+it, answering `applied` or `rolled-back`. If anything differs it is refused as `not-fully-applied`
+and nothing changes; restore or abandon it instead. `--complete` is bound by `--apply-id` and
+`--revision` like the other two, and the Studio shows the `unrecorded` message without offering it.
 
 In the Studio, the Changes page lists every draft with its status and the history of applies and
 rollbacks; roll back from a draft there or from the apply's entry in the Hooks log. An interrupted

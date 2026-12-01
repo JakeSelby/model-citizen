@@ -643,14 +643,20 @@ def _execute(home: Path, target: Mapping[str, Any], plan: Dict[str, Any], public
         doctor = draft_apply._doctor(operations.doctor())
     except (Exception, SystemExit):
         doctor = {"status": "unavailable", "checks": []}
-    note = draft_apply._journal_outcome(home, dict(identity, ts=draft_apply._now(), phase="completed",
-                                                   doctor=doctor["status"]))
+    try:
+        draft_apply._journal(home, dict(identity, ts=draft_apply._now(), phase="completed",
+                                        doctor=doctor["status"]))
+    except OSError as exc:
+        message = draft_apply.unrecorded_message("rollback of " + _label(target)[len("the "):], exc)
+        _record(operations, identity, names, "unrecorded", message)
+        return _outcome("unrecorded", "journal-unavailable", message, public, apply_id=rollback_id,
+                        doctor=doctor, restored=True, log=log[-draft_apply.MAX_LOG_LINES:])
     _record(operations, identity, names, "completed",
             "Rolled back %s; its configuration keys and files hold their prior values again."
             % _label(target))
     return _outcome("rolled-back", "", (
         "Rolled back %s; sync and the doctor checks ran. Roll this rollback back with `%s`"
-        % (_label(target), command(rollback_id, str(intent.get("draft") or "")))) + note,
+        % (_label(target), command(rollback_id, str(intent.get("draft") or "")))),
         public, apply_id=rollback_id, doctor=doctor, restored=True,
         log=log[-draft_apply.MAX_LOG_LINES:])
 

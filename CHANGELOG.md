@@ -23,6 +23,10 @@ All notable changes to this project are documented here. The format follows
   naming it, and nothing changes. `citizen draft recover` gains `--apply-id` and `--revision`, the
   Studio's recover request carries both, and the review's `interrupted` object now has `revision`.
   (#1395)
+- An apply or rollback whose finished row the apply journal could not record no longer reports
+  success: it answers `unrecorded` (`journal-unavailable`, exit 1), and the new
+  `citizen draft recover --complete` records it once every key and file it wrote still holds,
+  refusing `not-fully-applied` otherwise. The Studio shows the `unrecorded` message. (#1398)
 
 ## [0.15.0] — 2026-10-12
 
