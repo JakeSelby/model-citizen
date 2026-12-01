@@ -429,9 +429,11 @@ except OSError:
                 with guard:
                     active += 1
                     maximum = max(maximum, active)
-                entered.wait(timeout=5)
-                release.wait(timeout=5)
                 try:
+                    entered.wait(timeout=5)
+                    # A build the test never released has left the window the observer checks.
+                    if not release.wait(timeout=5):
+                        raise AssertionError("the test did not release the held build")
                     return super().build(kind, ref, destination)
                 finally:
                     with guard:
