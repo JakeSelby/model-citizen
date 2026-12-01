@@ -641,7 +641,10 @@ class DraftApplyTests(unittest.TestCase):
     def checkout_root_draft(self, prefix):
         """A draft whose base, draft and live configurations all register the checkout's root."""
         checkout_root = ROOT / draft_apply.OWN_ROOT
-        self.assertFalse(os.path.lexists(str(checkout_root)), "the checkout already holds " + str(checkout_root))
+        # The CLI under test runs from this checkout, so its root cannot point elsewhere; these
+        # tests only read it, and skip rather than fail where it really exists.
+        if os.path.lexists(str(checkout_root)):
+            self.skipTest("the checkout already holds " + str(checkout_root))
         self.initial = dict(self.initial, primitive_roots=[str(checkout_root)])
         with self.real_draft(prefix) as (name, initial, home, base):
             yield name, initial, home, base, checkout_root
@@ -695,9 +698,13 @@ class DraftApplyTests(unittest.TestCase):
     def test_a_registered_checkout_root_holding_files_is_refused(self):
         with self.checkout_root_draft("apply-occupied") as (name, initial, home, _base, checkout_root):
             revision = self._add_switched_rule(name, initial["revision"])
-            checkout_root.mkdir()
-            self.addCleanup(shutil.rmtree, str(checkout_root), True)
-            (checkout_root / "notes.md").write_text("kept\n", encoding="utf-8")
+            # The draft's own worktree spelling of the root already holds the new rule, so the
+            # occupied folder never has to be made inside the real checkout.
+            occupied = drafts.find(ROOT, name)[0] / draft_apply.OWN_ROOT
+            held = occupied / "rules" / "greeting.md"
+            self.assertTrue(held.is_file())
+            self.initial = dict(self.initial, primitive_roots=[str(occupied)])
+            home.config.write_text(json.dumps(self.initial, indent=2) + "\n", encoding="utf-8")
             review = self._review(home, name)
             self.assertFalse(review["can_apply"])
             self.assertEqual([item["code"] for item in review["refusals"]], ["root-in-checkout"])
@@ -706,7 +713,8 @@ class DraftApplyTests(unittest.TestCase):
             self.assertEqual((code, result["error_code"]), (1, "root-in-checkout"))
             self.assertNothingApplied(home)
             self.assertFalse(draft_apply.journal_path(home.path).exists())
-            self.assertEqual((checkout_root / "notes.md").read_text(encoding="utf-8"), "kept\n")
+            self.assertTrue(held.is_file())
+            self.assertFalse(os.path.lexists(str(checkout_root)))
 
     def test_a_draft_that_writes_no_personal_file_leaves_a_registered_root_alone(self):
         with self.checkout_root_draft("apply-no-root") as (name, initial, home, _base, checkout_root):

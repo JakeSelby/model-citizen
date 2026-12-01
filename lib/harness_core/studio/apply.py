@@ -211,8 +211,12 @@ def _registered_root(repo: Path, worktree: Path, raw_config: Mapping[str, Any]) 
     """Whether the draft registers its own root, and every other in-checkout root it registers."""
     own = False
     others: List[str] = []
+    real_own = _own_roots(repo, worktree)
     for value in raw_config.get("primitive_roots", []) if isinstance(raw_config.get("primitive_roots"), list) else []:
         if not isinstance(value, str):
+            continue
+        if _real(value) in real_own:
+            own = True
             continue
         path = Path(os.path.abspath(str(Path(value).expanduser())))
         for checkout in (repo, worktree):
@@ -225,17 +229,36 @@ def _registered_root(repo: Path, worktree: Path, raw_config: Mapping[str, Any]) 
     return own, others
 
 
+def _real(value: Any) -> str:
+    return os.path.realpath(str(Path(str(value)).expanduser()))
+
+
+def _own_roots(repo: Path, worktree: Path) -> set:
+    """The real paths of the draft's own root in the checkout and in the draft's worktree.
+
+    Roots are matched by real path, so a spelling through a symlink names the same folder.
+    """
+    return {_real(repo / OWN_ROOT), _real(worktree / OWN_ROOT)}
+
+
 def _root_target(repo: Path, worktree: Path, roots: Any, dest: Path) -> Any:
     """`primitive_roots` with the draft's own root rewritten to `dest`, duplicates dropped."""
     if not isinstance(roots, list):
         return roots
-    own = {os.path.abspath(str(repo / OWN_ROOT)), os.path.abspath(str(worktree / OWN_ROOT))}
+    own = _own_roots(repo, worktree)
     rewritten: List[Any] = []
+    seen = set()
     for value in roots:
-        if isinstance(value, str) and os.path.abspath(str(Path(value).expanduser())) in own:
-            value = str(dest)
-        if value not in rewritten:
-            rewritten.append(value)
+        if isinstance(value, str):
+            real = _real(value)
+            if real in own:
+                value, real = str(dest), _real(dest)
+            if real in seen:
+                continue
+            seen.add(real)
+        elif value in rewritten:
+            continue
+        rewritten.append(value)
     return rewritten
 
 
@@ -383,19 +406,46 @@ def _registered_move(repo: Path, worktree: Path, draft: Mapping[str, Any], live:
     roots = live.get("primitive_roots")
     if not _registered_root(repo, worktree, draft)[0] or not isinstance(roots, list):
         return None, []
-    absolute = [os.path.abspath(str(Path(value).expanduser())) if isinstance(value, str) else ""
-                for value in roots]
     wanted = _root_target(repo, worktree, roots, dest)
-    if os.path.abspath(str(dest)) in absolute or _canonical(wanted) == _canonical(roots):
+    if _real(dest) in [_real(value) for value in roots if isinstance(value, str)] or (
+            _canonical(wanted) == _canonical(roots)):
         return None, []
-    own = {os.path.abspath(str(repo / OWN_ROOT)), os.path.abspath(str(worktree / OWN_ROOT))}
-    for value, path in zip(roots, absolute):
-        if path in own and os.path.isdir(path) and os.listdir(path):
-            return None, [{"code": "root-in-checkout", "message": (
-                value + " is registered and holds files; move its files to the destination ("
-                + str(dest) + ") and register that folder, then review again")}]
+    refusals = _dropped_roots(repo, worktree, roots, wanted, dest)
+    if refusals:
+        return None, refusals
     return {"key": "primitive_roots", "after": wanted, "live": roots, "action": "set",
             "value": _value_text(wanted)}, []
+
+
+def _dropped_roots(repo: Path, worktree: Path, live: Any, wanted: Any, dest: Path) -> List[Dict[str, str]]:
+    """A refusal when the change drops a registered checkout root that holds anything.
+
+    Dropping its registration would orphan what it holds. A folder that cannot be listed is
+    refused too, naming why, since what it holds is unknown.
+    """
+    if not isinstance(live, list):
+        return []
+    kept = {_real(value) for value in wanted if isinstance(value, str)} if isinstance(wanted, list) else set()
+    own = _own_roots(repo, worktree)
+    for value in live:
+        if not isinstance(value, str):
+            continue
+        path = _real(value)
+        if path not in own or path in kept or not os.path.isdir(path):
+            continue
+        try:
+            held = os.listdir(path)
+        except OSError as exc:
+            return [{"code": "root-in-checkout", "message": (
+                value + " is registered and could not be listed (" + (exc.strerror or str(exc))
+                + "), so apply cannot tell whether dropping it would orphan files; make it readable "
+                "or move its files to the destination (" + str(dest) + ") and register that folder, "
+                "then review again")}]
+        if held:
+            return [{"code": "root-in-checkout", "message": (
+                value + " is registered and holds files; move its files to the destination ("
+                + str(dest) + ") and register that folder, then review again")}]
+    return []
 
 
 def _config_changes(repo: Path, worktree: Path, base: Mapping[str, Any], draft: Mapping[str, Any],
@@ -433,6 +483,8 @@ def _config_changes(repo: Path, worktree: Path, base: Mapping[str, Any], draft: 
             row["action"] = "conflict"
         if row["action"] in ("set", "unset"):
             row["value"] = None if removed else _value_text(desired)
+        if key == "primitive_roots" and row["action"] in ("set", "unset"):
+            refusals.extend(_dropped_roots(repo, worktree, current, desired, dest))
         changes.append(row)
     if writes_root and not any(row["key"] == "primitive_roots" for row in changes):
         moved, moved_refusals = _registered_move(repo, worktree, draft, live, dest)
