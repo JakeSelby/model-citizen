@@ -104,6 +104,52 @@ class PeriodsModuleTests(unittest.TestCase):
         found = periods.periods("stances", "voice", home=self.home.root, now=NOW)
         self.assertEqual((found[0]["overlaps"], found[0]["source"]), (3, "none"))
 
+    def test_a_setting_that_returns_to_its_first_value_reads_as_three_periods(self):
+        runs = [("answer-card", range(28, 23, -1)), ("concise", range(20, 16, -1)),
+                ("answer-card", range(12, 6, -1))]
+        rows = [usage_row(days_ago(n), voice=voice) for voice, days in runs for n in days]
+        self.home.usage(rows)
+        found = periods.periods("stances", "voice", home=self.home.root, now=NOW)
+        self.assertEqual([(p["value"], p["source"], p["rows"], p["overlaps"]) for p in found],
+                         [("answer-card", "usage", 5, 0), ("concise", "usage", 4, 0),
+                          ("answer-card", "usage", 6, 0)])
+        self.assertEqual((found[0]["end"], found[1]["end"]), (found[1]["start"], found[2]["start"]))
+        answer = self.answer(unit="voice")
+        self.assertNotIn("note", answer)
+        self.assertEqual([r["setting_label"] for r in answer["rows"]],
+                         ["answer-card", "concise", "answer-card"])
+        observations = [(days_ago(n), voice, "session/local") for voice, days in runs
+                        for n in days]
+        clean, overlaps = periods.usage_boundaries(observations)
+        self.assertEqual([(b["at"], b["from"], b["to"], b["source"]) for b in clean],
+                         [(days_ago(20), "answer-card", "concise", "usage"),
+                          (days_ago(12), "concise", "answer-card", "usage")])
+        self.assertEqual(overlaps, 0)
+
+    def test_a_two_session_run_inside_a_long_run_is_overlap_not_a_boundary(self):
+        runs = [("concise", range(25, 19, -1)), ("answer-card", (18, 17)),
+                ("concise", range(16, 10, -1)), ("answer-card", (9, 8)),
+                ("concise", range(7, 1, -1))]
+        self.home.usage([usage_row(days_ago(n), voice=voice) for voice, days in runs
+                         for n in days])
+        found = periods.periods("stances", "voice", home=self.home.root, now=NOW)
+        self.assertEqual([(p["value"], p["source"], p["overlaps"]) for p in found],
+                         [("concise", "none", 4)])
+        observations = [(days_ago(n), voice, "session/local") for voice, days in runs
+                        for n in days]
+        self.assertEqual(periods.usage_boundaries(observations), ([], 2))
+
+    def test_a_single_session_revert_is_one_period_with_one_overlap(self):
+        runs = [("concise", (9,)), ("answer-card", (6,)), ("concise", (3,))]
+        self.home.usage([usage_row(days_ago(n), voice=voice) for voice, days in runs
+                         for n in days])
+        found = periods.periods("stances", "voice", home=self.home.root, now=NOW)
+        self.assertEqual([(p["value"], p["source"], p["overlaps"]) for p in found],
+                         [("concise", "none", 1)])
+        observations = [(days_ago(n), voice, "session/local") for voice, days in runs
+                        for n in days]
+        self.assertEqual(periods.usage_boundaries(observations), ([], 1))
+
     def test_no_boundary_answers_one_period_per_item_with_the_note(self):
         self.home.usage([usage_row(days_ago(n)) for n in (12, 9, 2)])
         self.home.config({"voice": "concise", "cost": "balanced", "testing": "required"})
