@@ -116,6 +116,9 @@ class DraftTests(unittest.TestCase):
         )
         self.assertEqual(created["base"], "v0.1.0")
         self.assertEqual(created["base_revision"], drafts._revision(self.repo, "refs/tags/v0.1.0"))
+        # A second commit, so HEAD~1 resolves (to the tagged commit) and is refused as an expression.
+        self.git("commit", "-q", "--allow-empty", "-m", "second")
+        self.assertEqual(drafts._revision(self.repo, "HEAD~1"), created["base_revision"])
         with self.assertRaises(drafts.DraftError) as invalid:
             drafts.create(
                 self.repo, "escape", "HEAD~1", self.config,
@@ -356,11 +359,14 @@ class DraftTests(unittest.TestCase):
         created = self.create()
         path = Path(created["path"])
         original_git = drafts._git
+        fired = []
 
+        # The checkpoint takes effect when `update-ref` moves the branch; time out just after it.
         def commit_then_timeout(repo, *args, **kwargs):
-            if args and args[0] == "commit":
-                original_git(repo, *args, **kwargs)
-                raise subprocess.TimeoutExpired(["git", "commit"], 120)
+            if args and args[0] == "update-ref":
+                moved = original_git(repo, *args, **kwargs)
+                fired.append(moved.returncode)
+                raise subprocess.TimeoutExpired(["git", args[0]], 120)
             return original_git(repo, *args, **kwargs)
 
         with mock.patch.object(drafts, "_git", side_effect=commit_then_timeout):
@@ -369,7 +375,9 @@ class DraftTests(unittest.TestCase):
                 files={"README.md": b"committed\n"},
                 check_command=[sys.executable, "-c", "raise SystemExit(0)"],
             )
+        self.assertEqual(fired, [0], "the timeout was never injected after the ref moved")
         self.assertNotEqual(saved["revision"], created["revision"])
+        self.assertEqual(drafts._revision(path), saved["revision"])
         self.assertEqual((path / "README.md").read_text(encoding="utf-8"), "committed\n")
         self.assertEqual(drafts._read_state(path)["revision"], saved["revision"])
         self.assertFalse(drafts._paths(path)["journal"].exists())
@@ -598,7 +606,9 @@ class DraftTests(unittest.TestCase):
             files={"readme-link": None}, safe_symlinks=["readme-link"],
             check_command=[sys.executable, "-c", "raise SystemExit(0)"],
         )
+        self.assertFalse((path / "readme-link").is_symlink())
         self.assertFalse((path / "readme-link").exists())
+        self.assertEqual((path / "README.md").read_text(encoding="utf-8"), "base\n")
         self.assertNotEqual(saved["revision"], created["revision"])
 
     def test_create_failure_removes_worktree_branch_and_private_config(self):
