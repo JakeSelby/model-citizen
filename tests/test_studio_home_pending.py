@@ -45,9 +45,11 @@ class SlowReadCase(home_case.HomeCase):
         self.addCleanup(self.release.set)
 
     def timed_report(self):
-        started = time.monotonic()
+        # perf_counter, not monotonic: a test that patches the module's monotonic clock for cache
+        # expiry patches this module's too, which would make every elapsed time zero.
+        started = time.perf_counter()
         result = studio_home.report(self.home.root, wait=False)
-        return result, time.monotonic() - started
+        return result, time.perf_counter() - started
 
     def settle(self):
         """Let every warm finish, the probe's included."""
