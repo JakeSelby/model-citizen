@@ -120,8 +120,10 @@ def derive(name: str, draft: Optional[Mapping[str, Any]], rows: Iterable[Mapping
     else:
         state = "not-started"
     applied: Dict[str, Any] = {}
-    if mine:
-        last = mine[-1]
+    # A rollback journals a completed row with the same draft; the run's result is the apply.
+    applies = [row for row in mine if (row.get("kind") or "apply") == "apply"]
+    if applies:
+        last = applies[-1]
         intent = next((row for row in rows if row.get("phase") == "intent"
                        and row.get("apply_id") == last.get("apply_id")), {})
         applied = {"apply_id": str(last.get("apply_id", "")), "ts": str(last.get("ts", "")),
@@ -195,7 +197,12 @@ def status(repo: Path, name: str = DRAFT, home: Optional[Path] = None) -> Dict[s
             choices = derived["applied"].pop("choices")
         elif draft is not None:
             # Bounded: a save's checks hold the writer lock for minutes; report busy instead.
-            choices = drafts.read_snapshot(repo, name, _choices, lock_timeout=STATUS_LOCK_TIMEOUT)
+            # The draft fields and its choices come from one snapshot, so they describe the same
+            # revision even when a save lands between the two reads.
+            draft, choices = drafts.read_snapshot(
+                repo, name, lambda tree, state, config: (drafts.describe(repo, tree, state),
+                                                         _choices(tree, state, config)),
+                lock_timeout=STATUS_LOCK_TIMEOUT)
     except drafts.DraftError as exc:
         raise FirstRunError(exc.code, str(exc)) from exc
     except OSError as exc:
@@ -241,10 +248,12 @@ def clear_partial(repo: Path, name: str) -> str:
     if listed.returncode != 0:
         return FAILED
     worktree = None
+    initializing = False
     for block in listed.stdout.strip().split("\n\n"):
         lines = block.splitlines()
         if "branch refs/heads/" + branch in lines:
             worktree = Path(lines[0][len("worktree "):])
+            initializing = any(line.startswith("locked") for line in lines)
     if shown.returncode != 0 and worktree is None:
         return NOTHING
     if worktree is not None and worktree.exists():
@@ -254,6 +263,13 @@ def clear_partial(repo: Path, name: str) -> str:
                     return KEPT
             except drafts.DraftError:
                 return KEPT  # state unknown: never force-remove what may be a real draft
+            if not initializing:
+                # A finished checkout may hold an edit or a new file; the forced remove below
+                # would bypass git's own clean-worktree check, so make that check here.
+                local = drafts._git(worktree, "status", "--porcelain", "--untracked-files=all",
+                                    check=False)
+                if local.returncode != 0 or local.stdout.strip():
+                    return KEPT
         elif any(worktree.iterdir()):
             return KEPT
     if shown.returncode == 0:

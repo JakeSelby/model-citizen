@@ -121,6 +121,22 @@ class DeriveTests(unittest.TestCase):
                          ["citizen config set stances.voice concise",
                           "citizen config unset identity.github"])
 
+    def test_a_rollback_of_the_apply_does_not_stand_in_for_the_apply(self):
+        rows = [
+            _row("intent", "first-run", draft_id="d1", revision="r2", config=[
+                {"action": "set", "key": STANCE, "value": "concise"}]),
+            _row("completed", "first-run", draft_id="d1", revision="r2", doctor="passed"),
+            _row("intent", "first-run", apply_id="rb1", draft_id="d1", kind="rollback",
+                 reverses="a1", revision="r2"),
+            _row("completed", "first-run", apply_id="rb1", draft_id="d1", kind="rollback",
+                 reverses="a1", revision="r2", doctor="failed"),
+        ]
+        derived = first_run.derive("first-run", DRAFT, rows, [], ["first-run"])
+        self.assertEqual((derived["applied"]["apply_id"], derived["applied"]["doctor"]),
+                         ("a1", "passed"))
+        self.assertEqual([item["command"] for item in derived["applied"]["choices"]],
+                         ["citizen config set stances.voice concise"])
+
     def test_an_invalid_draft_name_is_refused(self):
         for name in ("", "../x", "-x", 7):
             with self.subTest(name=name):
@@ -340,6 +356,25 @@ class StatusErrorTests(unittest.TestCase):
         self.assertEqual(read.call_args.kwargs["lock_timeout"], first_run.STATUS_LOCK_TIMEOUT)
         self.assertLessEqual(first_run.STATUS_LOCK_TIMEOUT, 10)
 
+    def test_the_draft_and_its_choices_come_from_the_same_snapshot(self):
+        def describe(_repo, _worktree, state=None):
+            revision = (state or {"revision": "before-save"})["revision"]
+            return {"name": "x", "draft_id": "d", "revision": revision, "base_revision": "b",
+                    "behind_installed": False, "created_at": "t"}
+
+        def snapshot(_repo, _name, operation, lock_timeout=None):
+            return operation(ROOT, {"revision": "after-save"}, {})
+
+        choice = {"key": "k", "action": "set", "value": "v", "command": "citizen config set k v"}
+        with mock.patch.object(drafts, "find", return_value=(ROOT, {})), \
+                mock.patch.object(drafts, "describe", side_effect=describe), \
+                mock.patch.object(drafts, "list_drafts", return_value=[]), \
+                mock.patch.object(drafts, "read_snapshot", side_effect=snapshot), \
+                mock.patch.object(first_run, "_choices", return_value=[choice]):
+            status = self._status()
+        self.assertEqual(status["draft"]["revision"], "after-save")
+        self.assertEqual(status["choices"], [choice])
+
     def test_the_cli_prints_a_structured_error_instead_of_a_traceback(self):
         with tempfile.TemporaryDirectory() as temporary:
             home = Home(temporary, "home", {"stances": {}})
@@ -474,6 +509,20 @@ class ClearPartialTests(unittest.TestCase):
             name, _path = self._leftover(temporary, commit=True)
             self.assertEqual(first_run.clear_partial(ROOT, name), first_run.KEPT)
             self.assertTrue(draft_support.draft_branch_exists(name))
+
+    def test_a_checked_out_leftover_holding_an_edit_or_a_new_file_is_kept(self):
+        for edit in ("untracked", "tracked"):
+            with self.subTest(edit=edit), tempfile.TemporaryDirectory() as temporary:
+                name, path = self._leftover(temporary)
+                if edit == "untracked":
+                    (path / "note.txt").write_text("keep me\n", encoding="utf-8")
+                else:
+                    with (path / "README.md").open("a", encoding="utf-8") as stream:
+                        stream.write("\nedited\n")
+                self.assertEqual(first_run.clear_partial(ROOT, name), first_run.KEPT)
+                self.assertTrue(path.exists())
+                self.assertTrue(draft_support.draft_branch_exists(name))
+                self._git("-C", str(ROOT), "worktree", "remove", "--force", str(path))
 
     def test_a_leftover_whose_draft_state_cannot_be_read_is_never_removed(self):
         with tempfile.TemporaryDirectory() as temporary:
