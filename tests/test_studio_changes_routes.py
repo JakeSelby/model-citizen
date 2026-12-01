@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -15,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import draft_support  # noqa: E402
 import test_studio_security as studio_security  # noqa: E402
 from harness_core.studio import apply as draft_apply  # noqa: E402
-from harness_core.studio import changes, drafts, headless, server  # noqa: E402
+from harness_core.studio import changes, drafts, headless, mutations, server  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 _loader = importlib.machinery.SourceFileLoader("harness_changes_test", str(ROOT / "bin" / "harness"))
@@ -283,6 +284,55 @@ class DraftStatusTests(unittest.TestCase):
             with self.subTest(apply=name):
                 answer = self.status({"draft_id": "id-one", "revision": "r1"}, rows)
                 self.assertEqual((answer["status"], answer["applied"]), ("open", None))
+
+
+class CreateOffTheMutationWorkerTests(unittest.TestCase):
+    """A draft create runs on its request thread, so a slow one never holds a queued save."""
+
+    def _route(self, path):
+        return next(route for route in server.ROUTES.entries if route.path == path)
+
+    def _handler(self, request, executor):
+        handler = mock.Mock()
+        handler.request_json = request
+        handler.server.repo_root = ROOT
+        handler.server.mutations = executor
+        return handler
+
+    def test_a_settings_save_completes_while_a_create_is_held_open(self):
+        executor = mutations.MutationExecutor()
+        self.addCleanup(executor.close)
+        entered, release = threading.Event(), threading.Event()
+
+        def held_create(_repo, _name, _source=""):
+            entered.set()
+            release.wait(30)
+            return "create-timeout"
+
+        name = draft_support.draft_name("held-")
+        creator = self._handler({"draft": name, "source": "stances"}, executor)
+        with mock.patch.object(server, "_run_draft_create", side_effect=held_create), \
+                mock.patch.object(server.first_run, "clear_partial") as clear:
+            thread = threading.Thread(target=server._changes_create,
+                                      args=(creator, self._route(CREATE)))
+            thread.start()
+            try:
+                self.assertTrue(entered.wait(30), "the create never started")
+                saver = self._handler({"draft": draft_support.draft_name("absent-"), "base_revision": "r",
+                                       "idempotency_key": "k", "changes": {}}, executor)
+                finished = threading.Thread(target=server._configure_save,
+                                            args=(saver, self._route("/api/configure/save")))
+                finished.start()
+                finished.join(30)
+                self.assertFalse(finished.is_alive(), "the save waited behind the create")
+                status, payload = saver._json.call_args[0]
+                self.assertEqual((status, payload["saved"]), (200, False))
+                self.assertTrue(thread.is_alive())
+            finally:
+                release.set()
+                thread.join(30)
+        creator._error.assert_called_once_with(409, "create-timeout")
+        clear.assert_called_once_with(ROOT, name)
 
 
 if __name__ == "__main__":

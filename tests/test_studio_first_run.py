@@ -479,6 +479,16 @@ class FirstRunHandlerTests(unittest.TestCase):
         create.assert_not_called()
         handler._error.assert_called_once_with(409, "partial-draft-kept")
 
+    def test_a_create_in_progress_elsewhere_answers_busy_without_creating(self):
+        handler, _clear, create = self._start([first_run.BUSY])
+        create.assert_not_called()
+        handler._error.assert_called_once_with(429, "first_run_busy")
+
+    def test_start_runs_on_the_request_thread_not_the_mutation_executor(self):
+        handler, _clear, create = self._start([first_run.NOTHING, first_run.CLEARED])
+        create.assert_called_once()
+        handler.server.mutations.call.assert_not_called()
+
     def test_a_timeout_stops_the_whole_process_group_before_returning(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -588,6 +598,15 @@ class ClearPartialTests(unittest.TestCase):
 
         with mock.patch.object(drafts, "_git", side_effect=refuse_branch_delete):
             self.assertEqual(first_run.clear_partial(ROOT, name), first_run.FAILED)
+
+    def test_a_half_built_draft_is_left_alone_while_a_create_holds_the_lock(self):
+        name, path = self._leftover(lock=True)
+        with drafts.create_lock(ROOT, 1.0):
+            self.assertEqual(first_run.clear_partial(ROOT, name), first_run.BUSY)
+        self.assertTrue(path.exists())
+        self.assertTrue(draft_support.draft_branch_exists(name))
+        self.assertTrue(draft_support.draft_worktree_registered(name))
+        self.assertEqual(first_run.clear_partial(ROOT, name), first_run.CLEARED)
 
     def test_nothing_to_clear_is_a_no_op(self):
         self.assertEqual(first_run.clear_partial(ROOT, "first-run-" + uuid.uuid4().hex[:10]),

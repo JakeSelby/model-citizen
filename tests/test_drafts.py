@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from contextlib import redirect_stdout
 from io import StringIO
@@ -632,6 +633,56 @@ class DraftTests(unittest.TestCase):
             for candidate in admin.rglob("*"):
                 if candidate.is_file():
                     self.assertNotIn(private_config, candidate.read_bytes())
+
+    def test_the_create_lock_is_released_after_a_failed_create(self):
+        with mock.patch.object(drafts, "_atomic_json", side_effect=OSError("injected state failure")):
+            with self.assertRaises(drafts.DraftError):
+                self.create("failed")
+        with drafts.create_lock(self.repo, 0):
+            pass
+        self.assertEqual(self.create("failed")["name"], "failed")
+
+    def test_a_create_that_waits_out_the_lock_is_refused_busy(self):
+        with drafts.create_lock(self.repo, 0):
+            with self.assertRaises(drafts.DraftError) as refused:
+                drafts.create(self.repo, "waited", "installed", self.config,
+                              self.create_worktree, self.remove_worktree, lock_timeout=0.2)
+        self.assertEqual(refused.exception.code, "busy")
+        self.assertIn("another draft is being created", str(refused.exception))
+        self.assertNotIn("draft/waited", self.git("branch", "--format=%(refname:short)").stdout.split())
+
+    def test_two_creates_of_one_name_yield_one_draft_and_one_refusal(self):
+        entered, release = threading.Event(), threading.Event()
+        results = {}
+
+        def slow_worktree(repo, name, branch, base):
+            entered.set()
+            release.wait(30)
+            return self.create_worktree(repo, name, branch, base)
+
+        def run(label, make_worktree):
+            try:
+                results[label] = drafts.create(self.repo, "twin", "installed", self.config,
+                                               make_worktree, self.remove_worktree, lock_timeout=30)
+            except drafts.DraftError as exc:
+                results[label] = exc
+
+        first = threading.Thread(target=run, args=("first", slow_worktree))
+        first.start()
+        self.assertTrue(entered.wait(30), "the first create never started")
+        second = threading.Thread(target=run, args=("second", self.create_worktree))
+        second.start()
+        second.join(0.5)
+        # The second waits on the lock instead of racing the first's checkout.
+        self.assertTrue(second.is_alive())
+        release.set()
+        first.join(30)
+        second.join(30)
+        self.assertEqual(results["first"]["name"], "twin")
+        self.assertIsInstance(results["second"], drafts.DraftError)
+        self.assertEqual(results["second"].code, "create-failed")
+        self.assertEqual([item["name"] for item in drafts.list_drafts(self.repo)], ["twin"])
+        self.assertEqual(drafts.find(self.repo, "twin")[1]["draft_id"], results["first"]["draft_id"])
 
     def test_prunable_registered_worktree_does_not_break_valid_draft_lookup(self):
         created = self.create()

@@ -223,6 +223,35 @@ def request_lock(repo: Path, name: str, idempotency_key: str,
             fcntl.flock(stream, fcntl.LOCK_UN)
 
 
+CREATE_LOCK = "agent-harness-draft-create.lock"
+CREATE_LOCK_TIMEOUT = 60.0
+
+
+@contextlib.contextmanager
+def create_lock(repo: Path, timeout: float = CREATE_LOCK_TIMEOUT):
+    """The repository-wide create lock, in the git common directory so every checkout shares it.
+
+    It serializes a `draft create` against another and against the cleanup of a half-created
+    draft, which would otherwise remove a branch a create is still checking out.
+    """
+    path = _common_dir(repo) / CREATE_LOCK
+    deadline = time.monotonic() + timeout
+    with open(path, "a", encoding="utf-8") as stream:
+        while True:
+            try:
+                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError as exc:
+                if time.monotonic() >= deadline:
+                    raise DraftError("busy", "another draft is being created in this repository; "
+                                             "nothing was changed, try again in a moment") from exc
+                time.sleep(0.05)
+        try:
+            yield
+        finally:
+            fcntl.flock(stream, fcntl.LOCK_UN)
+
+
 def _snapshot(paths: Dict[str, Path], revision: str, config: Optional[bytes]) -> None:
     if config is None:
         return
@@ -237,12 +266,26 @@ def create(
     create_worktree: Callable[[Path, str, str, str], Path],
     cleanup_worktree: Callable[[Path, Path, str, str], None],
     source: str = "",
+    lock_timeout: float = CREATE_LOCK_TIMEOUT,
 ) -> Dict[str, Any]:
-    """Create a draft through the caller's managed-worktree primitive."""
+    """Create a draft through the caller's managed-worktree primitive, under the create lock."""
     if not NAME.fullmatch(name):
         raise DraftError("invalid-name", "draft name must use only letters, numbers, dots, underscores, and hyphens")
     if source and not SOURCE.fullmatch(source):
         raise DraftError("invalid-source", "a draft's source must be a lowercase Studio page name")
+    with create_lock(repo, lock_timeout):
+        return _create_locked(repo, name, base, config_path, create_worktree, cleanup_worktree, source)
+
+
+def _create_locked(
+    repo: Path,
+    name: str,
+    base: str,
+    config_path: Path,
+    create_worktree: Callable[[Path, str, str, str], Path],
+    cleanup_worktree: Callable[[Path, Path, str, str], None],
+    source: str,
+) -> Dict[str, Any]:
     config = config_path.read_bytes() if config_path.is_file() else None
     base_ref, base_revision = resolve_base(repo, base)
     worktree_name = "draft-" + name

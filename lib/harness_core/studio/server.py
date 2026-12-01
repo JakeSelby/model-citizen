@@ -2238,7 +2238,8 @@ def _first_run_status(handler: Handler, route: Route) -> None:
 
 
 def _first_run_error(handler: Handler, exc: "first_run.FirstRunError") -> None:
-    # Busy is the draft's writer lock held by a save's checks: the caller retries shortly.
+    # Busy is the draft's writer lock held by a save's checks, or the repository's create lock
+    # held by another create: the caller retries shortly.
     if exc.code == "busy":
         handler._error(429, "first_run_busy")
     else:
@@ -2290,6 +2291,8 @@ def _clear_partial_draft(repo_root: Path, name: str) -> None:
         raise first_run.FirstRunError("create-cleanup-failed", "a half-created draft could not be removed")
     if outcome == first_run.KEPT:
         raise first_run.FirstRunError("partial-draft-kept", "a leftover draft branch may hold work")
+    if outcome == first_run.BUSY:
+        raise first_run.FirstRunError("busy", "another draft is being created in this repository")
 
 
 def _first_run_start(handler: Handler, route: Route) -> None:
@@ -2310,8 +2313,10 @@ def _first_run_start(handler: Handler, route: Route) -> None:
             raise first_run.FirstRunError(failure, "the first-run draft could not be created")
         return first_run.status(handler.server.repo_root, name)
 
+    # On the request thread: a create can run for minutes and the serial mutation executor would
+    # hold every queued save behind it. The create lock serializes it against other creates.
     try:
-        payload = handler.server.mutations.call(start)
+        payload = start()
     except first_run.FirstRunError as exc:
         _first_run_error(handler, exc)
         return
@@ -2383,7 +2388,8 @@ def _changes_create(handler: Handler, route: Route) -> None:
             first_run.clear_partial(repo_root, name)
         return failure
 
-    failure = handler.server.mutations.call(create)
+    # On the request thread, as in `_first_run_start`.
+    failure = create()
     if failure:
         handler._error(409, failure)
         return
