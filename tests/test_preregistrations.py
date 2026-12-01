@@ -20,6 +20,8 @@ def findings(directory):
             found.append("%s: the file name does not start with its date" % name)
         for field in PROTOCOL.missing_fields(plan.read_text(encoding="utf-8")):
             found.append("%s: %s is unfilled or holds a <...> placeholder" % (name, field))
+        for problem in PROTOCOL.budget_problems(plan.read_text(encoding="utf-8")):
+            found.append("%s: %s" % (name, problem))
     return found
 
 
