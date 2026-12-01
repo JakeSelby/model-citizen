@@ -94,9 +94,11 @@ def preregistrations(repo: Path) -> Dict[str, Any]:
     question and how many dated deviations its log carries. Newest first."""
     directory = Path(repo) / PREREGISTRATION_DIR
     items = []
-    for path in sorted(directory.glob("*.md")) if directory.is_dir() else ():
+    # Nested plans count too: `scripts/experiment_protocol.py` accepts any plan below the directory.
+    for path in sorted(directory.rglob("*.md")) if directory.is_dir() else ():
         try:
-            items.append(_preregistration(path, PREREGISTRATION_DIR + "/" + path.name))
+            relative = path.relative_to(directory).as_posix()
+            items.append(_preregistration(path, PREREGISTRATION_DIR + "/" + relative))
         except OSError:
             continue
     items.sort(key=lambda item: (item["date"] or "", item["file"]), reverse=True)
@@ -164,6 +166,15 @@ def _side(row: Mapping[str, Any]) -> Dict[str, Any]:
     return side
 
 
+def _same_period(named: Mapping[str, Any], measured: Mapping[str, Any]) -> bool:
+    """Whether a measured row describes this named period. The two lists are read separately, so
+    a baseline recorded between the reads shifts one against the other."""
+    period = measured.get("period") or {}
+    return (measured.get("item_id", named["unit"]) == named["unit"]
+            and period.get("start", named["start"]) == named["start"]
+            and period.get("end", named.get("end")) == named.get("end"))
+
+
 def surface_boundaries(surface: str, *, days: int, home: Path,
                        now: Optional[dt.datetime] = None,
                        item: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -177,6 +188,8 @@ def surface_boundaries(surface: str, *, days: int, home: Path,
         if prev["unit"] != cur["unit"]:
             continue
         before, after = measured[index - 1], measured[index]
+        if not (_same_period(prev, before) and _same_period(cur, after)):
+            continue
         out.append({
             "id": "%s:%s:%s" % (surface, cur["unit"], cur["start"]),
             "surface": surface, "item_id": cur["unit"], "item_label": after["item_label"],
@@ -223,6 +236,11 @@ def _context_calls(home: Path, days: int,
     stays after it.
     """
     snap = transcripts.snapshot(home, days=days, now=now)
+    # The index picks transcripts by when they last changed, so one can hold calls from before
+    # the window: they still decide when its session reset, but only calls inside it are counted.
+    cutoff = (now or dt.datetime.now(dt.timezone.utc)) - dt.timedelta(days=days)
+    if cutoff.tzinfo is None:
+        cutoff = cutoff.replace(tzinfo=dt.timezone.utc)
     rows = sorted((call for session in snap.get("sessions") or []
                    for call in session.get("calls") or [] if not call.get("sidechain")),
                   key=lambda r: (str(r.get("session_id")), str(r.get("ts"))))
@@ -232,6 +250,9 @@ def _context_calls(home: Path, days: int,
         session_id = str(row.get("session_id"))
         if row.get("event") in RESET_EVENTS:
             reset[session_id] = True
+        at = periods.parse_ts(row.get("ts"))
+        if at is not None and at < cutoff:
+            continue
         out.append({"session_id": session_id, "ts": row.get("ts"),
                     "context_tokens": int(row.get("context_tokens") or 0),
                     "after_reset": reset.get(session_id, False)})
@@ -315,6 +336,11 @@ def ready_items(home: Path, *, now: Optional[dt.datetime] = None,
         if at is None or boundary["after"]["status"] != "measured":
             continue
         ready = at + dt.timedelta(days=periods.WINDOW_DAYS)
+        # A setting replaced before its window finished was never measured for the full window.
+        ended = (boundary["after"].get("period") or {}).get("end")
+        if ended is not None and (periods.parse_ts(ended) is None
+                                  or periods.parse_ts(ended) < ready):
+            continue
         if not now - dt.timedelta(days=READY_DAYS) <= ready <= now:
             continue
         items.append({
