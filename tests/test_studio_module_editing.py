@@ -108,6 +108,20 @@ class FakeHarness:
 
 
 class ModuleEditingTests(unittest.TestCase):
+    def test_the_workers_omitted_findings_count_survives_the_parent_cap(self):
+        found = [{"message": "finding %d" % index, "line": index, "severity": "error"}
+                 for index in range(module_evaluator.MAX_DIAGNOSTICS + 5)]
+        answer = json.dumps({"ok": True, "line_cap": 225, "token_cap": 3500,
+                             "diagnostics": module_evaluator.bounded_diagnostics(found)})
+        done = subprocess.CompletedProcess([], 0, stdout=answer, stderr="")
+        with tempfile.TemporaryDirectory() as candidate, \
+                mock.patch.object(module_editing.subprocess, "run", return_value=done):
+            result = module_editing._evaluate_candidate(
+                Path(candidate), {}, {"_relative": "rule.md", "kind": "rules", "name": "rule"},
+                {}, True)
+        self.assertEqual(len(result["diagnostics"]), module_evaluator.MAX_DIAGNOSTICS + 1)
+        self.assertTrue(result["diagnostics"][-1]["message"].startswith("5 more findings not shown"))
+
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)

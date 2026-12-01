@@ -221,6 +221,19 @@ class GraderAsks(Home):
                     self.assertEqual(decision, "deny", reason)
                     self.assertIn("as a plain command", reason)
 
+    def test_a_wrapper_never_hides_inline_shell_or_interpreter_text(self):
+        for command in ("env bash -c 'citizen draft apply tuning --revision abc'",
+                        "env -u HOME sh -c 'citizen runs replay start --request r.json'",
+                        "nohup bash -c 'citizen draft recover'",
+                        "FOO=1 bash -c 'citizen draft apply tuning --revision abc'",
+                        "env node -e \"require('child_process').execSync('citizen draft apply x')\""):
+            for mode in ("default", "auto"):
+                with self.subTest(command=command, mode=mode):
+                    decision, reason = self.bash(command, mode=mode)
+                    self.assertEqual(decision, "deny", reason)
+                    self.assertIn("as a plain command", reason)
+        self.assertIsNone(grader.cli_confirmation("env bash -c 'git status'", "default", SESSION))
+
     def test_free_commands_are_not_asked_about(self):
         for command in FREE:
             for mode in ("default", "auto"):

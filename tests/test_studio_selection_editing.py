@@ -136,6 +136,20 @@ class SelectionEditingTests(unittest.TestCase):
         self.assertIn("depends on roles/designer", result["error"])
         checkpoint.assert_not_called()
 
+    def test_a_config_set_that_times_out_is_a_selection_error_not_a_crash(self):
+        timeout = subprocess.TimeoutExpired(["citizen", "config", "set"], 120)
+        with mock.patch.object(selection_editing.drafts, "read_config", return_value=self.draft), \
+                mock.patch.object(selection_editing.drafts, "replay_config_request",
+                                  return_value=None), \
+                mock.patch.object(selection_editing.drafts, "checkpoint_config") as checkpoint, \
+                mock.patch.object(selection_editing.subprocess, "run", side_effect=timeout):
+            result = selection_editing.save(ROOT, "test", "a" * 40, "save-1", {"mode": "minimal"})
+            with self.assertRaisesRegex(selection_editing.SelectionEditError, "did not finish"):
+                selection_editing.candidate(ROOT, self.config, {"mode": "minimal"})
+        self.assertFalse(result["saved"])
+        self.assertEqual(result["error"], "citizen config set did not finish")
+        checkpoint.assert_not_called()
+
     def test_multi_field_dependency_repairs_are_applied_before_dependents(self):
         config = json.loads(json.dumps(self.config))
         config.setdefault("workflows", {})["build"] = "off"

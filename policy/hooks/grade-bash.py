@@ -205,11 +205,12 @@ CONFIRM_UNCLEAR = ("A Studio CLI spend or apply runs inside text this hook canno
                    " own.")
 
 
-def _cli_words(tokens, raw):
-    """The words after the program when `tokens` runs the Model Citizen CLI, else None.
+def _unwrapped(tokens, raw):
+    """`tokens` as the argv it runs: redirections, leading assignments and the wrappers in
+    `CLI_WRAPPERS` (with their options) dropped.
 
     Redirections are dropped, and so is a descriptor number the lexer split from its operator
-    when the raw text writes them together (`2>&1`), so the words are the argv the CLI sees."""
+    when the raw text writes them together (`2>&1`), so the words are the argv the program sees."""
     clean = []
     i = 0
     while i < len(tokens):
@@ -227,6 +228,12 @@ def _cli_words(tokens, raw):
         valued, clean = CLI_WRAPPERS[clean[0].rpartition("/")[2]], clean[1:]
         while clean and (clean[0].startswith("-") or ASSIGN_RE.match(clean[0])):
             clean = clean[2:] if clean[0] in valued else clean[1:]
+    return clean
+
+
+def _cli_words(tokens, raw):
+    """The words after the program when `tokens` runs the Model Citizen CLI, else None."""
+    clean = _unwrapped(tokens, raw)
     if not clean:
         return None
     program = clean[0].rpartition("/")[2]
@@ -278,6 +285,10 @@ def cli_spends(command, depth=0):
             found.append(words)
             continue
         head = tokens[0].rpartition("/")[2] if tokens else ""
+        # The program a wrapper such as `env` runs is read as if written first, alongside the
+        # literal first word, so a wrapper never hides a shell or an interpreter.
+        run = _unwrapped(tokens, command)
+        ran = run[0].rpartition("/")[2] if run else ""
         # The program as an argument of something this does not look through (a privilege or
         # timeout wrapper, `xargs`, `script`): the spend runs, but not as words an approval can name.
         if any(t.rpartition("/")[2] in CLI_PROGRAMS and needs_person(tokens[i + 1:])
@@ -286,13 +297,17 @@ def cli_spends(command, depth=0):
             continue
         # Program text another interpreter runs inline names the spend in its own syntax, which
         # is not read here: a mention of the CLI beside a spending word is enough to refuse it.
-        if (PYTHON_RE.match(head) or head in CLI_INTERPRETERS) and any(
+        if any(PYTHON_RE.match(h) or h in CLI_INTERPRETERS for h in (head, ran)) and any(
                 CLI_MENTION_RE.search(t) and SPEND_WORD_RE.search(t) for t in tokens[1:]):
             unclear = True
             continue
         inners = [tokens[tokens.index("-c") + 1]] if head in CLI_SHELLS and "-c" in tokens[1:-1] else []
+        if ran in CLI_SHELLS and "-c" in run[1:-1] and run[run.index("-c") + 1] not in inners:
+            inners.append(run[run.index("-c") + 1])
         if head == "eval":
             inners.append(" ".join(tokens[1:]))
+        elif ran == "eval":
+            inners.append(" ".join(run[1:]))
         inners.extend(SUBSTITUTION_RE.sub(" ; ", t) for t in tokens
                       if ("$(" in t or "`" in t) and CLI_MENTION_RE.search(t))
         for text in inners:

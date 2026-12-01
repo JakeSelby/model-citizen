@@ -746,6 +746,22 @@ class PlanningTests(unittest.TestCase):
             self.assertEqual(str(caught.exception), "another harness configuration operation is running")
 
 
+    def test_an_unwritable_holder_record_never_blocks_an_uncontended_lock(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            (directory / reconcile.HOLDER_FILE).mkdir()
+            for holder in (None, "citizen sync"):
+                with self.subTest(holder=holder):
+                    entered = []
+                    with reconcile.lock(directory, holder=holder):
+                        entered.append(True)
+                        with self.assertRaises(ValueError):
+                            with reconcile.lock(directory):
+                                pass
+                    self.assertEqual(entered, [True])
+                    self.assertIsNone(reconcile.lock_holder(directory))
+
+
 class RouteTests(unittest.TestCase):
     def test_apply_routes_name_their_cli_equivalents(self):
         routes = {route.path: route for route in server.ROUTES.entries}

@@ -39,6 +39,16 @@ class AttentionTests(unittest.TestCase):
         ids = [i["id"] for i in attention.queue(self.home)["items"]]
         self.assertEqual(ids, ["a:new-high", "a:old-high", "a:medium", "a:low"])
 
+    def test_newest_is_judged_by_instant_across_offsets_and_precision(self):
+        attention.register_attention("a", lambda home: [
+            item("a", "offset", at="2026-12-01T10:00:00+02:00"),
+            item("a", "utc", at="2026-12-01T09:00:00Z"),
+            item("a", "coarse", at="2026-12-01T09:00:00.5Z"),
+            item("a", "fine", at="2026-12-01T09:00:00.4999Z"),
+            item("a", "none", at=None)])
+        ids = [i["id"] for i in attention.queue(self.home)["items"]]
+        self.assertEqual(ids, ["a:coarse", "a:fine", "a:utc", "a:offset", "a:none"])
+
     def test_a_raising_source_is_an_error_and_the_rest_still_show(self):
         def broken(home):
             raise RuntimeError("boom")

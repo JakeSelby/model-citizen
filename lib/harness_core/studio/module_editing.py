@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from . import drafts, module_library, selection
-from .module_evaluator import bounded_diagnostics
+from .module_evaluator import MAX_DIAGNOSTICS, OMITTED, bounded_diagnostics
 
 
 SCHEMA_VERSION = 1
@@ -778,7 +778,13 @@ def _evaluate_candidate(candidate: Path, config: Mapping[str, Any], item: Dict[s
             # Older draft candidates do not expose cap fields in the worker response.
             result["caps"] = {"lines": 225, "tokens": 3500}
         raw = result.get("diagnostics")
-        result["diagnostics"] = bounded_diagnostics(raw if isinstance(raw, list) else [])
+        raw = raw if isinstance(raw, list) else []
+        # A worker list already capped ends in its own omitted-count line; keep that line rather
+        # than replace it with a count of one. Any longer list is capped here as before.
+        capped = (len(raw) == MAX_DIAGNOSTICS + 1 and isinstance(raw[-1], dict)
+                  and OMITTED.fullmatch(str(raw[-1].get("message", ""))) is not None)
+        result["diagnostics"] = bounded_diagnostics(
+            raw, MAX_DIAGNOSTICS + 1 if capped else MAX_DIAGNOSTICS)
         return result
     finally:
         if descriptor >= 0:

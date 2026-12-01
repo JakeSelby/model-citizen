@@ -54,6 +54,21 @@ class BudgetJudgingTests(unittest.TestCase):
         with self.assertRaises(KeyError):
             budgets.over_budget({"no.such_budget_ms": 1.0})
 
+    def test_single_and_double_quoted_assets_both_count(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dist = Path(tmp)
+            (dist / "assets").mkdir()
+            (dist / "assets" / "app.js").write_text("console.log(1)\n", encoding="utf-8")
+            (dist / "assets" / "app.css").write_text("body{color:red}\n" * 50, encoding="utf-8")
+            (dist / "index.html").write_text(
+                '<script type="module" src="/assets/app.js"></script>'
+                "<link rel='stylesheet' href='/assets/app.css'>", encoding="utf-8")
+            measured = budgets.bundle_sizes(dist)
+        self.assertGreater(measured["bundle.style_gzip_bytes"], 0)
+        self.assertGreater(measured["bundle.script_gzip_bytes"], 0)
+        self.assertEqual(measured["bundle.total_raw_bytes"], len("console.log(1)\n")
+                         + len("body{color:red}\n") * 50)
+
     def test_the_committed_bundle_fits_its_budgets(self):
         measured = budgets.bundle_sizes(REPO / "studio" / "dist")
         self.assertEqual(set(measured), {name for name in budgets.BUDGETS
