@@ -338,6 +338,17 @@ class ConfiguredHomeTests(unittest.TestCase):
         self.cli("config", "set", "stances.voice", "scannable")
         self.assertTrue(first_run.configured(self.home))
 
+    def test_init_reports_a_complete_config_when_its_first_run_record_cannot_be_written(self):
+        blocked = self.home / ".local" / "state"
+        blocked.parent.mkdir(parents=True)
+        blocked.write_text("not a directory\n", encoding="utf-8")
+        done = self.cli("init", "--yes", "--name", "Casey", "--role", "Developer")
+        self.assertIn("the config is complete, but the Studio's first-run record was not written",
+                      done.stdout)
+        self.assertIn("wrote ", done.stdout)
+        self.assertTrue(draft_apply.config_file(self.home).is_file())
+        self.assertTrue(first_run.configured(self.home))
+
     def test_a_configuration_with_no_init_record_or_an_unreadable_one_is_configured(self):
         config = draft_apply.config_file(self.home)
         config.parent.mkdir(parents=True)

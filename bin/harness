@@ -5045,8 +5045,16 @@ def unmark_init_default(cfg: Dict[str, Any], name: str) -> None:
 
 def record_init_written(cfg: Dict[str, Any]) -> None:
     """Keep what init wrote, so the Studio can tell a home nobody has configured yet from one
-    the user set up from the CLI (see `harness_core.studio.first_run.configured`)."""
-    write_json_atomic(state_dir() / studio_first_run.INIT_RECORD, cfg)
+    the user set up from the CLI (see `harness_core.studio.first_run.configured`).
+
+    The config is already written, so a failure here is reported, never raised: a retried init
+    would refuse the existing config, and without the record the Studio only treats the home as
+    configured, which it is."""
+    try:
+        write_json_atomic(state_dir() / studio_first_run.INIT_RECORD, cfg)
+    except OSError as exc:
+        say(f"note: the config is complete, but the Studio's first-run record was not written "
+            f"({exc}); the Studio will treat this home as already configured")
 
 
 def init_defaults(args: argparse.Namespace, path: Path) -> int:
