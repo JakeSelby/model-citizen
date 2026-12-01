@@ -99,8 +99,8 @@ a screen reader, and the screen reader column stays open until that pass is reco
 - The checks enforce the AA target floor of 24 px. The UX specification asks for 44 px at every
   width; links and buttons have a 44 px minimum height, but no check enforces 44 px yet.
 - One state is not audited: the draft-test plan, which needs a planned paired test.
-- The populated states are fixtures, not engine runs; the flows run against the real engine only in
-  `tests/test_e2e_studio_flows.py` and `tests/test_e2e_studio_journeys.py`, without the
+- The populated states are fixtures, not engine runs; the flows, journeys, click paths and refusals
+  run against the real engine in the `tests/test_e2e_studio_*.py` modules, without the
   accessibility rules.
 - A button that starts work is disabled while it runs, so focus returns to the document until the
   result arrives; `Tab` resumes from the same place and the result is announced, but only a
