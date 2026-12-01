@@ -10,6 +10,7 @@ import importlib.util
 import io
 import json
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -41,6 +42,23 @@ def _load_cli():
     module = importlib.util.module_from_spec(spec)
     loader.exec_module(module)
     return module
+
+
+def _running(pid):
+    """Whether `pid` is still running: an exited process its new parent has not yet reaped (a
+    zombie, which still answers signal 0) is not."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    stat = Path("/proc/%d/stat" % pid)
+    if stat.parent.is_dir():
+        try:
+            return stat.read_text().rpartition(")")[2].split()[0] != "Z"
+        except FileNotFoundError:
+            return False
+    shown = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True)
+    return shown.returncode == 0 and not shown.stdout.strip().startswith("Z")
 
 
 def _row(phase, draft, apply_id="a1", **extra):
@@ -169,13 +187,15 @@ class FirstRunDraftTests(unittest.TestCase):
                 home.env["PATH"] = str(bin_dir) + os.pathsep + home.env.get("PATH", "")
             before = first_run.status(ROOT, name, home.path)
             self.assertEqual(before["state"], "not-started")
-            created = home.cli("draft", "create", name, "--json", timeout=60)
-            self.assertEqual(created.returncode, 0, created.stderr or created.stdout)
+            # The cleanup scope opens before create: a create that times out can leave a branch
+            # or worktree, and a create that left nothing is a no-op to discard.
             try:
+                created = home.cli("draft", "create", name, "--json", timeout=60)
+                self.assertEqual(created.returncode, 0, created.stderr or created.stdout)
                 with mock.patch.dict(os.environ, home.env, clear=True):
                     yield name, json.loads(created.stdout)["revision"], home, Path(temporary)
             finally:
-                draft_support.discard_draft(self, name, home.env)
+                draft_support.discard_draft(self, name, home.env, missing_ok=True)
 
     def _choose(self, name, revision):
         """The guide's identity and preference steps, through the same draft cores."""
@@ -219,9 +239,13 @@ class FirstRunDraftTests(unittest.TestCase):
             self.assertEqual(sorted(keys), sorted([STANCE, "identity.name", "identity.role"]))
             self.assertEqual(status["commands"]["headless"][-2:], ["citizen sync", "citizen doctor"])
             twin = Home(base, "twin", self.initial)
-            for item in status["choices"]:
-                done = twin.cli("config", item["action"], item["key"],
-                                *(() if item["value"] is None else (item["value"],)))
+            # The displayed lines themselves, split as a shell would, so a lost quote fails here.
+            shown = status["commands"]["headless"][:-2]
+            self.assertEqual(len(shown), len(status["choices"]))
+            for line in shown:
+                argv = shlex.split(line)
+                self.assertEqual(argv[:2], ["citizen", "config"], line)
+                done = twin.cli(*argv[1:])
                 self.assertEqual(done.returncode, 0, done.stderr or done.stdout)
             reproduced = json.loads(twin.config.read_text(encoding="utf-8"))
             drafted = drafts.read_config(ROOT, name)
@@ -422,24 +446,25 @@ class FirstRunHandlerTests(unittest.TestCase):
         not_started = {"draft": {}, "state": "not-started"}
         with mock.patch.object(first_run, "status", return_value=not_started), \
                 mock.patch.object(first_run, "clear_partial", side_effect=cleared) as clear, \
-                mock.patch.object(server, "_run_draft_create", return_value=created):
+                mock.patch.object(server, "_run_draft_create", return_value=created) as create:
             server._first_run_start(handler, self._route("/api/first-run/start"))
-        return handler, clear
+        return handler, clear, create
 
     def test_a_timed_out_create_is_cleaned_up_before_and_after_and_reported(self):
-        handler, clear = self._start([first_run.NOTHING, first_run.CLEARED])
+        handler, clear, create = self._start([first_run.NOTHING, first_run.CLEARED])
         self.assertEqual(clear.call_count, 2)
+        create.assert_called_once()
         handler._error.assert_called_once_with(409, "create-timeout")
 
     def test_a_cleanup_that_fails_is_reported_honestly(self):
-        handler, _clear = self._start([first_run.NOTHING, first_run.FAILED])
+        handler, _clear, _create = self._start([first_run.NOTHING, first_run.FAILED])
         handler._error.assert_called_once_with(409, "create-cleanup-failed")
-        handler, _clear = self._start([first_run.FAILED])
+        handler, _clear, create = self._start([first_run.FAILED])
+        create.assert_not_called()
         handler._error.assert_called_once_with(409, "create-cleanup-failed")
 
     def test_a_leftover_that_may_hold_work_stops_start_without_creating(self):
-        with mock.patch.object(server, "_run_draft_create") as create:
-            handler, _clear = self._start([first_run.KEPT])
+        handler, _clear, create = self._start([first_run.KEPT])
         create.assert_not_called()
         handler._error.assert_called_once_with(409, "partial-draft-kept")
 
@@ -458,9 +483,7 @@ class FirstRunHandlerTests(unittest.TestCase):
                 self.assertEqual(server._run_draft_create(root, "first-run"), "create-timeout")
             grandchild = int(marker.read_text())
         for _ in range(50):
-            try:
-                os.kill(grandchild, 0)
-            except ProcessLookupError:
+            if not _running(grandchild):
                 break
             time.sleep(0.1)
         else:
@@ -473,14 +496,15 @@ class ClearPartialTests(unittest.TestCase):
     def _git(self, *args, **kwargs):
         return subprocess.run(["git", *args], capture_output=True, text=True, **kwargs)
 
-    def _leftover(self, temporary, commit=False, lock=False):
+    def _leftover(self, commit=False, lock=False):
         name = draft_support.draft_name("first-run-")
-        path = Path(temporary) / ("draft-" + name)
+        # Its own folder, removed after the worktree: Git removes a worktree only while it exists.
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        path = Path(temporary.name) / ("draft-" + name)
+        self.addCleanup(self._remove_leftover, name, path)
         self._git("-C", str(ROOT), "worktree", "add", "-q", "-b", "draft/" + name, str(path), "HEAD",
                   check=True)
-        self.addCleanup(self._git, "-C", str(ROOT), "branch", "-D", "draft/" + name)
-        self.addCleanup(self._git, "-C", str(ROOT), "worktree", "prune")
-        self.addCleanup(self._git, "-C", str(ROOT), "worktree", "unlock", str(path))
         if commit:
             self._git("-C", str(path), "-c", "user.name=t", "-c", "user.email=t" + "@" + "example.invalid",
                       "commit", "-q", "--allow-empty", "-m", "work", check=True)
@@ -489,31 +513,41 @@ class ClearPartialTests(unittest.TestCase):
             self._git("-C", str(ROOT), "worktree", "lock", "--reason", "initializing", str(path), check=True)
         return name, path
 
+    def _remove_leftover(self, name, path):
+        """Remove this fixture's own worktree and branch, and nothing else in the shared
+        repository (no `worktree prune`); a no-op when `clear_partial` already removed both."""
+        if draft_support.draft_worktree_registered(name):
+            # Twice forced: a worktree locked as initializing is removed too.
+            removed = self._git("-C", str(ROOT), "worktree", "remove", "--force", "--force", str(path))
+            self.assertEqual(removed.returncode, 0, removed.stderr)
+        if draft_support.draft_branch_exists(name):
+            deleted = self._git("-C", str(ROOT), "branch", "-D", "draft/" + name)
+            self.assertEqual(deleted.returncode, 0, deleted.stderr)
+        self.assertFalse(draft_support.draft_worktree_registered(name), "draft-%s survived cleanup" % name)
+        self.assertFalse(draft_support.draft_branch_exists(name), "draft/%s survived cleanup" % name)
+
     def test_a_branch_and_worktree_with_no_draft_state_are_removed(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            name, path = self._leftover(temporary)
-            self.assertEqual(first_run.clear_partial(ROOT, name), first_run.CLEARED)
-            self.assertFalse(draft_support.draft_branch_exists(name))
-            self.assertFalse(draft_support.draft_worktree_registered(name))
-            self.assertFalse(path.exists())
+        name, path = self._leftover()
+        self.assertEqual(first_run.clear_partial(ROOT, name), first_run.CLEARED)
+        self.assertFalse(draft_support.draft_branch_exists(name))
+        self.assertFalse(draft_support.draft_worktree_registered(name))
+        self.assertFalse(path.exists())
 
     def test_a_worktree_locked_as_initializing_is_removed_too(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            name, path = self._leftover(temporary, lock=True)
-            self.assertEqual(first_run.clear_partial(ROOT, name), first_run.CLEARED)
-            self.assertFalse(draft_support.draft_branch_exists(name))
-            self.assertFalse(path.exists())
+        name, path = self._leftover(lock=True)
+        self.assertEqual(first_run.clear_partial(ROOT, name), first_run.CLEARED)
+        self.assertFalse(draft_support.draft_branch_exists(name))
+        self.assertFalse(path.exists())
 
     def test_a_leftover_carrying_its_own_commit_is_kept(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            name, _path = self._leftover(temporary, commit=True)
-            self.assertEqual(first_run.clear_partial(ROOT, name), first_run.KEPT)
-            self.assertTrue(draft_support.draft_branch_exists(name))
+        name, _path = self._leftover(commit=True)
+        self.assertEqual(first_run.clear_partial(ROOT, name), first_run.KEPT)
+        self.assertTrue(draft_support.draft_branch_exists(name))
 
     def test_a_checked_out_leftover_holding_an_edit_or_a_new_file_is_kept(self):
         for edit in ("untracked", "tracked"):
-            with self.subTest(edit=edit), tempfile.TemporaryDirectory() as temporary:
-                name, path = self._leftover(temporary)
+            with self.subTest(edit=edit):
+                name, path = self._leftover()
                 if edit == "untracked":
                     (path / "note.txt").write_text("keep me\n", encoding="utf-8")
                 else:
@@ -525,26 +559,24 @@ class ClearPartialTests(unittest.TestCase):
                 self._git("-C", str(ROOT), "worktree", "remove", "--force", str(path))
 
     def test_a_leftover_whose_draft_state_cannot_be_read_is_never_removed(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            name, path = self._leftover(temporary)
-            with mock.patch.object(drafts, "_paths", side_effect=drafts.DraftError("git-failed", "x")):
-                self.assertEqual(first_run.clear_partial(ROOT, name), first_run.KEPT)
-            self.assertTrue(path.exists())
-            self.assertTrue(draft_support.draft_branch_exists(name))
-            self._git("-C", str(ROOT), "worktree", "remove", "--force", str(path))
+        name, path = self._leftover()
+        with mock.patch.object(drafts, "_paths", side_effect=drafts.DraftError("git-failed", "x")):
+            self.assertEqual(first_run.clear_partial(ROOT, name), first_run.KEPT)
+        self.assertTrue(path.exists())
+        self.assertTrue(draft_support.draft_branch_exists(name))
+        self._git("-C", str(ROOT), "worktree", "remove", "--force", str(path))
 
     def test_a_failed_branch_delete_is_reported_as_failed(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            name, _path = self._leftover(temporary)
-            real = drafts._git
+        name, _path = self._leftover()
+        real = drafts._git
 
-            def refuse_branch_delete(repo, *args, check=True):
-                if args[:2] == ("branch", "-D"):
-                    return subprocess.CompletedProcess(args, 1, "", "refused")
-                return real(repo, *args, check=check)
+        def refuse_branch_delete(repo, *args, check=True):
+            if args[:2] == ("branch", "-D"):
+                return subprocess.CompletedProcess(args, 1, "", "refused")
+            return real(repo, *args, check=check)
 
-            with mock.patch.object(drafts, "_git", side_effect=refuse_branch_delete):
-                self.assertEqual(first_run.clear_partial(ROOT, name), first_run.FAILED)
+        with mock.patch.object(drafts, "_git", side_effect=refuse_branch_delete):
+            self.assertEqual(first_run.clear_partial(ROOT, name), first_run.FAILED)
 
     def test_nothing_to_clear_is_a_no_op(self):
         self.assertEqual(first_run.clear_partial(ROOT, "first-run-" + uuid.uuid4().hex[:10]),
@@ -571,14 +603,26 @@ class PointersTests(unittest.TestCase):
             home = Path(temporary) / "home"
             home.mkdir()
             checkout = home / "repos" / "agent-harness"
+            # `init --yes` asks `gh api user` for a handle; a stand-in that records the ask and
+            # fails keeps the run off the GitHub API whatever the developer's login.
+            tools = Path(temporary) / "tools"
+            tools.mkdir()
+            asked = Path(temporary) / "gh-asked"
+            (tools / "gh").write_text("#!/bin/sh\necho \"$*\" >> %s\nexit 1\n" % shlex.quote(str(asked)),
+                                      encoding="utf-8")
+            (tools / "gh").chmod(0o755)
             env = without_harness_vars()
             env.pop("HARNESS_QUIET", None)
+            for token in ("GH_TOKEN", "GITHUB_TOKEN"):
+                env.pop(token, None)
             env.update({"HOME": str(home), "HARNESS_HOME": str(home), "HARNESS_CHECKOUT": str(checkout),
                         "HARNESS_REPO_URL": str(source), "HARNESS_INSTALL_NO_HOMEBREW": "1",
-                        "HARNESS_INSTALL_NO_APPS": "1"})
+                        "HARNESS_INSTALL_NO_APPS": "1",
+                        "PATH": str(tools) + os.pathsep + env.get("PATH", "")})
             done = subprocess.run(["/bin/sh", str(ROOT / "scripts" / "install.sh")], capture_output=True,
                                   text=True, cwd=temporary, env=env, timeout=600)
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            self.assertIn("api user", asked.read_text(encoding="utf-8"))
         self.assertEqual(done.stdout.count("citizen studio"), 1, done.stdout)
         last = done.stdout.rstrip().splitlines()[-1]
         self.assertTrue(last.startswith("After install,"), last)
