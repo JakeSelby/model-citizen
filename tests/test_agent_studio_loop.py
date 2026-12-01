@@ -162,6 +162,12 @@ class CommandShapeTests(unittest.TestCase):
                 self.assertEqual((code, status), (0, 200))
                 self.assertEqual(_stable(printed), _stable(sent))
 
+    def test_a_get_route_without_query_fields_refuses_any_as_http_does(self):
+        self.assertEqual(self.route("GET", "/api/runs/replay/catalog", {"days": "30"}),
+                         (400, {"error": "invalid_request"}))
+        status, _sent = self.route("GET", "/api/runs/replay/catalog", {})
+        self.assertEqual(status, 200)
+
     def test_doctor_json_is_the_overview_the_studio_shows(self):
         code, printed = self.cli("doctor", "--json")
         self.assertEqual(code, 0)

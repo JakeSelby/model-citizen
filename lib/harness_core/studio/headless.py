@@ -132,10 +132,12 @@ def call_route(repo_root: Path, state_directory: Path, method: str, path: str,
     try:
         handler = _Handler(server, request or {})
         try:
-            if route.query:
-                # A GET route's query string arrives as the request's fields.
+            if route.method == "GET":
+                # A GET route's query string arrives as the request's fields; a route that
+                # declares none refuses any, as its HTTP form refuses a query string.
                 if set(request or {}) - set(route.query):
                     return 400, {"error": "invalid_request"}
+            if route.query:
                 handler.request_query = {name: str(value)
                                          for name, value in (request or {}).items()}
             route.handler(handler, route)
