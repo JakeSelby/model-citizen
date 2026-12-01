@@ -4,7 +4,7 @@
   "native_type_projection": "labels-only",
   "generated_at": "2026-09-22",
   "next_ids": {
-    "bug": 193,
+    "bug": 206,
     "chore": 117,
     "decision": 15,
     "epic": 30,
@@ -10046,6 +10046,19 @@
       "artifact_path": "_bmad-output/implementation-artifacts/AH-C116.md",
       "parent_bmad_id": null,
       "parent_github_number": null,
+      "lifecycle": "active",
+      "provenance": "authored"
+    },
+    {
+      "bmad_id": "AH-B205",
+      "github_number": 1399,
+      "github_url": "https://github.com/JakeSelby/model-citizen/issues/1399",
+      "title": "A draft test start that fails after its run is queued releases the registration",
+      "type": "bug",
+      "native_type": "Bug",
+      "artifact_path": "_bmad-output/implementation-artifacts/AH-B205.md",
+      "parent_bmad_id": "AH-E023",
+      "parent_github_number": 956,
       "lifecycle": "active",
       "provenance": "authored"
     }
