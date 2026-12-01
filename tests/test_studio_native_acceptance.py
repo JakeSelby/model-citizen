@@ -192,6 +192,7 @@ class StudioNativeAcceptanceTests(unittest.TestCase):
             self.line("installation", "failed", "latest", seconds=3.5, sessions=2,
                       spend_usd=0.12),
             self.line("stance-switch", "passed", "wrong commit", source_commit="b" * 40),
+            self.line("stance-switch", "passed", "wrong client", client="codex-cli"),
             self.line("cost-posture", "passed", "wrong model", model_run="other"),
         ]
         snapshot = studio_native.progress_snapshot(
