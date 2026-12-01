@@ -188,12 +188,19 @@ except OSError:
                 prefix = targets._sync_command()[:-len(command)]
             except targets.TargetError:
                 return
+            # A host that cannot create the namespace refuses every sync (the build fails closed),
+            # so only a host where the wrapper itself runs can show what happens inside it.
+            capable = subprocess.run(prefix + [sys.executable, "-c", "raise SystemExit(7)"],
+                                     capture_output=True, check=False)
+            if capable.returncode != 7:
+                return
             probe = subprocess.run(prefix + [sys.executable, "-c", (
                 "import socket,sys; s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); "
                 "\ntry: s.sendto(b'x',('127.0.0.1',9))"
                 "\nexcept OSError: sys.exit(0)"
                 "\nsys.exit(42)")], capture_output=True, check=False)
             self.assertNotEqual(probe.returncode, 42, "raw socket escaped the network namespace")
+            self.assertEqual(probe.returncode, 0, probe.stderr)
 
     def test_dirty_managed_worktree_becomes_a_snapshot_without_changing_the_worktree(self):
         worktree = self.root / "managed"
