@@ -31,6 +31,14 @@ real work. The rules are hand-written because axe-core is MPL-2.0 and the reposi
 dependency. The `studio-e2e` workflow runs the module with `STUDIO_E2E=1`, so a runner without
 Chrome fails it instead of skipping it; the plain unit-suite run reaches it wherever Chrome exists.
 
+Two platform-only checks follow the same pattern. With `STUDIO_NETNS=1`, a Linux host that cannot
+run the target sync's network-namespace probe fails it instead of skipping; the `test` job in
+`ci.yml` sets it (`STUDIO_NETNS=1 python3 -m unittest test_studio_targets` from `tests/`). With
+`STUDIO_HELPER_BUILD=1`, the real presence helper build compiles and signs the helper, and fails on
+a host that is not macOS with the developer tools; without it the build is skipped everywhere. The
+macOS leg of `studio-qualification` runs it (`STUDIO_HELPER_BUILD=1 python3 -m unittest
+test_presence_helper.RealBuild` from `tests/`).
+
 | Rule | Success criterion |
 |---|---|
 | Page scrolls sideways at 320 px; the widest offending element is named | 1.4.10 Reflow |
