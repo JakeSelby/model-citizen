@@ -167,6 +167,17 @@ class ModuleEditorBrowserTests(unittest.TestCase):
         self.devtools.call("Emulation.setDeviceMetricsOverride", {
             "width": 320, "height": 900, "deviceScaleFactor": 1, "mobile": False,
         })
+        self.devtools.call("Page.addScriptToEvaluateOnNewDocument", {"source": """
+            globalThis.__moduleCalls = [];
+            const originalFetch = globalThis.fetch.bind(globalThis);
+            globalThis.fetch = (input, init = {}) => {
+              const url = typeof input === 'string' ? input : input.url;
+              if (url.includes('/api/configure/module/save')) {
+                globalThis.__moduleCalls.push({kind: 'save'});
+              }
+              return originalFetch(input, init);
+            };
+        """})
         self.devtools.call("Page.navigate", {"url": self.started["url"] + "#/changes"})
         self.devtools.call("Page.bringToFront")
         self._wait_for_shell()
@@ -243,6 +254,9 @@ class ModuleEditorBrowserTests(unittest.TestCase):
             "windowsVirtualKeyCode": 83,
         })
         time.sleep(0.3)
+        self.assertEqual(self.devtools.evaluate(
+            "__moduleCalls.filter(call => call.kind === 'save').length"
+        ), 0)
         self.assertIn(secret, self.devtools.evaluate("document.querySelector('.cm-content').textContent"))
         self.assertLessEqual(self.devtools.evaluate("document.documentElement.scrollWidth"), 320)
         worktree, state = drafts.find(browser_support.REPO, self.draft)
