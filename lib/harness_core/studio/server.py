@@ -276,6 +276,17 @@ class Server(ThreadingHTTPServer):
         super().server_close()
 
 
+def _same(supplied: Optional[str], expected: str) -> bool:
+    """Constant-time equality for a header; a non-ASCII value, which `compare_digest` raises on
+    rather than refusing, never matches."""
+    return (isinstance(supplied, str) and bool(supplied) and supplied.isascii()
+            and hmac.compare_digest(supplied, expected))
+
+
+def _ascii_or_none(value: Optional[str]) -> Optional[str]:
+    return value if isinstance(value, str) and value.isascii() else None
+
+
 class Handler(BaseHTTPRequestHandler):
     server: Server
 
@@ -285,7 +296,7 @@ class Handler(BaseHTTPRequestHandler):
     def _control_authorized(self) -> bool:
         supplied = self.headers.get("Authorization", "")
         expected = "Bearer " + self.server.control_credential
-        return hmac.compare_digest(supplied, expected)
+        return _same(supplied, expected)
 
     def _send(self, code: int, body: bytes, content_type: str,
               extra_headers: Tuple[Tuple[str, str], ...] = (),
@@ -335,7 +346,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _host_allowed(self) -> bool:
         supplied = self.headers.get("Host")
-        return bool(supplied) and hmac.compare_digest(str(supplied), self.server.host)
+        return _same(supplied, self.server.host)
 
     def _dispatch(self) -> None:
         if not self._host_allowed():
@@ -355,9 +366,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if self.command not in ("GET", "HEAD"):
                 origin = self.headers.get("Origin")
-                if (not origin or not hmac.compare_digest(origin, self.server.sessions.origin)
+                if (not _same(origin, self.server.sessions.origin)
                         or not self.server.sessions.csrf_matches(
-                            session, self.headers.get("X-Studio-CSRF"))):
+                            session, _ascii_or_none(self.headers.get("X-Studio-CSRF")))):
                     self._error(403, "request_refused")
                     return
         if route is None:
@@ -3006,14 +3017,21 @@ def run(static_root: Path, store: Store, requested_port: int,
         except StopRequested:
             pass
     finally:
-        for signum, handler in old_handlers.items():
-            signal.signal(signum, handler)
-        if server is not None:
-            for form_name in server.sessions.pending_forms():
-                store.remove_private(form_name)
-            server.server_close()
-        store.remove()
-        os.close(lock)
+        # Each step runs even when one before it raises, so the instance lock is always freed.
+        try:
+            for signum, handler in old_handlers.items():
+                signal.signal(signum, handler)
+            if server is not None:
+                try:
+                    for form_name in server.sessions.pending_forms():
+                        store.remove_private(form_name)
+                finally:
+                    server.server_close()
+        finally:
+            try:
+                store.remove()
+            finally:
+                os.close(lock)
 
 
 def public_result(record: Dict[str, object], requested_port: int = 0,
