@@ -6311,6 +6311,17 @@ def settled_cost(row: Dict[str, Any], table: Dict[str, Dict[str, Any]],
     return cost
 
 
+def settled_group_costs(group: List[Dict[str, Any]],
+                        table: Dict[str, Dict[str, Any]]) -> List[Optional[float]]:
+    """`row_cost` for each row of a group whose public dollar figure is withheld when any row is
+    unpriced: the entries read count for `price_as_of` only when every row priced."""
+    costs = [row_cost(row, table) for row in group]
+    settle = getattr(table, "settle", None)
+    if settle is not None:
+        settle(all(cost is not None for cost in costs))
+    return costs
+
+
 def report_prices(cfg: Optional[Dict[str, Any]] = None) -> UsedPrices:
     """`load_prices`, wrapped so the report can say which dated entries priced it."""
     cfg = load_config() if cfg is None else cfg
@@ -6462,7 +6473,7 @@ def provider_report(rows: List[Dict[str, Any]], days: int,
     groups = []
     for key in sorted(grouped):
         group = grouped[key]
-        costs = [settled_cost(r, table) for r in group]
+        costs = settled_group_costs(group, table)
         inputs = [usage_count(row.get("input")) for row in group]
         known_inputs = [value for value in inputs if value is not None]
         unpriced += sum(1 for cost in costs if cost is None)
@@ -6574,7 +6585,7 @@ def role_report(rows: List[Dict[str, Any]], days: int,
         output = sorted(value for value in (usage_count(r.get("output")) for r in group)
                         if value is not None)
         tools = sorted(int(r["tool_calls"]) for r in group if isinstance(r.get("tool_calls"), int))
-        costs = [settled_cost(r, table) for r in group]
+        costs = settled_group_costs(group, table)
         unpriced += sum(1 for cost in costs if cost is None)
         usd = sorted(cost for cost in costs if cost is not None)
         groups.append({

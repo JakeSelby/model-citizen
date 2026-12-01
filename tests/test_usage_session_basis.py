@@ -125,6 +125,26 @@ class SessionGroupingAndBasisTests(unittest.TestCase):
         self.assertIsNone(names["p-1"])
         self.assertEqual(data["price_as_of"], "2026-09-15")
 
+    def test_a_group_that_withholds_its_dollars_dates_nothing(self):
+        call = {"kind": harness.decision_ledger.KIND, "point": "grade-bash", "mode": "ask",
+                "input": 10, "output": 5, "cache_read": 0, "cache_write": 0, "ended": NOW,
+                "status": "ok", "ms": 12}
+        mixed = [dict(call, model="model-a"), dict(call, model="unlisted-model")]
+        data = self.document(mixed, by="provider")
+        self.assertIsNone(data["groups"][0]["usd"])
+        self.assertIsNone(data["price_as_of"])
+        # Another group that does publish dollars still dates the report by its own entry.
+        published = dict(call, point="other", model="model-b")
+        self.assertEqual(self.document(mixed + [published], by="provider")["price_as_of"],
+                         "2026-09-15")
+
+        worker = row(kind="worker", agent_type="reviewer", model="model-a", models=None)
+        unpriced = row(kind="worker", agent_type="reviewer", model="unlisted-model",
+                       models=["unlisted-model"])
+        roles = self.document([worker, unpriced], by="role")
+        self.assertEqual(roles["groups"][0]["usd"], {"p50": None, "p75": None})
+        self.assertIsNone(roles["price_as_of"])
+
     def test_studio_run_spend_is_reported_under_its_own_basis(self):
         studio = {"kind": "studio_run", "runtime": "studio", "run_id": "run-1",
                   "spend_usd": 0.5, "ended": NOW}
