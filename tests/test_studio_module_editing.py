@@ -787,6 +787,20 @@ class ModuleEditingTests(unittest.TestCase):
         self.assertEqual(len(claude["text"]), module_editing.MAX_PROJECTION_CHARS)
         self.assertTrue(claude["truncated"])
 
+    def _await(self, predicate, what, timeout=2):
+        deadline = time.monotonic() + timeout
+        while not predicate():
+            if time.monotonic() > deadline:
+                self.fail("timed out waiting for " + what)
+            time.sleep(0.005)
+
+    def _await_waiter(self, name):
+        def queued():
+            with module_editing._PREVIEW_GUARD:
+                state = module_editing._PREVIEW_STATES.get(name)
+                return state is not None and state.users == 2 and state.pending is not None
+        self._await(queued, "the second preview to queue behind the first")
+
     def test_latest_preview_supersedes_the_queued_request_and_cleans_registry(self):
         started = threading.Event()
         release = threading.Event()
@@ -813,9 +827,9 @@ class ModuleEditingTests(unittest.TestCase):
         threads[0].start()
         self.assertTrue(started.wait(2))
         threads[1].start()
-        time.sleep(0.05)
+        self._await_waiter("bounded")
         threads[2].start()
-        time.sleep(0.05)
+        self._await(lambda: "second" in results, "the third preview to supersede the second")
         release.set()
         for thread in threads:
             thread.join(5)
@@ -853,9 +867,9 @@ class ModuleEditingTests(unittest.TestCase):
             threads[0].start()
             self.assertTrue(started.wait(2))
             threads[1].start()
-            time.sleep(0.05)
+            self._await_waiter("public-bounded")
             threads[2].start()
-            time.sleep(0.05)
+            self._await(lambda: "second" in results, "the third preview to supersede the second")
             release.set()
             for thread in threads:
                 thread.join(5)
