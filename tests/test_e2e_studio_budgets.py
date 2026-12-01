@@ -117,10 +117,21 @@ class LiveBudgetTests(support.StudioE2E):
         self.devtools.call("Network.setCacheDisabled", {"cacheDisabled": True})
         self.devtools.call("Page.addScriptToEvaluateOnNewDocument", {"source": """
             globalThis.__shellAt = null;
+            // Inserting the shell is not painting it: stamp the time once the frame that
+            // carries the shell has been presented, after the next animation frame's paint.
             new MutationObserver((_, observer) => {
               if (document.querySelector('.studio-frame')) {
-                globalThis.__shellAt = performance.now();
                 observer.disconnect();
+                requestAnimationFrame(() => {
+                  const channel = new MessageChannel();
+                  channel.port1.onmessage = () => {
+                    const frame = document.querySelector('.studio-frame');
+                    if (frame && frame.getClientRects().length > 0) {
+                      globalThis.__shellAt = performance.now();
+                    }
+                  };
+                  channel.port2.postMessage(null);
+                });
               }
             }).observe(document, { childList: true, subtree: true });
         """})
