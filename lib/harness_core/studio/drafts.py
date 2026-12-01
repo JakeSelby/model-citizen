@@ -311,14 +311,37 @@ def _state_path(worktree: Path) -> Optional[Path]:
         raise
 
 
+def _marker_admin_dir(worktree: Path) -> Optional[Path]:
+    """A worktree's git directory read from its `.git` entry without running git, or None when
+    that cannot be told this way (the entry is missing or malformed, or `GIT_DIR` overrides it)."""
+    if os.environ.get("GIT_DIR"):
+        return None
+    marker = worktree / ".git"
+    try:
+        if marker.is_dir():
+            return marker.resolve()
+        first = marker.read_text(encoding="utf-8").splitlines()[0]
+    except (OSError, UnicodeError, IndexError):
+        return None
+    if not first.startswith("gitdir: ") or not first[8:].strip():
+        return None
+    path = Path(first[8:].strip())
+    return (path if path.is_absolute() else worktree / path).resolve()
+
+
 def _draft_worktrees(repo: Path) -> Iterable[Path]:
     """Yield registered worktrees holding draft state, skipping any removed mid-scan.
 
     Other sessions add and remove worktrees of a shared repository at any time, so one listed a
     moment ago can be gone before its git directory resolves; only that failure is skipped. A
-    checkout that still exists and cannot be read is an error.
+    checkout that still exists and cannot be read is an error. A repository can hold hundreds of
+    worktrees that are not drafts, so one whose `.git` entry shows it has no draft state is passed
+    over without a git process; every candidate is still resolved through git.
     """
     for worktree in _registered_worktrees(repo):
+        admin = _marker_admin_dir(worktree)
+        if admin is not None and admin.is_dir() and not (admin / STATE_DIR / "state.json").is_file():
+            continue
         state_path = _state_path(worktree)
         if state_path is not None and state_path.is_file():
             yield worktree
