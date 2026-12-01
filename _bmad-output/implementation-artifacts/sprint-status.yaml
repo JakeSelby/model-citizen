@@ -604,6 +604,7 @@ development_status:
   ah-b187-fix-pricing-sonnet-5-5-cache-read-rate-and: ready-for-dev
   ah-b188-fix-usage-price-worker-rows-recorded-under-a: ready-for-dev
   ah-b189-fix-workers-codex-role-workers-record-no-token: ready-for-dev
+  ah-b192-ci-test-and-test-py39-fail-because-ubuntu-latest: ready-for-dev
   ah-c001-refactor-rules-cap-always-loaded-context-at-200: done
   ah-c002-docs-positioning-line-comparison-rows-and: done
   ah-c003-docs-no-prerequisites-no-platform-statement-and: done
@@ -678,6 +679,8 @@ development_status:
   ah-c111-qualify-and-publish-v0-15-0: ready-for-dev
   ah-c112-reopen-the-freeze-record-after-v0-15-0: ready-for-dev
   ah-c113-file-the-studio-redesign-epic-spike-and-stories: ready-for-dev
+  ah-c114-record-fleet-orchestration-as-the-delivery-after: ready-for-dev
+  ah-c115-reword-field-scan-7-now-that-fleet-orchestration: ready-for-dev
   ah-c116-land-the-citizen-studio-on-main-for-v0-16-0: ready-for-dev
   ah-d001-docs-bmad-decide-the-builder-routing-follow-up: done
   ah-d003-decide-whether-the-credential-probe-names-the: done
