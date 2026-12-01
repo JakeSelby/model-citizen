@@ -405,9 +405,9 @@ threading.Thread.start = _start_attributed
 _test_run = unittest.TestCase.run
 
 
-def _settle(test_id=None):
-    """The unsettled rows `test_id` owns, and those whose owner has finished, now settled. A row
-    owned by a running test, or by no test, waits."""
+def _settle(test_id=None, settle=True):
+    """The unsettled rows `test_id` owns, and those whose owner has finished, settled unless
+    `settle` is false. A row owned by a running test, or by no test, waits."""
     own, orphans = [], []
     for row in list(STUDIO_HOME_TOUCHES):
         owner = row[3]
@@ -417,8 +417,17 @@ def _settle(test_id=None):
             own.append(row)
         elif owner in _finished and owner not in _running:
             orphans.append(row)
-    _settled.update((id(row), row) for row in own + orphans)
+    if settle:
+        _settled.update((id(row), row) for row in own + orphans)
     return own, orphans
+
+
+def _reown(rows, owner):
+    """Hand `rows` to `owner`, in place, so every slice of the list stays where it was."""
+    moved = {id(row) for row in rows}
+    for index, row in enumerate(list(STUDIO_HOME_TOUCHES)):
+        if id(row) in moved:
+            STUDIO_HOME_TOUCHES[index] = row[:3] + (owner,)
 
 
 def _fail(result, test, message):
@@ -465,7 +474,12 @@ def _run_guarded(self, result=None):
         _finished.add(test_id)
     module = sys.modules.get(type(self).__module__)
     source = os.path.basename(getattr(module, "__file__", "") or "")
-    own, orphans = _settle(test_id)
+    # A test run inside another reports to its own result, which the enclosing test may discard,
+    # so it settles nothing: its rows pass to the enclosing test, and a late read stays for it.
+    enclosing = tests[-1] if tests else None
+    own, orphans = _settle(test_id, settle=enclosing is None)
+    if enclosing is not None:
+        _reown(own, enclosing)
     if result is None:
         return result
     found = sorted({row[:3] for row in own})
@@ -482,8 +496,9 @@ _stop_test_run = unittest.TestResult.stopTestRun
 
 
 def _stop_guarded(self):
-    """End of the run: a late read no test followed fails here, naming its owner."""
-    _own, orphans = _settle()
+    """End of the run: a late read no test followed fails here, naming its owner. A result
+    stopped while a test is running belongs to a nested run, so it reports and settles nothing."""
+    _own, orphans = _settle(settle=not _running)
     if orphans:
         _fail(self, _AfterTheRun(), _late_message(orphans))
     return _stop_test_run(self)

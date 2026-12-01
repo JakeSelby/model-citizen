@@ -78,6 +78,39 @@ class LateTouchTests(unittest.TestCase):
         self.assertEqual(len(result.failures), 1)
         self.assertIn(starter.id(), result.failures[0][1])
 
+    def test_a_read_inside_a_nested_test_still_fails_the_enclosing_test(self):
+        class Inner(unittest.TestCase):
+            def test_inner(self):
+                os.listdir(isolation.REAL_HOME)
+
+        class Outer(unittest.TestCase):
+            def test_outer(self):
+                unittest.TestSuite([Inner("test_inner")]).run(unittest.TestResult())
+
+        Inner.__module__ = Outer.__module__ = __name__  # Studio test modules, as the guard reads it
+        outer = Outer("test_outer")
+        result = unittest.TestResult()
+        unittest.TestSuite([outer]).run(result)
+        self.assertEqual([test.id() for test, _ in result.failures], [outer.id()])
+        self.assertIn(os.path.realpath(isolation.REAL_HOME), result.failures[0][1])
+
+    def test_a_late_read_seen_by_a_nested_test_still_fails_the_enclosing_test(self):
+        starter, follower = self.starter(), self.follower()
+        inner_result = unittest.TestResult()
+
+        class Outer(unittest.TestCase):
+            def test_outer(self):
+                unittest.TestSuite([follower]).run(inner_result)
+
+        Outer.__module__ = "unrelated_tests"
+        outer = Outer("test_outer")
+        result = unittest.TestResult()
+        unittest.TestSuite([starter, outer]).run(result)
+        self.assertEqual(len(inner_result.failures), 1)
+        self.assertIn(starter.id(), inner_result.failures[0][1])
+        self.assertEqual([test.id() for test, _ in result.failures], [outer.id()])
+        self.assertIn(starter.id(), result.failures[0][1])
+
     def test_a_row_carries_the_id_of_the_test_that_owns_it(self):
         os.listdir(isolation.REAL_HOME)
         rows = isolation.STUDIO_HOME_TOUCHES[self.before:]
