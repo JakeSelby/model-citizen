@@ -165,6 +165,53 @@ class SpendCapChargeTests(unittest.TestCase):
         final = self.assert_charged(run_id, "failed")
         self.assertIn("suite process identity could not be established", final["reason"])
 
+    def test_a_worker_failure_after_the_command_started_charges_its_cap(self):
+        run_id = self.created()
+        self.running(run_id, self.gone(), self.gone())
+        self.supervisor.fail(run_id, "run worker failed: fixture")
+        final = self.assert_charged(run_id, "failed")
+        self.assertTrue(final["reason"].startswith("run worker failed: fixture; "))
+        rows = [json.loads(line) for line in
+                (self.root / "usage.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([(row["run_id"], row["spend_usd"], row["spend_basis"]) for row in rows],
+                         [(run_id, 1.0, "cap")])
+
+    def test_a_worker_failure_after_the_command_started_keeps_a_readable_result(self):
+        run_id = self.created()
+        self.running(run_id, self.gone(), self.gone())
+        self.report(run_id, 0.25)
+        self.supervisor.fail(run_id, "run worker failed: fixture")
+        final = self.supervisor.show(run_id)
+        self.assertEqual((final["status"], final["spend_actual"], final["usage_ledger_state"]),
+                         ("failed", 0.25, "recorded"))
+        self.assertNotIn("spend_basis", final)
+
+    def test_a_worker_failure_before_the_command_started_charges_nothing(self):
+        run_id = self.created()
+        self.running(run_id, self.gone(), None, started=False)
+        self.supervisor.fail(run_id, "run worker failed: fixture")
+        final = self.supervisor.show(run_id)
+        self.assertEqual(final["status"], "failed")
+        for name in ("spend_actual", "spend_basis", "usage_ledger_state"):
+            self.assertNotIn(name, final)
+        self.assertFalse((self.root / "usage.jsonl").exists())
+
+    def test_a_worker_failure_with_a_live_group_charges_once_at_release(self):
+        run_id = self.created()
+        process, identity = self.process()
+        self.running(run_id, self.gone(), (process.pid, identity))
+        self.supervisor.fail(run_id, "run worker failed: fixture")
+        held = self.supervisor.show(run_id)
+        self.assertEqual((held["status"], held["capacity_reserved"]), ("orphaned", True))
+        self.assertNotIn("spend_actual", held)
+        self.assertTrue(runs.terminate_owned_group(process.pid, process=process))
+        self.supervisor.reconcile_and_drain()
+        self.supervisor.reconcile_and_drain()
+        final = self.assert_charged(run_id, "orphaned")
+        self.assertEqual(final["reason"].count("spend assumed"), 1)
+        rows = (self.root / "usage.jsonl").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(rows), 1)
+
     def test_the_spend_basis_is_only_cap_and_only_beside_actual_paid_spend(self):
         run_id = self.created()
         self.running(run_id, self.gone(), self.gone())

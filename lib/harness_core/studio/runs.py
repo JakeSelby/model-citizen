@@ -1827,10 +1827,12 @@ class RunSupervisor:
         record["usage_ledger_state"] = "pending"
 
     def fail(self, run_id: str, reason: str, admission_token: Optional[str] = None) -> None:
-        """Record a pre-launch worker failure and release its slot to the FIFO queue.
+        """Record a worker failure and release its slot to the FIFO queue.
 
         With `admission_token`, only the worker that holds the run's handoff, or that the run
-        names as its runner, may fail it."""
+        names as its runner, may fail it. A failure after the command started may leave its
+        group alive; the run then holds its slot as a reserved orphan and its spend is settled
+        when that reservation is released."""
         with self.lock():
             record = self._read(run_id)
             owned = (admission_token is None
@@ -1839,10 +1841,18 @@ class RunSupervisor:
                          and process_matches(os.getpid(), record.get("runner_identity"))))
             if owned and record["status"] not in TERMINAL:
                 record.pop("admission_token", None)
-                record["status"] = "failed"
                 record["completed_at"] = utc_now()
                 record["reason"] = reason
+                command_pid = record.get("command_pid")
+                if isinstance(command_pid, int) and _group_exists(command_pid):
+                    record["status"] = "orphaned"
+                    record["capacity_reserved"] = True
+                else:
+                    record["status"] = "failed"
+                    self._record_final_spend_locked(record)
                 self._write(record)
+                if record.get("usage_ledger_state") == "pending":
+                    self._settle_usage_locked(record)
             self._admit_locked()
 
 
