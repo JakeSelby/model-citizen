@@ -183,7 +183,9 @@ class StudioEndToEndFlows(support.StudioE2E):
                   "document.querySelector('table[aria-label=\"Routines\"]') !== null"),
                  ("#/changes", "Changes", "document.querySelector('input') !== null"),
                  ("#/evals", "Evals", "document.querySelector('.experiment-launch') !== null"),
-                 ("#/evals/trends", "Evals", "document.querySelector('h1') !== null"),
+                 ("#/evals/trends", "Evals",
+                  "Array.from(document.querySelectorAll('.eyebrow')).some("
+                  "(node) => node.textContent === 'Studio / Evals / Trends')"),
                  ("#/baseline", "Baseline", "document.querySelector('.system-summary') !== null"))
         for route, label, ready in areas:
             with self.subTest(area=route):
