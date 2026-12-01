@@ -627,6 +627,25 @@ class ModuleEditingTests(unittest.TestCase):
             findings = harness.lint_files(root, list(paths), terms=([], []))
         self.assertFalse([finding for finding in findings if "broken local link" in finding])
 
+    def test_markdown_link_definitions_parse_escaped_characters(self):
+        harness = selection._harness_module(ROOT)
+        text = ("[pointy][r] [spaced][s] [trailing][t] [plain][u]\n\n"
+                "[r]: <docs/a\\>b.md>\n"
+                "[s]: docs/b\\ c.md\n"
+                "[t]: docs/c\\\n"
+                "[u]: docs/d.md \"Title\"\n")
+        destinations = [destination for _line, _spelling, destination in harness._markdown_links(text)]
+        self.assertEqual(destinations, ["docs/a>b.md", "docs/b c.md", "docs/c\\", "docs/d.md"])
+
+    def test_markdown_link_definition_with_many_escapes_parses_in_linear_time(self):
+        """A backslash once matched both the escape and the plain character, so an unclosed
+        pointy destination of many escapes backtracked exponentially."""
+        harness = selection._harness_module(ROOT)
+        for unclosed in ("[r]: <" + "\\=" * 5000 + "\n", "[r]: <" + "\\" * 10001 + "\n"):
+            started = time.monotonic()
+            list(harness._markdown_links(unclosed))
+            self.assertLess(time.monotonic() - started, 2.0)
+
     def test_markdown_destinations_cover_balanced_parentheses_uri_schemes_and_all_kinds(self):
         harness = selection._harness_module(ROOT)
         with tempfile.TemporaryDirectory() as temporary:

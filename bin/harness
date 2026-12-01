@@ -2837,7 +2837,7 @@ def _markdown_links(text: str) -> Iterable[Tuple[int, str, str]]:
     definitions: Dict[str, str] = {}
     definition_ranges = []
     definition = re.compile(
-        r"(?m)^ {0,3}\[([^\]\n]+)\]:[ \t]*(?:\n[ \t]+)?(<(?:\\.|[^>])+>|(?:\\.|[^\s])+)",
+        r"(?m)^ {0,3}\[([^\]\n]+)\]:[ \t]*(?:\n[ \t]+)?(<(?:\\[\s\S]|[^>\\])+>|(?:\\.|\\$|[^\s\\])+)",
     )
     for match in definition.finditer(clean):
         label = " ".join(match.group(1).split()).casefold()
