@@ -3300,6 +3300,17 @@ def always_loaded_groups(root: Path,
         body = path.read_text(encoding="utf-8")
         return len(body.splitlines()), len(body)
 
+    def worst_variant(variants: List[Path]) -> Tuple[str, int, int]:
+        """The worst case of one stance dimension: its most lines and its most characters, each
+        taken on its own, so a short but dense variant still counts against the token cap."""
+        sizes = {path: size(path) for path in variants}
+        longest = max(variants, key=lambda path: (sizes[path][0], path.name))
+        largest = max(variants, key=lambda path: (sizes[path][1], path.name))
+        label = f"longest: {longest.name}"
+        if sizes[largest][1] > sizes[longest][1]:
+            label += f", largest: {largest.name}"
+        return label, sizes[longest][0], sizes[largest][1]
+
     claude_md = root / "claude" / "CLAUDE.md"
     if claude_md.is_file():
         lines, chars = size(claude_md)
@@ -3316,9 +3327,8 @@ def always_loaded_groups(root: Path,
             variants = sorted(d.glob("*.md"))
             if not variants:
                 continue
-            worst = max(variants, key=lambda p: (_line_count(p), p.name))
-            lines, chars = size(worst)
-            groups.append((f"claude/stances/{d.name}/ (longest: {worst.name})", lines, chars))
+            label, lines, chars = worst_variant(variants)
+            groups.append((f"claude/stances/{d.name}/ ({label})", lines, chars))
     seen = {(root / "primitives").resolve()}
     configured = config.get("primitive_roots", []) if isinstance(config, dict) else []
     if isinstance(configured, list):
@@ -3343,10 +3353,9 @@ def always_loaded_groups(root: Path,
                     variants = sorted(path for path in dimension.glob("*.md") if path.is_file())
                     if not variants:
                         continue
-                    worst = max(variants, key=lambda path: (_line_count(path), path.name))
-                    lines, chars = size(worst)
+                    label, lines, chars = worst_variant(variants)
                     groups.append((f"primitive root {index + 1}/stances/{dimension.name}/ "
-                                   f"(longest: {worst.name})", lines, chars))
+                                   f"({label})", lines, chars))
     return groups
 
 

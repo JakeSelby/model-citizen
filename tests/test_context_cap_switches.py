@@ -150,6 +150,21 @@ class ContextCapSwitchTests(unittest.TestCase):
         self.assertEqual((was[0] - now[0], was[1] - now[1]), (len(body.splitlines()), len(body)))
         self.assertEqual(before, after)  # every stance stays at its longest variant
 
+    def test_a_short_dense_stance_variant_still_counts_against_the_token_cap(self):
+        root, config = self._forked(10, 10)
+        dense = "x" * int(harness.CHARS_PER_TOKEN * harness.ALWAYS_LOADED_TOKEN_CAP)
+        for stances in (root / "claude" / "stances" / "voice",
+                        self.home / "personal" / "stances" / "voice"):
+            stances.mkdir(parents=True)
+            (stances / "long.md").write_text(_lines(3))
+            (stances / "dense.md").write_text(dense + "\n" + dense + "\n")
+        groups = {name: (lines, chars)
+                  for name, lines, chars in harness.always_loaded_groups(root, config)}
+        for prefix in ("claude/stances/voice/", "primitive root 1/stances/voice/"):
+            name = prefix + " (longest: long.md, largest: dense.md)"
+            self.assertEqual(groups[name], (3, 2 * len(dense) + 2))
+        self.assertTrue(any("-token cap" in hit for hit in harness.check_context_cap(root, config)))
+
     def test_a_rule_switched_on_is_counted(self):
         self.assertEqual(harness.always_loaded_groups(REPO, {"rules": {"secrets": "on"}}),
                          harness.always_loaded_groups(REPO))
