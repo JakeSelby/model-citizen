@@ -354,6 +354,7 @@ development_status:
   ah-t036-record-the-studio-s-architecture-decisions-in: ready-for-dev
 
   ah-e023-tune-in-the-studio-drafts-for-every-change: in-progress
+  ah-b195-a-resolved-rebase-conflict-leaves-a-draft: backlog
   ah-s290-drafts-create-list-diff-and-discard-a-draft-from: ready-for-dev
   ah-s291-change-mode-stance-variants-and-switches-in-a: done
   ah-s292-edit-identity-preferences-and-integrations-in-a: ready-for-dev
