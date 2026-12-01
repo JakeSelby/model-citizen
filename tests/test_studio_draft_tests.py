@@ -180,6 +180,17 @@ class PowerTests(unittest.TestCase):
                 draft_tests.power(Path(empty), 3, 5, {"effect": 0.15, "cv": None})
         self.assertEqual(caught.exception.code, "draft_test_planning_unavailable")
 
+    def test_a_non_finite_declared_cv_is_malformed(self):
+        for cv in ("NaN", "Infinity"):
+            with tempfile.TemporaryDirectory() as root:
+                manifest = Path(root) / draft_tests.PLANNING_MANIFEST
+                manifest.parent.mkdir(parents=True)
+                manifest.write_text('{"planning": {"cv": %s, "source": "pilot"}}' % cv,
+                                    encoding="utf-8")
+                with self.assertRaises(draft_tests.DraftTestError) as caught:
+                    draft_tests.declared_planning(Path(root))
+            self.assertEqual(caught.exception.code, "draft_test_planning_unavailable")
+
     def test_an_effect_or_cv_out_of_range_is_refused(self):
         for effect, cv in ((0, None), (1, None), (True, None), ("0.1", None), (0.1, 0), (0.1, "x")):
             with self.assertRaises(draft_tests.DraftTestError):
@@ -453,6 +464,30 @@ class VerdictTests(unittest.TestCase):
             payload = draft_tests.verdicts(supervisor, REPO, supervisor.state_root, "tuned")
         self.assertEqual((payload["tests"], payload["checkpoints"], payload["unreadable_records"]),
                          ([], [], 1))
+
+    def test_a_record_with_a_mistyped_field_is_counted_unreadable_and_the_rest_still_sort(self):
+        supervisor = tested(self.tmp.name, [
+            (RUN_ONE, FIRST_REV, CHEAPER, "2026-10-01T00:00:00+00:00"),
+            (RUN_TWO, FIRST_REV, CHEAPER, "2026-10-02T00:00:00+00:00")])
+        path = supervisor.state_root / draft_tests.RECORDS_DIR / (RUN_TWO + ".json")
+        path.write_text(json.dumps(dict(json.loads(path.read_text()), created_at=None)),
+                        encoding="utf-8")
+        with draft_at():
+            payload = draft_tests.verdicts(supervisor, REPO, supervisor.state_root, "tuned")
+        self.assertEqual([test["run_id"] for test in payload["tests"]], [RUN_ONE])
+        self.assertEqual(payload["unreadable_records"], 1)
+
+    def test_a_cached_verdict_that_is_not_a_string_is_a_cache_miss(self):
+        supervisor = tested(self.tmp.name, [(RUN_ONE, FIRST_REV, CHEAPER, "2026-10-01T00:00:00+00:00")])
+        with draft_at():
+            first = draft_tests.verdicts(supervisor, REPO, supervisor.state_root, "tuned")
+        cache = supervisor.state_root / draft_tests.RECORDS_DIR / draft_tests.CACHE_DIR
+        (entry,) = list(cache.iterdir())
+        entry.write_text(json.dumps(dict(json.loads(entry.read_text()), verdict=[])), encoding="utf-8")
+        with draft_at(), mock.patch.object(compare, "compare", wraps=compare.compare) as counted:
+            second = draft_tests.verdicts(supervisor, REPO, supervisor.state_root, "tuned")
+        self.assertEqual(counted.call_count, 1)
+        self.assertEqual(second, first)
 
     def test_an_unreadable_recorded_power_check_is_said_and_the_verdict_still_read(self):
         supervisor = tested(self.tmp.name, [(RUN_ONE, FIRST_REV, CHEAPER, "2026-10-01T00:00:00+00:00")])
