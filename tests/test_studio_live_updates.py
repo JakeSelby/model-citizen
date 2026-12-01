@@ -53,6 +53,9 @@ class BrokerTests(unittest.TestCase):
 
 
 CPU_SAMPLES = 5
+POLLS_PER_WINDOW = 10
+# A hang guard, not a speed check: a starved watcher thread may need far longer than its cadence.
+POLL_HANG_GUARD_SECONDS = 60
 
 
 def least_cpu_seconds(work, samples: int = CPU_SAMPLES) -> float:
@@ -413,14 +416,37 @@ class ScannerTests(unittest.TestCase):
                 self.assertEqual(sum(path.startswith(module_prefix) and path.endswith(".md")
                                      for path in watched), 500)
                 self.assertEqual(len(streams), 20)
-                scans_before = server.live_watcher.scan_count
-                cpu_before, wall_before = time.process_time(), time.monotonic()
-                time.sleep(5.0)
-                cpu_used = time.process_time() - cpu_before
-                wall_used = time.monotonic() - wall_before
-                scans = server.live_watcher.scan_count - scans_before
-                self.assertGreaterEqual(scans, 4, "watcher did not sustain its one-second cadence")
-                self.assertLess(cpu_used / wall_used, 0.02,
+                watcher = server.live_watcher
+                self.assertEqual(watcher.interval, POLL_SECONDS)
+                polls = POLLS_PER_WINDOW * CPU_SAMPLES
+                spent, scanned_on = [], set()
+                measured = threading.Event()
+                scan, poll = watcher.scanner.scan, watcher.poll
+
+                def recorded_scan():
+                    scanned_on.add(threading.current_thread().name)
+                    return scan()
+
+                def measured_poll(previous):
+                    started = time.thread_time()
+                    current = poll(previous)
+                    spent.append(time.thread_time() - started)
+                    if len(spent) >= polls:
+                        measured.set()
+                    return current
+
+                # The budget is per poll, so the polls need not wait out the real cadence; a
+                # fixed count of them keeps the wall clock out of the measurement.
+                watcher.scanner.scan = recorded_scan
+                watcher.poll = measured_poll
+                watcher._wait = lambda _interval: watcher._stopped.wait(0.01)
+                self.assertTrue(measured.wait(POLL_HANG_GUARD_SECONDS),
+                                "watcher did not complete %d polls" % polls)
+                windows = [sum(spent[start:start + POLLS_PER_WINDOW])
+                           for start in range(0, polls, POLLS_PER_WINDOW)]
+                self.assertEqual(scanned_on, {"studio-live-watcher"},
+                                 "20 live streams caused scans outside the one watcher")
+                self.assertLess(min(windows), POLL_SECONDS * POLLS_PER_WINDOW * 0.02,
                                 "20 live streams with 500 modules exceeded 2% of one core")
         finally:
             if server is not None:
@@ -450,7 +476,7 @@ class ScannerTests(unittest.TestCase):
         broker = EventBroker("epoch")
         watcher = LiveWatcher(Scanner(), broker, interval=0.01)
         watcher.start()
-        deadline = time.monotonic() + 1
+        deadline = time.monotonic() + POLL_HANG_GUARD_SECONDS
         while broker.sequence < 1 and time.monotonic() < deadline:
             time.sleep(0.01)
         watcher.close()

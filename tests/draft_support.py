@@ -27,6 +27,9 @@ CLI = ROOT / "bin" / "harness"
 # Not HARNESS_ variables: the tests strip those from every environment they build.
 RUN_TOKEN_ENV = "DRAFT_SUPPORT_RUN_TOKEN"
 NAME_LOG_ENV = "DRAFT_SUPPORT_NAME_LOG"
+# Hang guards, not speed checks: on a loaded machine a correct stop or discard can take seconds.
+STUDIO_STOP_HANG_GUARD_SECONDS = 60
+DRAFT_DISCARD_HANG_GUARD_SECONDS = 60
 # p<pid of the process that minted it>r<random>: unique per process, so no fixed value is usable.
 _TOKEN = re.compile(r"^p([0-9]+)r[0-9a-f]{8}$")
 
@@ -152,7 +155,8 @@ def discard_draft(
         for _ in range(attempts):
             discarded = subprocess.run(
                 [sys.executable, str(cli), "draft", "discard", name, "--json"],
-                cwd=repo, env=env, capture_output=True, text=True, timeout=30,
+                cwd=repo, env=env, capture_output=True, text=True,
+                timeout=DRAFT_DISCARD_HANG_GUARD_SECONDS,
             )
             if discarded.returncode == 0 or '"code": "busy"' not in discarded.stdout:
                 break

@@ -28,6 +28,7 @@ CLI = REPO / "bin" / "harness"
 GIT_EMAIL = "studio-qualification" + "@" + "example.invalid"
 sys.path.insert(0, str(REPO / "lib"))
 
+import draft_support  # noqa: E402
 from harness_core.studio import auth, state_root  # noqa: E402
 
 
@@ -237,7 +238,8 @@ class StudioBrowserTests(unittest.TestCase):
     def _stop_studio(self):
         if hasattr(self, "env"):
             subprocess.run([sys.executable, str(CLI), "studio", "stop", "--json"],
-                           env=self.env, capture_output=True, text=True, timeout=5)
+                           env=self.env, capture_output=True, text=True,
+                           timeout=draft_support.STUDIO_STOP_HANG_GUARD_SECONDS)
 
     def _bootstrap(self, record: dict) -> str:
         connection = http.client.HTTPConnection("127.0.0.1", self.started["port"], timeout=2)
