@@ -1,0 +1,5 @@
+/* The change column names a setting and its two values. A global rule lets a paragraph break
+   anywhere, which let the table squeeze this column to a word per line and split names such as
+   cache-hygiene mid-word; here words stay whole and the column keeps room for a short name. */
+.harness-table .evals-change { min-width: min(16rem, 45vw); }
+.harness-table .evals-change p { overflow-wrap: normal; word-break: normal; }
