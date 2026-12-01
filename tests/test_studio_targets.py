@@ -1,6 +1,7 @@
 """Immutable Studio targets and their isolated built profiles."""
 import hashlib
 import concurrent.futures
+import contextlib
 import json
 import os
 import stat
@@ -74,8 +75,9 @@ config = json.loads((home / ".config/agent-harness/config.json").read_text())
     "module": (source / "primitives/module.md").read_text(),
 }, sort_keys=True))
 (home / "sync-env.json").write_text(json.dumps(dict(os.environ), sort_keys=True))
+# A UDP connect sends no datagram but is still refused by a network sandbox.
 try:
-    socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(b"x", ("127.0.0.1", 9))
+    socket.socket(socket.AF_INET, socket.SOCK_DGRAM).connect(("127.0.0.1", 9))
     network = "allowed"
 except OSError:
     network = "denied"
@@ -187,12 +189,19 @@ except OSError:
                 prefix = targets._sync_command()[:-len(command)]
             except targets.TargetError:
                 return
+            # A host that cannot create the namespace refuses every sync (the build fails closed),
+            # so only a host where the wrapper itself runs can show what happens inside it.
+            capable = subprocess.run(prefix + [sys.executable, "-c", "raise SystemExit(7)"],
+                                     capture_output=True, check=False)
+            if capable.returncode != 7:
+                return
             probe = subprocess.run(prefix + [sys.executable, "-c", (
                 "import socket,sys; s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); "
                 "\ntry: s.sendto(b'x',('127.0.0.1',9))"
                 "\nexcept OSError: sys.exit(0)"
                 "\nsys.exit(42)")], capture_output=True, check=False)
             self.assertNotEqual(probe.returncode, 42, "raw socket escaped the network namespace")
+            self.assertEqual(probe.returncode, 0, probe.stderr)
 
     def test_dirty_managed_worktree_becomes_a_snapshot_without_changing_the_worktree(self):
         worktree = self.root / "managed"
@@ -318,10 +327,16 @@ except OSError:
         revision = git(REPO, "rev-parse", "HEAD")
         draft = {"name": "experiment", "revision": revision,
                  "actual_revision": revision}
+        # This test reads the draft's profile, not the isolation wrapper, so on Linux it runs the
+        # sync bare as built() does; test_linux_sync_uses_a_network_namespace_or_fails_closed
+        # owns the namespace.
+        bare = (mock.patch.object(targets, "_sync_command",
+                                  return_value=[sys.executable, "bin/harness", "sync"])
+                if sys.platform.startswith("linux") else contextlib.nullcontext())
         with mock.patch.dict(os.environ, {"HOME": str(live)}, clear=False), \
                 mock.patch.object(targets.drafts, "read_config",
                                   return_value={"draft": draft, "config": config}), \
-                mock.patch.object(targets.drafts, "find", return_value=(REPO, {})):
+                mock.patch.object(targets.drafts, "find", return_value=(REPO, {})), bare:
             result = targets.build(REPO, "draft", "experiment", self.root / "draft")
 
         self.assertEqual(tree_image(live), before)
@@ -428,9 +443,11 @@ except OSError:
                 with guard:
                     active += 1
                     maximum = max(maximum, active)
-                entered.wait(timeout=5)
-                release.wait(timeout=5)
                 try:
+                    entered.wait(timeout=5)
+                    # A build the test never released has left the window the observer checks.
+                    if not release.wait(timeout=5):
+                        raise AssertionError("the test did not release the held build")
                     return super().build(kind, ref, destination)
                 finally:
                     with guard:

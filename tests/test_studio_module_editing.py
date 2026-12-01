@@ -333,6 +333,8 @@ class ModuleEditingTests(unittest.TestCase):
             result = module_editing.preview(
                 self.worktree, "draft-one", self.item["key"], candidate,
             )
+        self.assertFalse(result["valid"], result)
+        self.assertEqual([row["label"] for row in result["budgets"]], ["Claude Code", "Codex"])
         self.assertTrue(all(row["lines"] < row["line_cap"] for row in result["budgets"]))
         self.assertTrue(all(row["tokens"] > row["token_cap"] for row in result["budgets"]))
         self.assertTrue(all(row["over_cap"] for row in result["budgets"]), result)
@@ -529,16 +531,17 @@ class ModuleEditingTests(unittest.TestCase):
         link = self.source.with_name("linked.md")
         link.symlink_to(self.source)
         linked["source"] = {"path": str(link), "text": ""}
-        core = dict(self.item)
-        core["key"] = "core:rules:sample"
-        core["root"] = dict(self.item["root"], core=True)
-        outside = dict(self.item)
-        outside["key"] = "root-2:rules:outside"
-        outside["root"] = dict(self.item["root"], path=str(Path(self.temporary.name) / "outside"))
+        core = self.worktree / "primitives" / "rules" / "core.md"
+        core.parent.mkdir(parents=True)
+        core.write_text("# Core\n", encoding="utf-8")
+        outside = Path(self.temporary.name) / "outside" / "rules" / "outside.md"
+        outside.parent.mkdir(parents=True)
+        outside.write_text("# Outside\n", encoding="utf-8")
         @contextmanager
         def locked(*_args, **_kwargs):
             yield self.worktree, self.state, {
                 "primitive_roots": [str(self.worktree / "custom"),
+                                    str(self.worktree / "primitives"),
                                     str(Path(self.temporary.name) / "outside")],
             }
         with mock.patch.object(module_editing.drafts, "locked_context", side_effect=locked):
@@ -784,6 +787,20 @@ class ModuleEditingTests(unittest.TestCase):
         self.assertEqual(len(claude["text"]), module_editing.MAX_PROJECTION_CHARS)
         self.assertTrue(claude["truncated"])
 
+    def _await(self, predicate, what, timeout=2):
+        deadline = time.monotonic() + timeout
+        while not predicate():
+            if time.monotonic() > deadline:
+                self.fail("timed out waiting for " + what)
+            time.sleep(0.005)
+
+    def _await_waiter(self, name):
+        def queued():
+            with module_editing._PREVIEW_GUARD:
+                state = module_editing._PREVIEW_STATES.get(name)
+                return state is not None and state.users == 2 and state.pending is not None
+        self._await(queued, "the second preview to queue behind the first")
+
     def test_latest_preview_supersedes_the_queued_request_and_cleans_registry(self):
         started = threading.Event()
         release = threading.Event()
@@ -810,9 +827,9 @@ class ModuleEditingTests(unittest.TestCase):
         threads[0].start()
         self.assertTrue(started.wait(2))
         threads[1].start()
-        time.sleep(0.05)
+        self._await_waiter("bounded")
         threads[2].start()
-        time.sleep(0.05)
+        self._await(lambda: "second" in results, "the third preview to supersede the second")
         release.set()
         for thread in threads:
             thread.join(5)
@@ -850,9 +867,9 @@ class ModuleEditingTests(unittest.TestCase):
             threads[0].start()
             self.assertTrue(started.wait(2))
             threads[1].start()
-            time.sleep(0.05)
+            self._await_waiter("public-bounded")
             threads[2].start()
-            time.sleep(0.05)
+            self._await(lambda: "second" in results, "the third preview to supersede the second")
             release.set()
             for thread in threads:
                 thread.join(5)
@@ -865,12 +882,26 @@ class ModuleEditingTests(unittest.TestCase):
         guard = threading.Lock()
         active = 0
         maximum = 0
+        arrived = 0
+        entered = 0
         release = threading.Event()
+        slots = module_editing._GLOBAL_PREVIEWS
+
+        class CountingSlots:
+            def __enter__(self):
+                nonlocal arrived
+                with guard:
+                    arrived += 1
+                return slots.__enter__()
+
+            def __exit__(self, *exc):
+                return slots.__exit__(*exc)
 
         def evaluate(_repo, _name, _key, content):
-            nonlocal active, maximum
+            nonlocal active, maximum, entered
             with guard:
                 active += 1
+                entered += 1
                 maximum = max(maximum, active)
             release.wait(5)
             with guard:
@@ -883,20 +914,22 @@ class ModuleEditingTests(unittest.TestCase):
                 "_content": content.encode(), "_config": {},
             }
 
-        with mock.patch.object(module_editing, "_preview", side_effect=evaluate):
+        with mock.patch.object(module_editing, "_preview", side_effect=evaluate), \
+                mock.patch.object(module_editing, "_GLOBAL_PREVIEWS", CountingSlots()):
             threads = [threading.Thread(
                 target=module_editing.preview,
                 args=(self.worktree, "global-" + str(index), self.item["key"], str(index)),
             ) for index in range(8)]
             for thread in threads:
                 thread.start()
-            deadline = time.time() + 2
-            while maximum < 4 and time.time() < deadline:
-                time.sleep(0.01)
+            # Every caller has reached the bound and four hold a slot; the rest must stay out.
+            self._await(lambda: arrived == 8 and active == 4, "four held slots and four waiters")
+            time.sleep(0.1)
+            self.assertEqual((maximum, entered), (4, 4))
             release.set()
             for thread in threads:
                 thread.join(5)
-        self.assertEqual(maximum, 4)
+        self.assertEqual((maximum, entered), (4, 8))
 
     def test_ephemeral_harness_import_cleanup_restores_process_state_on_success_and_failure(self):
         baseline_path = list(sys.path)
@@ -1722,9 +1755,20 @@ class ModuleEditingTests(unittest.TestCase):
                        name, key, "--base-revision", seeded["revision"],
                        "--source-digest", loaded["source_digest"],
                        "--idempotency-key", "shared-process-key", "--content", str(content), "--json"]
-            processes = [subprocess.Popen(command, cwd=ROOT, env=environment, stdout=subprocess.PIPE,
-                                          stderr=subprocess.PIPE, text=True) for _ in range(2)]
-            outputs = [process.communicate(timeout=600) for process in processes]
+            processes = []
+            try:
+                for _ in range(2):
+                    processes.append(subprocess.Popen(
+                        command, cwd=ROOT, env=environment, stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE, text=True,
+                    ))
+                outputs = [process.communicate(timeout=600) for process in processes]
+            finally:
+                # Never let real_draft discard the draft while a save may still hold its lock.
+                for process in processes:
+                    if process.returncode is None:
+                        process.kill()
+                        process.communicate()
             for process, (stdout, stderr) in zip(processes, outputs):
                 self.assertEqual(process.returncode, 0, stderr or stdout)
             payloads = [json.loads(stdout) for stdout, _stderr in outputs]

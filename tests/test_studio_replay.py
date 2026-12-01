@@ -186,7 +186,7 @@ class StudioReplayTests(unittest.TestCase):
 
             def worker(label):
                 try:
-                    start.wait()
+                    start.wait(30)
 
                     def update(stage):
                         rows = (stage / "history.jsonl").read_text(encoding="utf-8")
@@ -204,11 +204,17 @@ class StudioReplayTests(unittest.TestCase):
                 except BaseException as exc:
                     errors.append(exc)
 
-            threads = [threading.Thread(target=worker, args=(label,)) for label in ("one", "two")]
+            # Daemon threads with a bounded join: a deadlocked transaction fails this test instead
+            # of hanging the suite, and its per-directory file lock cannot block other tests.
+            threads = [threading.Thread(target=worker, args=(label,), daemon=True)
+                       for label in ("one", "two")]
             for thread in threads:
                 thread.start()
+            deadline = time.monotonic() + 30
             for thread in threads:
-                thread.join()
+                thread.join(max(0.0, deadline - time.monotonic()))
+            self.assertFalse([thread for thread in threads if thread.is_alive()],
+                             "a history transaction did not finish")
 
             rows = [json.loads(line) for line in
                     (history / "history.jsonl").read_text(encoding="utf-8").splitlines()]
@@ -815,7 +821,9 @@ class ReplayReviewFixTests(unittest.TestCase):
         self.assertAlmostEqual(summary["spend_usd"], 2 * 0.912524, places=5)
 
     def test_release_history_is_published_only_after_native_output_verifies(self):
-        parsed = replay.ReplayRequest.parse(request(tasks=["one"], repetitions=1))
+        parsed = replay.ReplayRequest.parse(request(tasks=["one"], repetitions=1,
+                                                    evidence=replay.PREREGISTERED))
+        staged = []
         with tempfile.TemporaryDirectory() as temporary:
             repository = Path(temporary)
             (repository / "docs").mkdir()
@@ -832,6 +840,7 @@ class ReplayReviewFixTests(unittest.TestCase):
                     stage = Path(command[command.index("--history-dir") + 1])
                     (stage / "history.jsonl").write_text(json.dumps({"row": 1}) + "\n")
                     (stage / "history.md").write_text("after\n")
+                    staged.append(stage)
                 ref = command[command.index("--tag") + 1]
                 # Rows claim another revision, so verification must refuse them.
                 write_native_result(command, [dict(row(ref, "one", arm, 1, True, 0.5),
@@ -841,6 +850,7 @@ class ReplayReviewFixTests(unittest.TestCase):
 
             with self.assertRaisesRegex(replay.ReplayExecutionError, "resolved target revision"):
                 replay.execute(parsed, repository, repository / "out", launch)
+            self.assertEqual(len(staged), 1)
             self.assertEqual((history / "history.md").read_text(), "before\n")
             self.assertEqual((history / "history.jsonl").read_text(), "")
             self.assertFalse(stale.exists())
