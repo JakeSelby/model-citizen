@@ -6,7 +6,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import { applyDraft, recoverApply, reviewDraftApply } from "../src/configure/api.ts";
 import {
-  applyBlocker, budgetDelta, canApply, canRecover, changedLive, coreFiles, outcomeAction, personalFiles, resultHeadline,
+  applyBlocker, budgetDelta, canApply, canRecover, changedLive, coreFiles, outcomeAction, personalFiles, recoverRequest,
+  resultHeadline,
   type ApplyResult, type ApplyReview,
 } from "../src/configure/applyModel.ts";
 import { ApplyControls, ApplyOutcome, ApplyReviewDetails, DraftApply, RecoverControls } from "../src/configure/DraftApply.tsx";
@@ -181,7 +182,7 @@ test("an apply outcome is shown only on the panel that started it, but always re
 
 const INTERRUPTED: ApplyReview = {
   ...CLEAN,
-  interrupted: { apply_id: "a1", draft: "older", started: "t", recover_command: "citizen draft recover --json",
+  interrupted: { apply_id: "a1", draft: "older", revision: "rev-1", started: "t", recover_command: "citizen draft recover --json",
     abandon_command: "citizen draft recover --abandon --json" },
   refusals: [{ code: "interrupted-apply", message: "an earlier apply of draft older was interrupted" }],
   can_apply: false,
@@ -224,7 +225,7 @@ test("an interrupted rollback is named as a rollback in every headline", () => {
     "Not applied: an earlier rollback was interrupted. Restore or abandon it first. Nothing changed.");
 });
 
-test("the recover API posts the action and the typed draft with CSRF", async () => {
+test("the recover API posts the action, the typed draft and the intent shown, with CSRF", async () => {
   const original = globalThis.fetch;
   const calls: Array<{ input: string; body: unknown }> = [];
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -236,9 +237,10 @@ test("the recover API posts the action and the typed draft with CSRF", async () 
     return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
   }) as typeof fetch;
   try {
-    await recoverApply("abandon", "older");
+    await recoverApply(recoverRequest("abandon", INTERRUPTED.interrupted!));
   } finally {
     globalThis.fetch = original;
   }
-  assert.deepEqual(calls, [{ input: "/api/configure/apply/recover", body: { action: "abandon", confirm: "older" } }]);
+  assert.deepEqual(calls, [{ input: "/api/configure/apply/recover",
+    body: { action: "abandon", confirm: "older", apply_id: "a1", revision: "rev-1" } }]);
 });

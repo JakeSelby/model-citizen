@@ -18,6 +18,11 @@ All notable changes to this project are documented here. The format follows
   A file still at its prior content keeps a mode set since, while one still at the applied mode
   gets its prior mode back, so a rollback of a mode-only apply restores the bit. A row recorded
   before this change restores as before. (#1391)
+- `citizen draft recover`, `citizen draft apply` and the Studio's recover no longer undo a different
+  interrupted apply than the one confirmed: one opened since is refused as `recovery-changed`,
+  naming it, and nothing changes. `citizen draft recover` gains `--apply-id` and `--revision`, the
+  Studio's recover request carries both, and the review's `interrupted` object now has `revision`.
+  (#1395)
 
 ## [0.15.0] — 2026-10-12
 

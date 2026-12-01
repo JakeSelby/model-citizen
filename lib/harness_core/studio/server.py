@@ -2110,11 +2110,15 @@ def _run_draft_apply(repo_root: Path, draft: str, revision: str) -> Dict[str, ob
                                    "and `citizen doctor` before retrying")
 
 
-def _run_draft_recover(repo_root: Path, action: str, draft: str) -> Dict[str, object]:
-    """Run `citizen draft recover` itself, under the CLI's own locks."""
+def _run_draft_recover(repo_root: Path, action: str, draft: str, apply_id: str = "",
+                       revision: str = "") -> Dict[str, object]:
+    """Run `citizen draft recover` itself, under the CLI's own locks, bound to the intent shown."""
     environment = _child_environment()
+    bound = ([("--apply-id=" + apply_id)] if apply_id else []) + (
+        [("--revision=" + revision)] if revision else [])
     command = _cli_entry(repo_root) + ["draft", "recover",
-               "--draft", draft, "--via-studio", "--json"] + (["--abandon"] if action == "abandon" else [])
+               "--draft", draft] + bound + ["--via-studio", "--json"] + (
+                   ["--abandon"] if action == "abandon" else [])
     try:
         done = subprocess.run(command, cwd=str(repo_root), env=environment, capture_output=True,
                               text=True, timeout=1800)
@@ -2129,17 +2133,20 @@ def _run_draft_recover(repo_root: Path, action: str, draft: str) -> Dict[str, ob
 
 
 def _draft_recover(handler: Handler, route: Route) -> None:
-    request = _required_request(handler, ("action", "confirm"))
+    request = _required_request(handler, ("action", "confirm", "apply_id", "revision"))
     if request is None:
         return
-    if request["action"] not in ("restore", "abandon") or not isinstance(request["confirm"], str) \
-            or not request["confirm"]:
+    if request["action"] not in ("restore", "abandon") or any(
+            not isinstance(request[name], str) or not request[name]
+            for name in ("confirm", "apply_id", "revision")):
         handler._error(400, "invalid_request")
         return
-    # `confirm` is the interrupted apply's draft, typed back; the CLI refuses any other draft.
+    # `confirm` is the interrupted apply's draft, typed back; `apply_id` and `revision` are the
+    # intent the review showed. The CLI refuses any other draft or intent (`recovery-changed`).
     # Outside `mutations`, as `_draft_apply` explains.
     payload = _run_draft_recover(
         handler.server.repo_root, request["action"], request["confirm"],
+        request["apply_id"], request["revision"],
     )
     route.response_schema.validate(payload)
     handler._json(200, payload)
