@@ -1520,6 +1520,30 @@ def _save_run_progress(server: Server, run_id: str, saved: Dict[str, object],
     _prune_run_progress(server, current)
 
 
+LINT_CARRY_MAX = 64 * 1024
+
+
+def _lint_lines(server: Server, run_id: str, request: Dict[str, Any],
+                reads: Dict[str, Dict[str, Any]], terminal: bool) -> Dict[str, str]:
+    """Each stream's complete lines for the lint parser. A line split across reads is carried, per
+    stream, to the next read that continues at the same cursors, and flushed at the stream's EOF."""
+    cursors = (request["stdout_cursor"], request["stderr_cursor"])
+    saved = server.run_progress.get(run_id)
+    carry = saved["carry"] if saved is not None and saved.get("lint_cursors") == cursors else {}
+    texts, kept = {}, {}
+    for name in ("stdout", "stderr"):
+        text = carry.get(name, "") + reads[name]["chunk"]
+        if reads[name]["eof"]:
+            texts[name], kept[name] = text, ""
+        else:
+            head, newline, tail = text.rpartition("\n")
+            texts[name], kept[name] = head + newline, tail if len(tail) <= LINT_CARRY_MAX else ""
+    _save_run_progress(server, run_id, {
+        "lint_cursors": (reads["stdout"]["next_cursor"], reads["stderr"]["next_cursor"]),
+        "carry": kept}, terminal)
+    return texts
+
+
 def _link_lint_findings(server: Server, progress: Dict[str, object]) -> None:
     sources = _library_source_paths(server)
     for finding in progress["lint_findings"]:
@@ -1732,9 +1756,15 @@ def _run_stream(handler: Handler, route: Route) -> None:
                 saved["cursor"] = stderr["next_cursor"]
                 _save_run_progress(handler.server, request["run_id"], saved,
                                    record.get("status") in runs.TERMINAL)
+            texts = {"stdout": stdout["chunk"], "stderr": stderr["chunk"]}
+            if record.get("suite_id") == "lint":
+                texts = _lint_lines(handler.server, request["run_id"], request,
+                                    {"stdout": stdout, "stderr": stderr},
+                                    record.get("status") in runs.TERMINAL)
             progress = free_suites.progress_payload(
-                record, stdout["chunk"], stderr["chunk"], unit_state, stderr["eof"])
-            if (record.get("suite_id") == "unit-tests" and stdout["eof"] and stderr["eof"]):
+                record, texts["stdout"], texts["stderr"], unit_state, stderr["eof"])
+            if (record.get("suite_id") in ("unit-tests", "lint")
+                    and stdout["eof"] and stderr["eof"]):
                 handler.server.run_progress.pop(request["run_id"], None)
             if record.get("suite_id") == "lint" and progress["lint_findings"]:
                 _link_lint_findings(handler.server, progress)
