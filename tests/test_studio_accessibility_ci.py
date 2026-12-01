@@ -31,7 +31,8 @@ class AccessibilityInCiTests(unittest.TestCase):
     def test_the_studio_e2e_job_runs_the_accessibility_module_opted_in(self):
         text = WORKFLOW.read_text(encoding="utf-8")
         step = step_block(text, "Accessibility rule set and keyboard walk")
-        self.assertIn("run: python3 -m unittest -v test_studio_accessibility_browser", step)
+        self.assertIn("run: python3 -m unittest -v test_studio_accessibility_browser test_studio_accessibility_checker\n",
+                      step + "\n")
         self.assertIn('STUDIO_E2E: "1"', step)
         self.assertNotIn("coverage:", step)
         self.assertIn("google-chrome --version", text[:text.index("- name: Accessibility")])
