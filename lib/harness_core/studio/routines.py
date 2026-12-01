@@ -98,8 +98,9 @@ def _rule_adherence(home: Path, since: Optional[dt.datetime], now: dt.datetime) 
         except OSError:
             continue
         if since <= written <= now:
-            recent.append(path)
-    recent = recent[-AUDIT_SESSIONS:]
+            recent.append((written, path))
+    # The reader lists by path, not by age: sort by when each was written before keeping the newest.
+    recent = [path for _written, path in sorted(recent)[-AUDIT_SESSIONS:]]
     hits: Dict[str, int] = {}
     sessions = unreadable = 0
     for path in recent:

@@ -112,6 +112,14 @@ class RunHistoryTests(RoutinesTestCase):
         shown = routines.history(self.home, "rule-adherence")
         self.assertEqual([r["run_id"] for r in shown], [record["run_id"]])
 
+    def test_the_session_cap_keeps_the_newest_transcripts_not_the_last_by_path(self):
+        transcript(self.home, "a-newest", "git commit --no-verify -m new", NOW - dt.timedelta(hours=1))
+        transcript(self.home, "z-older", "git status", NOW - dt.timedelta(hours=5))
+        with mock.patch.object(routines, "AUDIT_SESSIONS", 1):
+            record = routines.run(self.home, "rule-adherence", now=self.clock(NOW))
+        self.assertEqual(record["details"]["sessions"], 1)
+        self.assertEqual(record["details"]["hits"], {"verification/no-verify": 1})
+
     def test_rule_adherence_reads_only_transcripts_since_the_last_good_run(self):
         transcript(self.home, "first", "git commit --no-verify -m a", NOW - dt.timedelta(hours=3))
         routines.run(self.home, "rule-adherence", now=self.clock(NOW - dt.timedelta(hours=1)))
