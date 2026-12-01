@@ -144,9 +144,10 @@ class ManifestTests(unittest.TestCase):
 
     @unittest.skipUnless(hasattr(os, "symlink"), "symlinks are unavailable")
     def test_manifest_rejects_symlinked_output(self):
-        outside = self.root.parent / "outside-studio-bundle.txt"
+        elsewhere = tempfile.TemporaryDirectory()
+        self.addCleanup(elsewhere.cleanup)
+        outside = Path(elsewhere.name) / "outside-studio-bundle.txt"
         outside.write_bytes(b"outside")
-        self.addCleanup(lambda: outside.unlink(missing_ok=True))
         os.symlink(str(outside), str(self.root / "escape.txt"))
         with self.assertRaisesRegex(manifest.UnsafeOutput, "unsafe file"):
             manifest.build_manifest(self.root)
