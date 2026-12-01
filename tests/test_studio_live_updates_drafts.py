@@ -12,6 +12,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import draft_support
 import isolation
 from test_studio_browser import GIT_EMAIL
 from harness_core.studio.live_updates import DRAFT_TOPICS, LiveWatcher, WatchScanner
@@ -44,9 +45,10 @@ class DraftWatchTests(unittest.TestCase):
     def scanner(self, root: Path) -> WatchScanner:
         return WatchScanner(root, self.state, self.environ)
 
-    def add_draft(self, name: str) -> Path:
-        worktree = self.root / ("draft-" + name)
-        _git("worktree", "add", "-q", "-b", "draft/" + name, str(worktree), cwd=self.repo)
+    def add_draft(self, label: str) -> Path:
+        self.draft = draft_support.draft_name("live-updates-")
+        worktree = self.root / ("draft-" + label)
+        _git("worktree", "add", "-q", "-b", "draft/" + self.draft, str(worktree), cwd=self.repo)
         admin = Path(subprocess.run(["git", "rev-parse", "--absolute-git-dir"], cwd=str(worktree),
                                     check=True, capture_output=True, text=True).stdout.strip())
         state = admin / "agent-harness-draft" / "state.json"
