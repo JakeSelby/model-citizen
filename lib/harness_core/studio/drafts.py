@@ -55,9 +55,11 @@ def _public_detail(text: str, labelled: Mapping[str, Any]) -> str:
     return bounded_text(text, _path_aliases(dict(labelled, **{"<temporary>": tempfile.gettempdir()})))
 
 
-def _git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
+def _git(repo: Path, *args: str, check: bool = True,
+         env: Optional[Dict[str, str]] = None) -> subprocess.CompletedProcess:
     run = subprocess.run(
         ["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=120,
+        env=None if env is None else dict(os.environ, **env),
     )
     if check and run.returncode:
         detail = run.stderr.strip() or run.stdout.strip() or "git command failed"
@@ -1344,20 +1346,27 @@ def _commit_count(worktree: Path, revisions: str) -> Optional[int]:
 
 
 def _continue_rebase(repo: Path, worktree: Path, state: Dict[str, Any]) -> Dict[str, Any]:
+    record = state.get("pending_rebase")
+    recorded = isinstance(record, dict) and bool(record.get("onto")) and bool(record.get("from"))
     if _rebase_in_progress(worktree):
+        if not recorded:
+            # A rebase the service did not start is never continued: it could not be adopted after.
+            raise DraftError("stale-revision", "the draft has a rebase the draft service did not start; "
+                             "run `citizen draft rebase %s --abort` to return to the saved revision"
+                             % state["name"])
         unmerged = _git(worktree, "diff", "--name-only", "--diff-filter=U").stdout.strip()
         if unmerged:
             raise DraftError("rebase-conflict", "stage a resolution for every conflicted path first ("
                              + _public_detail(", ".join(unmerged.splitlines()), {"<draft>": worktree})
                              + "); " + _rebase_guidance(state["name"]))
-        run = _git(worktree, "-c", "core.editor=true", "rebase", "--continue", check=False)
+        # GIT_EDITOR outranks core.editor, so only the environment keeps an editor from opening.
+        run = _git(worktree, "rebase", "--continue", check=False, env={"GIT_EDITOR": "true"})
         if run.returncode or _rebase_in_progress(worktree):
             raise _rebase_stopped(worktree, state, run)
     # Adopt a finished rebase, the service's or one completed by hand, only when it is
     # recognisably the recorded one: same branch, nothing loose, built on the recorded
     # target, and no commits beyond those the draft held.
-    record = state.get("pending_rebase")
-    if not isinstance(record, dict) or not record.get("onto") or not record.get("from"):
+    if not recorded:
         raise DraftError("stale-revision", "draft checkout moved outside the draft service")
     symbolic = _git(worktree, "symbolic-ref", "--quiet", "--short", "HEAD", check=False)
     if symbolic.returncode or symbolic.stdout.strip() != state["branch"]:
@@ -1419,6 +1428,12 @@ def rebase(repo: Path, name: str, action: Optional[str] = None) -> Dict[str, Any
         _atomic_json(_paths(worktree)["state"], state)
         run = _git(worktree, "rebase", installed, check=False)
         if run.returncode:
+            if not _rebase_in_progress(worktree) and _revision(worktree) == state["revision"]:
+                # Git refused before starting (a hook, a held lock): nothing is left to finish.
+                state.pop("pending_rebase", None)
+                _atomic_json(_paths(worktree)["state"], state)
+                detail = run.stderr.strip() or run.stdout.strip() or "git rebase failed"
+                raise DraftError("git-failed", _public_detail(detail, {"<draft>": worktree}))
             raise _rebase_stopped(worktree, state, run)
         return _settle_rebase(repo, worktree, state, installed)
 

@@ -911,9 +911,52 @@ class DraftTests(unittest.TestCase):
         self.assertTrue(drafts.list_drafts(self.repo)[0]["rebase_conflicted"])
         self.assert_refused("rebase-conflict", drafts.discard, self.repo, "tone-down", self.remove_worktree)
         self.resolve(path)
-        self.assert_refused("stale-revision", drafts.rebase, self.repo, "tone-down", "continue")
-        drafts.rebase(self.repo, "tone-down", "abort")
+        with self.assertRaises(drafts.DraftError) as refused:
+            drafts.rebase(self.repo, "tone-down", "continue")
+        self.assertEqual(refused.exception.code, "stale-revision")
+        self.assertIn("citizen draft rebase tone-down --abort", str(refused.exception))
+        # Refused before git ran: the hand-started rebase is untouched, the resolution still staged.
+        self.assertTrue(drafts._rebase_in_progress(path))
+        self.assertEqual(self.git("diff", "--cached", "--name-only", cwd=path).stdout.strip(), "README.md")
+        aborted = drafts.rebase(self.repo, "tone-down", "abort")
+        self.assertFalse(drafts._rebase_in_progress(path))
         self.assertEqual(drafts._revision(path), self.state(path)["revision"])
+        self.assertTrue(aborted["state_matches_checkout"])
+        self.assertEqual((path / "README.md").read_text(encoding="utf-8"), "draft line\n")
+
+    def test_rebase_refused_before_it_starts_leaves_no_rebase_to_finish(self):
+        created = self.create()
+        path = Path(created["path"])
+        self.checkpoint("tone-down", created["revision"], "save-1", files={"draft.txt": b"draft\n"})
+        (self.repo / "installed.txt").write_text("installed\n", encoding="utf-8")
+        self.git("add", "installed.txt")
+        self.git("commit", "-qm", "installed update")
+        hook = self.repo / ".git" / "hooks" / "pre-rebase"
+        hook.parent.mkdir(parents=True, exist_ok=True)
+        hook.write_text("#!/bin/sh\necho 'pre-rebase hook refused' >&2\nexit 1\n", encoding="utf-8")
+        hook.chmod(0o755)
+        saved = self.state(path)["revision"]
+
+        with self.assertRaises(drafts.DraftError) as refused:
+            drafts.rebase(self.repo, "tone-down")
+
+        self.assertEqual(refused.exception.code, "git-failed")
+        self.assertIn("pre-rebase hook refused", str(refused.exception))
+        self.assertNotIn("pending_rebase", self.state(path))
+        self.assertEqual(drafts._revision(path), saved)
+        self.assertFalse(drafts.list_drafts(self.repo)[0]["rebase_conflicted"])
+        hook.unlink()
+        rebased = drafts.rebase(self.repo, "tone-down")
+        self.assertEqual(rebased["base_revision"], drafts._revision(self.repo))
+
+    def test_rebase_continue_opens_no_editor_when_git_editor_is_set(self):
+        path, _ = self.conflicted_draft()
+        self.resolve(path)
+        with mock.patch.dict(os.environ, {"GIT_EDITOR": "false"}):
+            rebased = drafts.rebase(self.repo, "tone-down", "continue")
+        self.assertFalse(drafts._rebase_in_progress(path))
+        self.assertTrue(rebased["state_matches_checkout"])
+        self.assertNotIn("pending_rebase", self.state(path))
 
     def test_rebase_cli_passes_continue_and_abort_through(self):
         old_repo = harness.REPO
