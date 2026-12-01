@@ -275,9 +275,14 @@ class DraftStatusTests(unittest.TestCase):
         self.assertEqual((answer["status"], answer["applied"]["revision"]), ("open", "r2"))
 
     def test_an_interrupted_or_failed_apply_is_not_applied(self):
-        rows = [{"apply_id": APPLY_A, "phase": "intent", "draft": "one", "draft_id": "id-one",
-                 "revision": "r1", "ts": "t"}]
-        self.assertEqual(self.status({"draft_id": "id-one", "revision": "r1"}, rows)["status"], "open")
+        intent = {"apply_id": APPLY_A, "phase": "intent", "draft": "one", "draft_id": "id-one",
+                  "revision": "r1", "ts": "t"}
+        # A failed apply is its intent then a `failed` row recording whether it was restored.
+        failed = dict(intent, phase="failed", ts="t2", reason="sync-refused", restored=True)
+        for name, rows in (("interrupted", [intent]), ("failed", [intent, failed])):
+            with self.subTest(apply=name):
+                answer = self.status({"draft_id": "id-one", "revision": "r1"}, rows)
+                self.assertEqual((answer["status"], answer["applied"]), ("open", None))
 
 
 if __name__ == "__main__":

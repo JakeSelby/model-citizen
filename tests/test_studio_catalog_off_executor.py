@@ -72,14 +72,34 @@ class CatalogOffExecutorTests(unittest.TestCase):
             release.wait(5)
             return [case]
 
+        class JoinedFlight(threading.Event):
+            """The flight's done event, counting the followers that wait on it."""
+
+            def __init__(self):
+                super().__init__()
+                self.joined = 0
+                self.changed = threading.Condition()
+
+            def wait(self, timeout=None):
+                with self.changed:
+                    self.joined += 1
+                    self.changed.notify_all()
+                return super().wait(timeout)
+
         results = []
         with mock.patch.object(free_suites, "discover_unit_tests", side_effect=discover):
             threads = [threading.Thread(target=lambda: results.append(supervisor.catalog(ROOT)))
                        for _ in range(5)]
             threads[0].start()
             self.assertTrue(entered.wait(1))
+            # The leader is held in discovery, so its flight can be watched before anyone joins.
+            done = JoinedFlight()
+            supervisor._catalog_call._flight["done"] = done
             for thread in threads[1:]:
                 thread.start()
+            with done.changed:
+                self.assertTrue(done.changed.wait_for(lambda: done.joined == 4, 5),
+                                "the followers did not join the in-flight discovery")
             release.set()
             for thread in threads:
                 thread.join(5)

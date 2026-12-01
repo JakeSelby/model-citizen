@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -109,13 +110,17 @@ class DraftApplyTests(unittest.TestCase):
         name = draft_support.draft_name(prefix + "-")
         with tempfile.TemporaryDirectory() as temporary:
             home = Home(temporary, "home", self.initial)
-            created = home.cli("draft", "create", name, "--json", timeout=60)
-            self.assertEqual(created.returncode, 0, created.stderr or created.stdout)
+            created = None
             try:
+                # A create that raises (a timeout) may still have registered the draft.
+                created = home.cli("draft", "create", name, "--json", timeout=60)
+                self.assertEqual(created.returncode, 0, created.stderr or created.stdout)
                 with mock.patch.dict(os.environ, home.env, clear=True):
                     yield name, json.loads(created.stdout), home, Path(temporary)
             finally:
-                draft_support.discard_draft(self, name, home.env)
+                draft_support.discard_draft(
+                    self, name, home.env,
+                    missing_ok=created is None or created.returncode != 0)
 
     def _add_rule(self, name, revision, rule="greeting"):
         added = module_authoring.save(ROOT, name, revision, "add-" + rule, _rule(rule))
@@ -177,7 +182,8 @@ class DraftApplyTests(unittest.TestCase):
                     continue
                 command = item["command"]
                 if command.startswith("citizen "):
-                    command = "%s %s %s" % (sys.executable, CLI, command[len("citizen "):])
+                    command = "%s %s %s" % (shlex.quote(sys.executable), shlex.quote(str(CLI)),
+                                            command[len("citizen "):])
                 ran = subprocess.run(["/bin/sh", "-c", command], cwd=ROOT, env=twin.env,
                                      capture_output=True, text=True, timeout=300)
                 self.assertEqual(ran.returncode, 0, command + "\n" + ran.stdout + ran.stderr)
