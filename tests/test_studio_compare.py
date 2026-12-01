@@ -418,6 +418,30 @@ class CompareTests(unittest.TestCase):
         self.assertEqual((route.method, route.cli_command),
                          ("POST", ("citizen", "runs", "compare", "{base}", "{candidate}", "--json")))
 
+    def test_a_side_that_repeats_one_trial_and_misses_another_is_refused(self):
+        base = compare.load_side(self.runs, REPO, FIRST_RUN, 1)
+        repeated = dict(base, run_id=SECOND_RUN,
+                        _trials=dict(base["_trials"], a=[1, 1]))
+        self.assertEqual(repeated["finished"]["a"], 2)
+        self.assertEqual(compare.refusals(base, repeated), [
+            "the candidate did not finish the trials it requested: a (trials 1, 1, not 1, 2)"])
+        payload = compare.compare(base, repeated)
+        self.assertFalse(payload["comparable"])
+        self.assertIsNone(payload["error"])
+
+    def test_a_missing_file_of_another_run_is_a_retryable_read_not_an_unknown_run(self):
+        # `show` reconciles every run first, so a missing run.json elsewhere surfaces here.
+        def failing_show(_run_id):
+            raise runs.RunError("run state is unreadable") from FileNotFoundError("run.json")
+
+        with mock.patch.object(self.runs, "show", failing_show):
+            with self.assertRaises(compare.CompareError) as present:
+                compare.load_side(self.runs, REPO, FIRST_RUN, 1)
+            with self.assertRaises(compare.CompareError) as absent:
+                compare.load_side(self.runs, REPO, "00000000-0000-4000-8000-000000000009", 1)
+        self.assertEqual(present.exception.code, compare.UNREADABLE)
+        self.assertEqual(absent.exception.code, "compare_not_found")
+
 
 class CompareRouteSecurityTests(studio_security.StudioSecurityFixture):
     def setUp(self):
