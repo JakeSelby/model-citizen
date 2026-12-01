@@ -311,22 +311,42 @@ def _state_path(worktree: Path) -> Optional[Path]:
         raise
 
 
-def _marker_admin_dir(worktree: Path) -> Optional[Path]:
-    """A worktree's git directory read from its `.git` entry without running git, or None when
-    that cannot be told this way (the entry is missing or malformed, or `GIT_DIR` overrides it)."""
-    if os.environ.get("GIT_DIR"):
-        return None
-    marker = worktree / ".git"
+def _state_index(repo: Path) -> Dict[Path, bool]:
+    """Each worktree the repository's own git directory accounts for, and whether its
+    administrative directory holds draft state.
+
+    Read from the common git directory alone, one git process in all: the main checkout's state
+    sits in that directory, and each linked worktree's sits under `worktrees/<id>`, whose `gitdir`
+    file names the checkout it belongs to. A worktree missing from the index is not known either
+    way, and the caller resolves it through git."""
     try:
-        if marker.is_dir():
-            return marker.resolve()
-        first = marker.read_text(encoding="utf-8").splitlines()[0]
-    except (OSError, UnicodeError, IndexError):
-        return None
-    if not first.startswith("gitdir: ") or not first[8:].strip():
-        return None
-    path = Path(first[8:].strip())
-    return (path if path.is_absolute() else worktree / path).resolve()
+        raw = _git(repo, "rev-parse", "--git-common-dir").stdout.strip()
+    except DraftError:
+        return {}
+    if not raw:
+        return {}
+    common = Path(raw)
+    common = (common if common.is_absolute() else repo / common).resolve()
+    index: Dict[Path, bool] = {}
+    if common.name == ".git":
+        index[common.parent] = (common / STATE_DIR / "state.json").is_file()
+    try:
+        entries = sorted((common / "worktrees").iterdir())
+    except OSError:
+        return index
+    for entry in entries:
+        try:
+            pointer = (entry / "gitdir").read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeError):
+            continue
+        if not pointer:
+            continue
+        marker = Path(pointer)
+        marker = marker if marker.is_absolute() else entry / marker
+        if marker.name != ".git":
+            continue
+        index[marker.parent.resolve()] = (entry / STATE_DIR / "state.json").is_file()
+    return index
 
 
 def _draft_worktrees(repo: Path) -> Iterable[Path]:
@@ -335,12 +355,13 @@ def _draft_worktrees(repo: Path) -> Iterable[Path]:
     Other sessions add and remove worktrees of a shared repository at any time, so one listed a
     moment ago can be gone before its git directory resolves; only that failure is skipped. A
     checkout that still exists and cannot be read is an error. A repository can hold hundreds of
-    worktrees that are not drafts, so one whose `.git` entry shows it has no draft state is passed
-    over without a git process; every candidate is still resolved through git.
+    worktrees that are not drafts, so one the repository's git directory shows has no draft state
+    is passed over without a git process; every candidate, and any worktree that directory does
+    not account for, is still resolved through git.
     """
+    index = _state_index(repo)
     for worktree in _registered_worktrees(repo):
-        admin = _marker_admin_dir(worktree)
-        if admin is not None and admin.is_dir() and not (admin / STATE_DIR / "state.json").is_file():
+        if index.get(worktree) is False:
             continue
         state_path = _state_path(worktree)
         if state_path is not None and state_path.is_file():

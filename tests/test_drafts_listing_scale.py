@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: MIT
 """Draft listing must not run a git process for every worktree that is not a draft."""
-import os
 import subprocess
 import sys
 import tempfile
@@ -35,6 +34,11 @@ class DraftListingScaleTests(unittest.TestCase):
     def git(self, cwd, *args):
         return subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True)
 
+    def add_state(self, worktree):
+        state = drafts._admin_dir(worktree) / drafts.STATE_DIR
+        state.mkdir(parents=True)
+        (state / "state.json").write_text("{}\n", encoding="utf-8")
+
     def scan(self):
         """The draft worktrees found, and the git commands the scan ran."""
         calls = []
@@ -44,40 +48,70 @@ class DraftListingScaleTests(unittest.TestCase):
             calls.append(args)
             return real(repo, *args, **kwargs)
 
-        with mock.patch.object(drafts, "_git", counted), mock.patch.dict("os.environ"):
-            os.environ.pop("GIT_DIR", None)
+        with mock.patch.object(drafts, "_git", counted):
             found = list(drafts._draft_worktrees(self.repo))
         return found, calls
 
-    def test_the_git_directory_read_from_the_entry_is_the_one_git_reports(self):
-        for worktree in [self.repo] + self.linked:
-            with self.subTest(worktree=worktree.name):
-                self.assertEqual(drafts._marker_admin_dir(worktree), drafts._admin_dir(worktree))
+    def test_the_index_accounts_for_every_worktree_git_registers(self):
+        index = drafts._state_index(self.repo)
+        self.assertEqual(set(index), set([self.repo] + self.linked))
+        self.assertEqual(set(index), set(drafts._registered_worktrees(self.repo)))
+        self.assertEqual(set(index.values()), {False})
+
+    def test_the_index_marks_the_worktree_whose_git_directory_holds_state(self):
+        self.add_state(self.linked[2])
+        index = drafts._state_index(self.repo)
+        self.assertEqual([path for path, held in index.items() if held], [self.linked[2]])
+        self.add_state(self.repo)
+        self.assertIs(drafts._state_index(self.repo)[self.repo], True)
+
+    def test_the_index_is_the_same_read_from_a_linked_worktree(self):
+        self.add_state(self.linked[0])
+        self.assertEqual(drafts._state_index(self.linked[1]), drafts._state_index(self.repo))
 
     def test_worktrees_with_no_draft_state_cost_no_git_process_each(self):
         found, calls = self.scan()
         self.assertEqual(found, [])
-        self.assertEqual([args for args in calls if args[:1] == ("rev-parse",)], [])
+        self.assertEqual([args for args in calls if args[:2] == ("rev-parse", "--git-dir")], [])
+        self.assertEqual(len(calls), 2)  # the worktree listing and the common directory
 
     def test_a_worktree_holding_draft_state_is_still_found_and_resolved_through_git(self):
-        state = drafts._admin_dir(self.linked[1]) / drafts.STATE_DIR
-        state.mkdir(parents=True)
-        (state / "state.json").write_text("{}\n", encoding="utf-8")
+        self.add_state(self.linked[1])
         found, calls = self.scan()
         self.assertEqual(found, [self.linked[1]])
-        self.assertEqual(len([args for args in calls if args[:1] == ("rev-parse",)]), 1)
+        self.assertEqual(len([args for args in calls if args[:2] == ("rev-parse", "--git-dir")]), 1)
 
-    def test_an_unreadable_entry_falls_back_to_git(self):
-        self.assertIsNone(drafts._marker_admin_dir(self.root / "absent"))
-        marker = self.linked[0] / ".git"
-        original = marker.read_text(encoding="utf-8")
-        marker.write_text("not a pointer\n", encoding="utf-8")
-        self.addCleanup(marker.write_text, original, "utf-8")
-        self.assertIsNone(drafts._marker_admin_dir(self.linked[0]))
+    def test_a_worktree_the_git_directory_does_not_account_for_is_resolved_through_git(self):
+        stray = self.root / "stray"
+        stray.mkdir()
+        (stray / ".git").write_text("gitdir: /nonexistent\n", encoding="utf-8")
+        real = drafts._registered_worktrees
+        with mock.patch.object(drafts, "_registered_worktrees", lambda repo: list(real(repo)) + [stray]):
+            with self.assertRaises(drafts.DraftError) as raised:
+                list(drafts._draft_worktrees(self.repo))
+        self.assertEqual(raised.exception.code, "git-failed")
 
-    def test_an_environment_override_falls_back_to_git(self):
-        with mock.patch.dict("os.environ", {"GIT_DIR": str(self.repo / ".git")}):
-            self.assertIsNone(drafts._marker_admin_dir(self.linked[0]))
+    def test_the_scan_opens_nothing_inside_the_worktrees_themselves(self):
+        opened = []
+        real_read = Path.read_text
+
+        def recording(path, *args, **kwargs):
+            opened.append(Path(path))
+            return real_read(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "read_text", recording):
+            list(drafts._draft_worktrees(self.repo))
+        common = (self.repo / ".git").resolve()
+        self.assertTrue(opened)
+        self.assertEqual([path for path in opened if common not in path.resolve().parents], [])
+
+    def test_a_missing_or_malformed_registration_is_left_out_of_the_index(self):
+        common = (self.repo / ".git").resolve()
+        entries = sorted((common / "worktrees").iterdir())
+        (entries[0] / "gitdir").write_text("\n", encoding="utf-8")
+        (entries[1] / "gitdir").write_text(str(self.root / "elsewhere") + "\n", encoding="utf-8")
+        index = drafts._state_index(self.repo)
+        self.assertEqual(set(index), {self.repo, self.linked[2]})
 
 
 if __name__ == "__main__":
