@@ -56,6 +56,50 @@ class RequestValidationTests(unittest.TestCase):
                     module_authoring._normalized(request)
                 self.assertEqual(caught.exception.code, code)
 
+    def test_the_preview_copy_never_writes_through_a_linked_path(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(os.path.realpath(temporary))
+            outside = base / "outside"
+            outside.mkdir()
+            (outside / "manifests.json").write_text("{}", encoding="utf-8")
+            own_path = base / "personal"
+            own_path.mkdir()
+            (own_path / "rules").symlink_to(outside, target_is_directory=True)
+            (own_path / "manifests.json").symlink_to(outside / "manifests.json")
+            own = {"path": own_path, "label": "personal", "id": "root-1"}
+            for relative in ("rules/new.md", "manifests.json"):
+                with self.subTest(relative=relative), \
+                        mock.patch.object(module_authoring, "resolution_findings", return_value=[]):
+                    with self.assertRaises(drafts.DraftError) as caught:
+                        module_authoring._candidate_findings(
+                            None, base, {"primitive_roots": [str(own_path)]}, own,
+                            {relative: b"planned\n"})
+                    self.assertEqual(caught.exception.code, "symlink-path")
+            self.assertEqual(sorted(path.name for path in outside.iterdir()), ["manifests.json"])
+            self.assertEqual((outside / "manifests.json").read_text(encoding="utf-8"), "{}")
+
+    def test_the_preview_copy_writes_planned_files_into_ordinary_directories(self):
+        seen = {}
+
+        def findings(_posture, config, _root):
+            candidate = Path(config["primitive_roots"][0])
+            seen["text"] = (candidate / "rules" / "new.md").read_bytes()
+            return []
+
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(os.path.realpath(temporary))
+            for exists in (True, False):
+                own_path = base / ("personal-%s" % exists)
+                if exists:
+                    (own_path / "rules").mkdir(parents=True)
+                own = {"path": own_path, "label": "personal", "id": "root-1"}
+                with mock.patch.object(module_authoring, "resolution_findings", side_effect=findings):
+                    self.assertEqual(module_authoring._candidate_findings(
+                        None, base, {"primitive_roots": [str(own_path)]}, own,
+                        {"rules/new.md": b"planned\n"}), [])
+                self.assertEqual(seen.pop("text"), b"planned\n")
+                self.assertFalse((own_path / "rules" / "new.md").exists())
+
     def test_a_fork_is_named_apart_from_its_source_so_its_switch_stays_its_own(self):
         normalized = module_authoring._normalized({"action": "fork", "source": "core:rules:secrets"})
         self.assertEqual(normalized["name"], "secrets-fork")
