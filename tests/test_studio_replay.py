@@ -186,7 +186,7 @@ class StudioReplayTests(unittest.TestCase):
 
             def worker(label):
                 try:
-                    start.wait()
+                    start.wait(30)
 
                     def update(stage):
                         rows = (stage / "history.jsonl").read_text(encoding="utf-8")
@@ -204,11 +204,17 @@ class StudioReplayTests(unittest.TestCase):
                 except BaseException as exc:
                     errors.append(exc)
 
-            threads = [threading.Thread(target=worker, args=(label,)) for label in ("one", "two")]
+            # Daemon threads with a bounded join: a deadlocked transaction fails this test instead
+            # of hanging the suite, and its per-directory file lock cannot block other tests.
+            threads = [threading.Thread(target=worker, args=(label,), daemon=True)
+                       for label in ("one", "two")]
             for thread in threads:
                 thread.start()
+            deadline = time.monotonic() + 30
             for thread in threads:
-                thread.join()
+                thread.join(max(0.0, deadline - time.monotonic()))
+            self.assertFalse([thread for thread in threads if thread.is_alive()],
+                             "a history transaction did not finish")
 
             rows = [json.loads(line) for line in
                     (history / "history.jsonl").read_text(encoding="utf-8").splitlines()]
