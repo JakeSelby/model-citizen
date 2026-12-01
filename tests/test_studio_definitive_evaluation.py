@@ -424,6 +424,45 @@ class JudgeReadTests(unittest.TestCase):
         self.assertTrue(refused["errors"][0].startswith("diff-quality judge: "))
 
 
+    def test_a_complete_nearest_judge_with_a_linked_file_is_an_error_never_a_farther_report(self):
+        self.copy_judge(self.tag / definitive.JUDGE_FOLDER)
+        nearest = self.tag / "m-one" / definitive.JUDGE_FOLDER
+        self.copy_judge(nearest)
+        (nearest / "verdicts.jsonl").unlink()
+        (nearest / "verdicts.jsonl").symlink_to(self.tag / definitive.JUDGE_FOLDER / "verdicts.jsonl")
+        with mock.patch.object(definitive.subprocess, "run") as launch:
+            reports = definitive.engine_reports(self.repository, self.relative)
+        launch.assert_not_called()
+        self.assertIsNone(reports["judge"])
+        self.assertEqual(reports["errors"],
+                         ["diff-quality judge: a judge file is a link or not a regular file"])
+
+    def test_an_incomplete_nearest_judge_still_falls_back_to_a_farther_one(self):
+        self.copy_judge(self.tag / definitive.JUDGE_FOLDER)
+        (self.tag / "m-one" / definitive.JUDGE_FOLDER).mkdir()
+        reports = definitive.engine_reports(self.repository, self.relative)
+        self.assertEqual(reports["errors"], [])
+        self.assertIsNotNone(reports["judge"])
+
+    def test_a_judge_file_changed_while_the_child_reads_is_not_kept(self):
+        self.copy_judge(self.tag / definitive.JUDGE_FOLDER)
+        verdicts = self.tag / definitive.JUDGE_FOLDER / "verdicts.jsonl"
+        real, calls = subprocess.run, []
+
+        def changing(*args, **kwargs):
+            calls.append(args[0])
+            if len(calls) == 1:
+                verdicts.write_bytes(verdicts.read_bytes() + b"\n")
+            return real(*args, **kwargs)
+
+        with mock.patch.object(definitive.subprocess, "run", changing):
+            definitive.engine_reports(self.repository, self.relative)
+            self.assertEqual(definitive._JUDGE_CACHE, {})
+            definitive.engine_reports(self.repository, self.relative)
+            definitive.engine_reports(self.repository, self.relative)
+        self.assertEqual(len(calls), 2)
+
+
 class EngineOutputTests(unittest.TestCase):
     """The engine documents run detail and the replay analysis show generically: every arm with its
     comparisons and named primaries, a partial set with its cells used, and not-applicable
