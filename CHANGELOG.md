@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Review and apply no longer refuse a draft's new personal rule when the checkout's
+  `personal-primitives` is already registered: the apply now moves that registration to the
+  destination it writes the files to, and a rollback restores it. When that checkout folder holds
+  files, both refuse `root-in-checkout` and ask you to move them to the destination first. (#1388)
+
 ## [0.15.0] — 2026-10-12
 
 ### Added

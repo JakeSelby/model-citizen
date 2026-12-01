@@ -368,9 +368,44 @@ def _restore_root(dest: Path, operations: List[Dict[str, Any]], created: Iterabl
 # --------------------------------------------------------------------------- configuration
 
 
+def _writes_root(operations: Iterable[Mapping[str, Any]]) -> bool:
+    return any(item["action"] == "write" for item in operations)
+
+
+def _registered_move(repo: Path, worktree: Path, draft: Mapping[str, Any], live: Mapping[str, Any],
+                     dest: Path) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, str]]]:
+    """The `primitive_roots` row that moves a root live already registers in the checkout to `dest`.
+
+    Without it, files written to `dest` are in no registered root, so a switch for one of them
+    is refused. A checkout root that holds anything is refused instead: dropping its
+    registration would orphan what it holds.
+    """
+    roots = live.get("primitive_roots")
+    if not _registered_root(repo, worktree, draft)[0] or not isinstance(roots, list):
+        return None, []
+    absolute = [os.path.abspath(str(Path(value).expanduser())) if isinstance(value, str) else ""
+                for value in roots]
+    wanted = _root_target(repo, worktree, roots, dest)
+    if os.path.abspath(str(dest)) in absolute or _canonical(wanted) == _canonical(roots):
+        return None, []
+    own = {os.path.abspath(str(repo / OWN_ROOT)), os.path.abspath(str(worktree / OWN_ROOT))}
+    for value, path in zip(roots, absolute):
+        if path in own and os.path.isdir(path) and os.listdir(path):
+            return None, [{"code": "root-in-checkout", "message": (
+                value + " is registered and holds files; move its files to the destination ("
+                + str(dest) + ") and register that folder, then review again")}]
+    return {"key": "primitive_roots", "after": wanted, "live": roots, "action": "set",
+            "value": _value_text(wanted)}, []
+
+
 def _config_changes(repo: Path, worktree: Path, base: Mapping[str, Any], draft: Mapping[str, Any],
-                    live: Mapping[str, Any], dest: Path) -> Tuple[List[Dict[str, Any]], List[Dict[str, str]]]:
-    """Every key the draft changes from its base: what it writes now, or why it cannot."""
+                    live: Mapping[str, Any], dest: Path,
+                    writes_root: bool = False) -> Tuple[List[Dict[str, Any]], List[Dict[str, str]]]:
+    """Every key the draft changes from its base: what it writes now, or why it cannot.
+
+    With `writes_root`, the plan writes files to `dest`, so a root live registers in the checkout
+    moves there too, even when the draft left `primitive_roots` as its base had it.
+    """
     target = dict(draft)
     if "primitive_roots" in target:
         target["primitive_roots"] = _root_target(repo, worktree, target["primitive_roots"], dest)
@@ -399,6 +434,12 @@ def _config_changes(repo: Path, worktree: Path, base: Mapping[str, Any], draft: 
         if row["action"] in ("set", "unset"):
             row["value"] = None if removed else _value_text(desired)
         changes.append(row)
+    if writes_root and not any(row["key"] == "primitive_roots" for row in changes):
+        moved, moved_refusals = _registered_move(repo, worktree, draft, live, dest)
+        refusals.extend(moved_refusals)
+        if moved is not None:
+            changes.append(dict(moved, before=before.get("primitive_roots")))
+            changes.sort(key=lambda row: row["key"])
     return changes, refusals
 
 
@@ -430,7 +471,8 @@ def _simulate(repo: Path, worktree: Path, base: Mapping[str, Any], draft: Mappin
             shutil.copytree(str(live_dest), str(dest), symlinks=True)
         _write_root(dest, root_operations, [])
         changes, _refusals = _config_changes(repo, worktree, base, draft,
-                                             _read_json_bytes(live_bytes), dest)
+                                             _read_json_bytes(live_bytes), dest,
+                                             _writes_root(root_operations))
         pending = sorted((item for item in changes if item["action"] in ("set", "unset")),
                          key=_priority)
         environment = _check_environment(home)
@@ -649,10 +691,11 @@ def _plan(repo: Path, worktree: Path, state: Dict[str, Any], raw_config: Dict[st
     personal = [item for item in changed if item["scope"] == "personal"]
     operations, root_refusals = _root_plan(worktree, state, personal, dest)
     refusals.extend(root_refusals)
-    changes, config_refusals = _config_changes(repo, worktree, base_config, raw_config, live, dest)
+    changes, config_refusals = _config_changes(repo, worktree, base_config, raw_config, live, dest,
+                                               _writes_root(operations))
     refusals.extend(config_refusals)
     order: List[str] = []
-    if not any(item["code"] in ("config-diverged",) for item in refusals):
+    if not any(item["code"] in ("config-diverged", "root-in-checkout") for item in refusals):
         order, simulated = _simulate(repo, worktree, base_config, raw_config, live_bytes, dest,
                                      operations)
         refusals.extend(simulated)
