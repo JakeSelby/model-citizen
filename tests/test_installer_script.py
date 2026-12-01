@@ -8,6 +8,7 @@ Every run gets a disposable HOME, so nothing here can reach the real one.
 """
 import os
 import shutil
+import shlex
 import subprocess
 import tempfile
 import unittest
@@ -97,6 +98,14 @@ class InstallerScriptTests(unittest.TestCase):
         claude = self.home / ".claude"
         self.assertEqual(sorted(p.name for p in claude.iterdir()) if claude.is_dir() else [], [])
         self.assertFalse((self.home / ".codex").exists())
+
+    def test_the_studio_command_it_prints_survives_a_space_in_the_checkout_path(self):
+        checkout = self.home / "my repos" / "agent-harness"
+        result = self.run_script(HARNESS_CHECKOUT=str(checkout))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        last = result.stdout.rstrip().splitlines()[-1]
+        command = last.split("browser:", 1)[1]
+        self.assertEqual(shlex.split(command), [str(checkout / "bin" / "citizen"), "studio"])
 
     def test_a_second_run_updates_in_place_and_keeps_the_configuration(self):
         self.assertEqual(self.run_script().returncode, 0)
