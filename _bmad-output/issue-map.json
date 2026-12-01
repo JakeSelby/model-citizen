@@ -4,7 +4,7 @@
   "native_type_projection": "labels-only",
   "generated_at": "2026-09-22",
   "next_ids": {
-    "bug": 193,
+    "bug": 207,
     "chore": 117,
     "decision": 15,
     "epic": 30,
@@ -10044,6 +10044,19 @@
       "type": "chore",
       "native_type": "Task",
       "artifact_path": "_bmad-output/implementation-artifacts/AH-C116.md",
+      "parent_bmad_id": null,
+      "parent_github_number": null,
+      "lifecycle": "active",
+      "provenance": "authored"
+    },
+    {
+      "bmad_id": "AH-B206",
+      "github_number": 1381,
+      "github_url": "https://github.com/JakeSelby/model-citizen/issues/1381",
+      "title": "Worktree paths and replay selections are bounded where they are parsed",
+      "type": "bug",
+      "native_type": "Bug",
+      "artifact_path": "_bmad-output/implementation-artifacts/AH-B206.md",
       "parent_bmad_id": null,
       "parent_github_number": null,
       "lifecycle": "active",
