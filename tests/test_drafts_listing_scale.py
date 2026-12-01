@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
 """Draft listing must not run a git process for every worktree that is not a draft."""
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -90,6 +91,19 @@ class DraftListingScaleTests(unittest.TestCase):
             with self.assertRaises(drafts.DraftError) as raised:
                 list(drafts._draft_worktrees(self.repo))
         self.assertEqual(raised.exception.code, "git-failed")
+
+    def test_a_registered_worktree_whose_own_entry_points_elsewhere_is_resolved_through_git(self):
+        (self.linked[0] / ".git").write_text("gitdir: " + str(self.root / "missing") + "\n", encoding="utf-8")
+        self.assertEqual(set(drafts._state_index(self.repo)), {self.repo, self.linked[1], self.linked[2]})
+        with self.assertRaises(drafts.DraftError) as raised:
+            list(drafts._draft_worktrees(self.repo))
+        self.assertEqual(raised.exception.code, "git-failed")
+
+    def test_a_worktree_removed_from_disk_costs_no_git_process(self):
+        shutil.rmtree(str(self.linked[0]))
+        found, calls = self.scan()
+        self.assertEqual(found, [])
+        self.assertEqual(len(calls), 2)
 
     def test_the_scan_opens_nothing_inside_the_worktrees_themselves(self):
         opened = []

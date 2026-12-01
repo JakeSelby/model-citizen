@@ -317,8 +317,8 @@ def _state_index(repo: Path) -> Dict[Path, bool]:
 
     Read from the common git directory alone, one git process in all: the main checkout's state
     sits in that directory, and each linked worktree's sits under `worktrees/<id>`, whose `gitdir`
-    file names the checkout it belongs to. A worktree missing from the index is not known either
-    way, and the caller resolves it through git."""
+    file names the checkout it belongs to. A worktree missing from the index, or whose own entry
+    no longer points back, is not known either way, and the caller resolves it through git."""
     try:
         raw = _git(repo, "rev-parse", "--git-common-dir").stdout.strip()
     except DraftError:
@@ -344,6 +344,15 @@ def _state_index(repo: Path) -> Dict[Path, bool]:
         marker = Path(pointer)
         marker = marker if marker.is_absolute() else entry / marker
         if marker.name != ".git":
+            continue
+        try:
+            # The checkout's own entry must still point back here. Its size is compared, not its
+            # text, so the scan opens no file inside a checkout; one that differs is left to git.
+            if marker.lstat().st_size != len(os.fsencode("gitdir: %s\n" % entry)):
+                continue
+        except FileNotFoundError:
+            pass  # a checkout removed from disk holds nothing; `_state_path` passes it over
+        except OSError:
             continue
         index[marker.parent.resolve()] = (entry / STATE_DIR / "state.json").is_file()
     return index
