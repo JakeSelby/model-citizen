@@ -1,7 +1,7 @@
 // The Sessions page's two charts: calls per 50k of context across the window, and one session's
 // context per call. Both draw the cost stance's 160k and 400k lines; plain SVG, so they render
 // in the unit tests and need no chart library.
-import { band, count, tokens, type Bucket, type CallPoint, type ContextLines } from "./sessionsModel";
+import { band, bucketBand, count, tokens, type Bucket, type CallPoint, type ContextLines } from "./sessionsModel";
 
 import "./sessions.css";
 
@@ -23,9 +23,9 @@ export function ContextHistogram({ buckets, lines }: { buckets: Bucket[]; lines:
     aria-label={`Context per call: ${count(total)} calls in 50k buckets, with the ${tokens(lines.warn)} and ${tokens(lines.limit)} lines`}>
     {buckets.map((b, i) => {
       const h = (b.calls / peak) * INNER_H;
-      return <rect key={b.from} data-bucket={b.from} data-band={band(b.from + 1, lines)} className="sessions-bar"
+      return <rect key={b.from} data-bucket={b.from} data-band={bucketBand(b, lines)} className="sessions-bar"
         x={PAD.left + i * slot + 1} y={PAD.top + INNER_H - h} width={Math.max(1, slot - 2)} height={b.calls ? Math.max(2, h) : 0}>
-        <title>{`${tokens(b.from)}${b.to === null ? "+" : ` to ${tokens(b.to)}`}: ${count(b.calls)} calls`}</title>
+        <title>{`${tokens(b.from)}${b.to === null ? "+" : ` to ${tokens(b.to)}`}: ${count(b.calls)} calls${bucketBand(b, lines) === "mixed" ? ", across a line" : ""}`}</title>
       </rect>;
     })}
     <Line x={x(lines.warn)} label={`${tokens(lines.warn)} line`} kind="warn" />
