@@ -198,6 +198,9 @@ class ScriptedSession:
             messages.append(self.user_turn("Stop hook feedback: " + folded["block"]))
         # A manual compaction: the event is raised, and only an automatic one writes a snapshot.
         self.fire("PreCompact", trigger="manual", custom_instructions="")
+        # A call the auto-mode classifier refused: raised, and never an answer.
+        self.fire("PermissionDenied", tool_name="Read", tool_input={"file_path": "/etc/hosts"},
+                  tool_use_id="toolu_refused", reason="[Fixture]")
         self.fire("SessionEnd", reason="other")
 
 

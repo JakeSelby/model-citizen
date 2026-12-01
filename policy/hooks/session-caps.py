@@ -13,8 +13,11 @@ live in one append-only journal, `caps/<session>.jsonl` under the harness state 
 every count is recomputed from it. A subagent is live from its `SubagentStart` to its
 `SubagentStop`, and a start with no stop decays after `RUNNING_TTL`, as the usage feed's does.
 One message can launch many spawns before any of them has started, so an allowed spawn is also a
-reservation that counts as live until a start consumes it or `RESERVE_TTL` passes. A search is
-counted when it is allowed. A subagent's own tool calls carry its parent's `session_id`, so its
+reservation that counts as live until a start consumes it or `RESERVE_TTL` passes. A spawn every
+hook allowed can still be refused by the auto-mode classifier, which runs after them; its
+`PermissionDenied` event gives back the reservation that call made, matched by `tool_use_id`, so
+a re-issue is not denied at a cap the refused call is still holding. A reservation a start has
+already consumed is never given back. A search is counted when it is allowed. A subagent's own tool calls carry its parent's `session_id`, so its
 searches count against the parent session.
 
 **A blocked stop.** Another `SubagentStop` hook can block the stop, and the subagent then runs
@@ -69,6 +72,8 @@ RUNNING_TTL = 3 * 3600
 # A spawn's start follows its PreToolUse within seconds; a reservation older than this belongs to
 # a spawn that never started (refused later in the chain, or failed) and stops counting.
 RESERVE_TTL = 60
+# The event Claude Code raises when its auto-mode classifier refuses a call the hooks allowed.
+REFUSED = "PermissionDenied"
 HEADLESS_ENTRY = "sdk-cli"
 HEADLESS_VARIABLE = "HARNESS_SESSION_CAPS_HEADLESS"
 IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}\Z")
@@ -250,7 +255,9 @@ def tally(entries, now=None, probe=None):
     """`{"live", "running", "reserved", "searches", "warned"}` from a session's journal.
 
     A start consumes the oldest reservation made before it, which is the spawn that caused it
-    when spawns start in order and a harmless undercount for a moment when they do not. With
+    when spawns start in order and a harmless undercount for a moment when they do not. A release
+    removes the open reservation its `use` names, or with no `use` the newest open one; a
+    reservation already consumed is not open, so a release never frees a started subagent. With
     `probe`, `continued` as a spawn passes it, a subagent whose last stop `probe` says was
     followed by a turn is running again from that stop.
     """
@@ -262,14 +269,23 @@ def tally(entries, now=None, probe=None):
         if kind == "start" and isinstance(entry.get("id"), str):
             running[entry["id"]] = at
             stopped.pop(entry["id"], None)
-            earlier = [r for r in reserved if r <= at]
+            earlier = [r for r in reserved if r[0] <= at]
             if earlier:
-                reserved.remove(min(earlier))
+                reserved.remove(min(earlier, key=lambda r: r[0]))
         elif kind == "stop" and isinstance(entry.get("id"), str):
             if running.pop(entry["id"], None) is not None or entry["id"] in stopped:
                 stopped[entry["id"]] = entry
         elif kind == "spawn":
-            reserved.append(at)
+            use = entry.get("use")
+            reserved.append((at, use if isinstance(use, str) else None))
+        elif kind == "release" and reserved:
+            use = entry.get("use")
+            if isinstance(use, str):
+                named = [r for r in reserved if r[1] == use]
+                if named:
+                    reserved.remove(named[0])
+            else:
+                reserved.remove(max(reserved, key=lambda r: r[0]))
         elif kind == "search":
             searches += 1
         elif kind == "warned" and isinstance(entry.get("cap"), str):
@@ -280,7 +296,7 @@ def tally(entries, now=None, probe=None):
             if isinstance(at, (int, float)) and now - at <= RUNNING_TTL and probe(stop):
                 running[agent_id] = at
     live_running = sum(1 for at in running.values() if now - at <= RUNNING_TTL)
-    live_reserved = sum(1 for at in reserved if now - at <= RESERVE_TTL)
+    live_reserved = sum(1 for at, _ in reserved if now - at <= RESERVE_TTL)
     return {"live": live_running + live_reserved, "running": live_running,
             "reserved": live_reserved, "searches": searches, "warned": warned}
 
@@ -359,6 +375,15 @@ def warn(text):
     return {"hookSpecificOutput": {"additionalContext": "session-caps: " + text}}
 
 
+def reservation(payload):
+    """The journal record of an allowed spawn, carrying its `tool_use_id` when it has a usable one."""
+    record = {"t": "spawn", "at": time.time()}
+    use = payload.get("tool_use_id")
+    if isinstance(use, str) and IDENTIFIER.match(use):
+        record["use"] = use
+    return record
+
+
 def on_spawn(payload, env, path, workflow=False):
     """A spawn or a `Workflow` launch: deny at the fan-out cap, warn past 80% of it."""
     cap = fanout_cap(env)
@@ -381,12 +406,12 @@ def on_spawn(payload, env, path, workflow=False):
             log("would-deny" if held else "deny", text, payload, env, fields)
             if held:
                 if not workflow:
-                    append(path, {"t": "spawn", "at": time.time()})
+                    append(path, reservation(payload))
                 return warn("a headless run is past the fan-out cap (%d live, cap %d); this %s "
                             "was let through" % (live, cap, what))
             return deny(reason)
         if not workflow:
-            append(path, {"t": "spawn", "at": time.time()})
+            append(path, reservation(payload))
         after = live if workflow else live + 1
         if past_warning(after, cap):
             log("warn", text, payload, env, fields)
@@ -455,6 +480,23 @@ def on_subagent(payload, env, path, kind):
     return {}
 
 
+def on_refused(payload, path):
+    """A spawn the classifier refused after the hooks allowed it: give its reservation back.
+
+    Journalled as a release rather than checked here, so `tally` decides against the order of
+    events: a start already journalled has consumed the reservation and keeps its slot.
+    """
+    use = payload.get("tool_use_id")
+    record = {"t": "release", "at": time.time()}
+    if use is not None:
+        if not (isinstance(use, str) and IDENTIFIER.match(use)):
+            return {}
+        record["use"] = use
+    with Lock(path.with_suffix(".lock")):
+        append(path, record)
+    return {}
+
+
 def run(payload, env=None):
     env = os.environ if env is None else env
     path = journal_path(payload.get("session_id"), env)
@@ -465,6 +507,8 @@ def run(payload, env=None):
         return on_subagent(payload, env, path, "start")
     if kind == "SubagentStop":
         return on_subagent(payload, env, path, "stop")
+    if kind == REFUSED:
+        return on_refused(payload, path) if tool == "Agent" else {}
     if kind != "PreToolUse":
         return {}
     if tool == "Agent":

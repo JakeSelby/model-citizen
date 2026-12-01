@@ -21,7 +21,11 @@ BASE_EVENTS = ("PreToolUse", "PostToolUse", "SessionStart", "Stop", "SessionEnd"
 FEED_EVENTS = ("UserPromptSubmit", "SubagentStart", "SubagentStop")
 # The compaction snapshot's event (`policy/hooks/pre-compact.py`). Claude Code only, like the feed's.
 COMPACT_EVENTS = ("PreCompact",)
-EVENTS = {"claude-code": BASE_EVENTS + FEED_EVENTS + COMPACT_EVENTS, "codex": BASE_EVENTS}
+# A call the auto-mode classifier refused after PreToolUse allowed it; Claude Code only. Codex has
+# no such event, so a refused spawn there would keep its slot, but Codex is not held to the cap.
+DENIED_EVENTS = ("PermissionDenied",)
+EVENTS = {"claude-code": BASE_EVENTS + FEED_EVENTS + COMPACT_EVENTS + DENIED_EVENTS,
+          "codex": BASE_EVENTS}
 # The tools that write a file by path, after `ALIASES`; `apply_patch` names its paths in the patch.
 FILE_TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit", "apply_patch")
 ROLE_NAME = re.compile(r"[a-z][a-z0-9-]*")
@@ -1619,6 +1623,12 @@ def _dispatch(runtime, payload):
             # Journals the start or stop the fan-out count reads; it never answers these events.
             invoke("session-caps", event)
         return invoke("usage-feed", event)
+    if kind in DENIED_EVENTS:
+        # Never an answer: the denial stands. Only `session-caps` listens, to give a refused
+        # spawn's reservation back so a re-issue is not denied at a cap it still holds.
+        if runtime == "claude-code" and tool == "Agent":
+            invoke("session-caps", event)
+        return {}
     if kind in COMPACT_EVENTS:
         # Never an answer: a block here runs the context on toward the window's limit. The
         # snapshot is written for an automatic compaction and its failures stay in the hook.
