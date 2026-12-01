@@ -33,6 +33,9 @@ AUTHORITY_LOCK_NAME = "run-authority.lock"
 DATABASE_NAME = "run-index.sqlite3"
 MAX_SOURCE_BYTES = 64 * 1024 * 1024
 MAX_RECORD_BYTES = 4 * 1024 * 1024
+# An intent embeds a sidecar line as a JSON string, which at most doubles it (each quote or
+# backslash gains one escape byte), plus a small authority line, metadata and head.
+MAX_INTENT_BYTES = 2 * MAX_RECORD_BYTES + 64 * 1024
 MAX_RESULTS_FILES = 4096
 RESULTS_DEPTH = 3
 MAX_STATIC_REVISIONS = 200
@@ -269,18 +272,19 @@ def _read_metadata(directory_fd: int) -> Optional[Dict[str, Any]]:
     return value
 
 
-def _read_control_json(directory_fd: int, name: str) -> Optional[Dict[str, Any]]:
+def _read_control_json(directory_fd: int, name: str,
+                       maximum: int = MAX_RECORD_BYTES) -> Optional[Dict[str, Any]]:
     descriptor = -1
     try:
         descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=directory_fd)
         info = os.fstat(descriptor)
-        if (not stat.S_ISREG(info.st_mode) or info.st_size > MAX_RECORD_BYTES
+        if (not stat.S_ISREG(info.st_mode) or info.st_size > maximum
                 or stat.S_IMODE(info.st_mode) != 0o600):
             raise RunStoreError("run authority control file is unsafe: " + name)
         if hasattr(os, "getuid") and info.st_uid != os.getuid():
             raise RunStoreError("run authority control file is owned by another user: " + name)
-        data = os.read(descriptor, MAX_RECORD_BYTES + 1)
-        if len(data) != info.st_size or len(data) > MAX_RECORD_BYTES:
+        data = os.read(descriptor, maximum + 1)
+        if len(data) != info.st_size or len(data) > maximum:
             raise RunStoreError("run authority control file changed while read: " + name)
         value = _loads(data.decode("utf-8"))
     except FileNotFoundError:
@@ -492,6 +496,9 @@ def _ensure_append(directory_fd: int, name: str, old_size: int, line: bytes) -> 
         elif info.st_size == old_size + len(line):
             if os.pread(descriptor, len(line), old_size) != line:
                 raise RunStoreError("run append target conflicts with durable intent: " + name)
+            # An earlier attempt may have written the line and then failed its sync.
+            _sync(descriptor)
+            _sync(directory_fd)
         else:
             raise RunStoreError("run append target has unexpected size: " + name)
     except OSError as exc:
@@ -548,7 +555,7 @@ def _recover_append_intent(state_fd: int, locked: bool = False) -> None:
         with _authority_lock(state_fd):
             _recover_append_intent(state_fd, locked=True)
         return
-    intent = _read_control_json(state_fd, APPEND_INTENT_NAME)
+    intent = _read_control_json(state_fd, APPEND_INTENT_NAME, MAX_INTENT_BYTES)
     if intent is not None:
         _apply_append_intent(state_fd, intent)
 
@@ -792,6 +799,13 @@ def append_sidecar(directory_fd: int, record: Mapping[str, Any],
                 "head_hash": authority["hash"],
             },
         }
+        # Refuse here, before the intent is durable: an intent that recovery cannot finish
+        # or cannot read would block every later read and write of run history.
+        if (sidecar_old_size + len(line) > MAX_SOURCE_BYTES
+                or authority_old_size + len(authority_line) > MAX_SOURCE_BYTES):
+            raise RunStoreError("run history has reached its size limit")
+        if len(_canonical(intent)) + 1 > MAX_INTENT_BYTES:
+            raise RunStoreError("run append intent exceeds the size limit")
         _atomic_json(state_fd, APPEND_INTENT_NAME, intent)
         _apply_append_intent(state_fd, intent)
         return
@@ -1341,7 +1355,15 @@ class RunStore:
             version = int(self.connection.execute("PRAGMA user_version").fetchone()[0])
             if version > STORE_SCHEMA_VERSION:
                 raise RunStoreError("unsupported run index schema version: " + str(version))
+            if version == STORE_SCHEMA_VERSION:
+                return
             with self.connection:
+                # sqlite3 runs DDL outside any implicit transaction, so open one explicitly:
+                # the schema changes, backfill and version then commit or roll back together.
+                self.connection.execute("BEGIN IMMEDIATE")
+                version = int(self.connection.execute("PRAGMA user_version").fetchone()[0])
+                if version > STORE_SCHEMA_VERSION:
+                    raise RunStoreError("unsupported run index schema version: " + str(version))
                 if version == 0:
                     self.connection.execute(
                         "CREATE TABLE runs (run_id TEXT PRIMARY KEY, source_kind TEXT NOT NULL, "
@@ -1440,6 +1462,8 @@ class RunStore:
         if existing_row is not None:
             existing = _loads(existing_row[0])
             self._assert_compatible(existing, sealed)
+            if existing_row[0] == body:
+                return  # already indexed at this authority version; polls stay read-only
             self.connection.execute(
                 "UPDATE runs SET source_kind=?,source_path=?,suite_id=?,status=?,record_json=?,"
                 "source_digest=?,indexed_at=?,created_at=?,completed_at=?,target_kind=?,"

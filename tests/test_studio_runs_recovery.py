@@ -114,6 +114,17 @@ class StudioRunRecoveryTests(unittest.TestCase):
         self.assertEqual(list((self.state / "preparations").iterdir()), [])
         self.assertEqual(supervisor.history.get(run_id)["run_id"], run_id)
 
+    def test_polling_unchanged_runs_writes_nothing_to_the_index(self):
+        supervisor = self.supervisor()
+        with mock.patch.object(supervisor, "_admit_locked"):
+            created = supervisor.start("fixture", {}, "installed", "current")
+            supervisor.list()
+            before = supervisor.history.connection.total_changes
+            for _ in range(3):
+                supervisor.show(created["run_id"])
+                supervisor.list()
+        self.assertEqual(supervisor.history.connection.total_changes, before)
+
     def test_read_only_list_skips_a_run_removed_during_the_scan(self):
         supervisor = self.supervisor()
         with mock.patch.object(supervisor, "_admit_locked"):
