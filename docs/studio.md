@@ -160,9 +160,14 @@ citizen draft create NAME [--base installed|vX.Y.Z] [--source PAGE]
 citizen draft list           # drafts, open, tested, applied or rolled back, and installed drift
 citizen draft history        # every apply and rollback, newest first
 citizen draft diff NAME      # source and private configuration changes
-citizen draft rebase NAME    # onto the installed revision; stops at a Git conflict
-citizen draft discard NAME   # refuses a dirty or conflicted draft
+citizen draft rebase NAME [--continue|--abort]  # onto the installed revision; stops at a Git conflict
+citizen draft discard NAME   # refuses a dirty draft or one with a rebase to finish
 ```
+
+A rebase that stops at a conflict leaves the draft mid-rebase, and saving, rebasing again and
+discarding are refused until it is finished. Resolve and stage the conflicts in the draft checkout,
+then run `citizen draft rebase NAME --continue`, which also adopts a rebase you finished with Git by
+hand; `--abort` returns the draft to its saved revision.
 
 On Changes, pick a draft with **Drafts** in the header, then change it in the draft editor:
 

@@ -381,7 +381,7 @@ def describe(repo: Path, worktree: Path, state: Optional[Dict[str, Any]] = None,
     installed = _revision(repo) if installed is None else installed
     behind = _git(repo, "rev-list", "--count", state["base_revision"] + ".." + installed, check=False)
     behind_by = int(behind.stdout.strip()) if behind.returncode == 0 and behind.stdout.strip().isdigit() else None
-    conflicted = _rebase_in_progress(worktree, admin)
+    conflicted = _rebase_in_progress(worktree, admin) or bool(state.get("pending_rebase"))
     return {
         "draft_id": state["draft_id"],
         "name": state["name"],
@@ -1141,6 +1141,7 @@ def checkpoint(
             if prior["digest"] != digest:
                 raise DraftError("idempotency-conflict", "idempotency key was already used for a different save")
             return dict(prior["result"], replayed=True)
+        _refuse_pending_rebase(worktree, state, in_progress=False)
         actual = _revision(worktree)
         if base_revision != state["revision"] or actual != state["revision"]:
             raise DraftError("stale-revision", "draft revision changed; reload before saving")
@@ -1308,29 +1309,118 @@ def replay_request_response(
         return replayed
 
 
-def rebase(repo: Path, name: str) -> Dict[str, Any]:
+def _rebase_guidance(name: str) -> str:
+    return ("resolve the conflicts in the draft checkout, then run `citizen draft rebase %s "
+            "--continue`, or `--abort` to return to the saved revision" % name)
+
+
+def _refuse_pending_rebase(worktree: Path, state: Dict[str, Any], in_progress: bool = True) -> None:
+    if state.get("pending_rebase") or (in_progress and _rebase_in_progress(worktree)):
+        raise DraftError("rebase-conflict", "the draft has a rebase to finish: " + _rebase_guidance(state["name"]))
+
+
+def _rebase_stopped(worktree: Path, state: Dict[str, Any], run: subprocess.CompletedProcess) -> DraftError:
+    detail = run.stderr.strip() or run.stdout.strip() or "rebase stopped on a conflict"
+    return DraftError("rebase-conflict", _public_detail(detail, {"<draft>": worktree}) + "\n"
+                      + _rebase_guidance(state["name"]))
+
+
+def _settle_rebase(repo: Path, worktree: Path, state: Dict[str, Any], onto: str) -> Dict[str, Any]:
+    revision = _revision(worktree)
+    state["base_ref"] = "installed"
+    state["base_revision"] = onto
+    state["revision"] = revision
+    state.pop("pending_rebase", None)
+    paths = _paths(worktree)
+    _atomic_json(paths["state"], state)
+    _snapshot(paths, revision, paths["config"].read_bytes() if paths["config"].is_file() else None)
+    return describe(repo, worktree, state)
+
+
+def _commit_count(worktree: Path, revisions: str) -> Optional[int]:
+    run = _git(worktree, "rev-list", "--count", revisions, check=False)
+    count = run.stdout.strip()
+    return int(count) if run.returncode == 0 and count.isdigit() else None
+
+
+def _continue_rebase(repo: Path, worktree: Path, state: Dict[str, Any]) -> Dict[str, Any]:
+    if _rebase_in_progress(worktree):
+        unmerged = _git(worktree, "diff", "--name-only", "--diff-filter=U").stdout.strip()
+        if unmerged:
+            raise DraftError("rebase-conflict", "stage a resolution for every conflicted path first ("
+                             + _public_detail(", ".join(unmerged.splitlines()), {"<draft>": worktree})
+                             + "); " + _rebase_guidance(state["name"]))
+        run = _git(worktree, "-c", "core.editor=true", "rebase", "--continue", check=False)
+        if run.returncode or _rebase_in_progress(worktree):
+            raise _rebase_stopped(worktree, state, run)
+    # Adopt a finished rebase, the service's or one completed by hand, only when it is
+    # recognisably the recorded one: same branch, nothing loose, built on the recorded
+    # target, and no commits beyond those the draft held.
+    record = state.get("pending_rebase")
+    if not isinstance(record, dict) or not record.get("onto") or not record.get("from"):
+        raise DraftError("stale-revision", "draft checkout moved outside the draft service")
+    symbolic = _git(worktree, "symbolic-ref", "--quiet", "--short", "HEAD", check=False)
+    if symbolic.returncode or symbolic.stdout.strip() != state["branch"]:
+        raise DraftError("stale-revision", "draft checkout is not on the draft branch; the rebase was not adopted")
+    if _git(worktree, "status", "--porcelain", "--untracked-files=all").stdout.strip():
+        raise DraftError("stale-revision", "draft checkout has uncommitted changes; the rebase was not adopted")
+    onto = record["onto"]
+    head = _revision(worktree)
+    if _git(worktree, "merge-base", "--is-ancestor", onto, head, check=False).returncode:
+        raise DraftError("stale-revision", "draft checkout does not contain the revision it was "
+                         "rebased onto; the rebase was not adopted")
+    rebased = _commit_count(worktree, onto + ".." + head)
+    held = _commit_count(worktree, state["base_revision"] + ".." + record["from"])
+    if rebased is None or held is None or rebased > held:
+        raise DraftError("stale-revision", "draft checkout holds commits the draft did not; "
+                         "the rebase was not adopted")
+    return _settle_rebase(repo, worktree, state, onto)
+
+
+def _abort_rebase(repo: Path, worktree: Path, state: Dict[str, Any]) -> Dict[str, Any]:
+    if _rebase_in_progress(worktree):
+        _git(worktree, "rebase", "--abort")
+    else:
+        # Also the way back for a draft moved by hand with no record of a rebase.
+        if _git(worktree, "status", "--porcelain", "--untracked-files=all").stdout.strip():
+            raise DraftError("dirty-draft", "draft must be clean before returning it to the saved revision")
+        revision = state["revision"]
+        if _git(worktree, "cat-file", "-e", revision + "^{commit}", check=False).returncode:
+            raise DraftError("stale-revision", "the saved draft revision is no longer in the repository")
+        if _revision(worktree) != revision:
+            symbolic = _git(worktree, "symbolic-ref", "--quiet", "--short", "HEAD", check=False)
+            if symbolic.returncode or symbolic.stdout.strip() != state["branch"]:
+                raise DraftError("branch-mismatch", "draft branch no longer matches its recorded branch")
+            _git(worktree, "reset", "--quiet", "--keep", revision)
+    if "pending_rebase" in state:
+        state.pop("pending_rebase")
+        _atomic_json(_paths(worktree)["state"], state)
+    return describe(repo, worktree, state)
+
+
+def rebase(repo: Path, name: str, action: Optional[str] = None) -> Dict[str, Any]:
+    """Rebase a clean draft onto the installed revision, or `continue` or `abort` a stopped one."""
+    if action not in (None, "continue", "abort"):
+        raise DraftError("invalid-action", "a rebase action must be continue or abort")
     worktree, _ = find(repo, name)
     with _locked(worktree):
         state = _recover(worktree, _read_state(worktree))
-        if _rebase_in_progress(worktree):
-            raise DraftError("rebase-conflict", "draft already has a rebase conflict to resolve or abort")
+        if action == "continue":
+            return _continue_rebase(repo, worktree, state)
+        if action == "abort":
+            return _abort_rebase(repo, worktree, state)
+        _refuse_pending_rebase(worktree, state)
         if _revision(worktree) != state["revision"]:
             raise DraftError("stale-revision", "draft checkout moved outside the draft service")
         if _git(worktree, "status", "--porcelain", "--untracked-files=all").stdout.strip():
             raise DraftError("dirty-draft", "draft must be clean before rebasing")
         installed = _revision(repo)
+        state["pending_rebase"] = {"onto": installed, "from": state["revision"]}
+        _atomic_json(_paths(worktree)["state"], state)
         run = _git(worktree, "rebase", installed, check=False)
         if run.returncode:
-            detail = run.stderr.strip() or run.stdout.strip() or "rebase stopped on a conflict"
-            raise DraftError("rebase-conflict", detail)
-        revision = _revision(worktree)
-        state["base_ref"] = "installed"
-        state["base_revision"] = installed
-        state["revision"] = revision
-        _atomic_json(_paths(worktree)["state"], state)
-        config = _paths(worktree)["config"]
-        _snapshot(_paths(worktree), revision, config.read_bytes() if config.is_file() else None)
-        return describe(repo, worktree, state)
+            raise _rebase_stopped(worktree, state, run)
+        return _settle_rebase(repo, worktree, state, installed)
 
 
 def discard(
@@ -1341,8 +1431,7 @@ def discard(
     worktree, _ = find(repo, name)
     with _locked(worktree):
         state = _recover(worktree, _read_state(worktree))
-        if _rebase_in_progress(worktree):
-            raise DraftError("rebase-conflict", "abort or resolve the draft rebase before discarding")
+        _refuse_pending_rebase(worktree, state)
         if _revision(worktree) != state["revision"]:
             raise DraftError("stale-revision", "draft checkout moved outside the draft service")
         symbolic = _git(worktree, "symbolic-ref", "--quiet", "--short", "HEAD", check=False)
