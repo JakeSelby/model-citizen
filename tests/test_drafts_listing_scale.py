@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: MIT
-"""Draft listing must not run a git process for every worktree that is not a draft."""
-import shutil
+"""Draft listing resolves the registered worktrees a few at a time, not one after another."""
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -27,7 +27,7 @@ class DraftListingScaleTests(unittest.TestCase):
         self.git(self.repo, "add", ".")
         self.git(self.repo, "commit", "-qm", "initial")
         self.linked = []
-        for index in range(3):
+        for index in range(4):
             path = self.root / ("task-%d" % index)
             self.git(self.repo, "worktree", "add", "-q", "-b", "task-%d" % index, str(path))
             self.linked.append(path)
@@ -40,72 +40,67 @@ class DraftListingScaleTests(unittest.TestCase):
         state.mkdir(parents=True)
         (state / "state.json").write_text("{}\n", encoding="utf-8")
 
-    def scan(self):
-        """The draft worktrees found, and the git commands the scan ran."""
-        calls = []
-        real = drafts._git
-
-        def counted(repo, *args, **kwargs):
-            calls.append(args)
-            return real(repo, *args, **kwargs)
-
-        with mock.patch.object(drafts, "_git", counted):
-            found = list(drafts._draft_worktrees(self.repo))
-        return found, calls
-
-    def test_the_index_accounts_for_every_worktree_git_registers(self):
-        index = drafts._state_index(self.repo)
-        self.assertEqual(set(index), set([self.repo] + self.linked))
-        self.assertEqual(set(index), set(drafts._registered_worktrees(self.repo)))
-        self.assertEqual(set(index.values()), {False})
-
-    def test_the_index_marks_the_worktree_whose_git_directory_holds_state(self):
+    def test_the_scan_finds_the_same_drafts_in_listing_order(self):
         self.add_state(self.linked[2])
-        index = drafts._state_index(self.repo)
-        self.assertEqual([path for path, held in index.items() if held], [self.linked[2]])
-        self.add_state(self.repo)
-        self.assertIs(drafts._state_index(self.repo)[self.repo], True)
-
-    def test_the_index_is_the_same_read_from_a_linked_worktree(self):
         self.add_state(self.linked[0])
-        self.assertEqual(drafts._state_index(self.linked[1]), drafts._state_index(self.repo))
+        self.assertEqual(list(drafts._draft_worktrees(self.repo)), [self.linked[0], self.linked[2]])
 
-    def test_worktrees_with_no_draft_state_cost_no_git_process_each(self):
-        found, calls = self.scan()
-        self.assertEqual(found, [])
-        self.assertEqual([args for args in calls if args[:2] == ("rev-parse", "--git-dir")], [])
-        self.assertEqual(len(calls), 2)  # the worktree listing and the common directory
+    def test_state_paths_come_back_in_the_order_given(self):
+        worktrees = [self.repo] + self.linked
+        self.assertEqual(drafts._state_paths(worktrees), [drafts._state_path(item) for item in worktrees])
+        self.assertEqual(drafts._state_paths(list(reversed(worktrees))),
+                         [drafts._state_path(item) for item in reversed(worktrees)])
 
-    def test_a_worktree_holding_draft_state_is_still_found_and_resolved_through_git(self):
-        self.add_state(self.linked[1])
-        found, calls = self.scan()
-        self.assertEqual(found, [self.linked[1]])
-        self.assertEqual(len([args for args in calls if args[:2] == ("rev-parse", "--git-dir")]), 1)
+    def test_worktrees_are_resolved_at_the_same_time(self):
+        """Every resolution waits until a second one has started, which one at a time never does."""
+        worktrees = [self.repo] + self.linked
+        overlap = threading.Barrier(2, timeout=30)
+        real = drafts._state_path
 
-    def test_a_worktree_the_git_directory_does_not_account_for_is_resolved_through_git(self):
-        stray = self.root / "stray"
-        stray.mkdir()
-        (stray / ".git").write_text("gitdir: /nonexistent\n", encoding="utf-8")
-        real = drafts._registered_worktrees
-        with mock.patch.object(drafts, "_registered_worktrees", lambda repo: list(real(repo)) + [stray]):
-            with self.assertRaises(drafts.DraftError) as raised:
-                list(drafts._draft_worktrees(self.repo))
-        self.assertEqual(raised.exception.code, "git-failed")
+        def waiting(worktree):
+            try:
+                overlap.wait()
+            except threading.BrokenBarrierError:
+                pass  # an odd one out once its partners have gone through
+            return real(worktree)
 
-    def test_a_registered_worktree_whose_own_entry_points_elsewhere_is_resolved_through_git(self):
-        (self.linked[0] / ".git").write_text("gitdir: " + str(self.root / "missing") + "\n", encoding="utf-8")
-        self.assertEqual(set(drafts._state_index(self.repo)), {self.repo, self.linked[1], self.linked[2]})
+        with mock.patch.object(drafts, "_state_path", waiting), mock.patch.object(drafts, "SCAN_WORKERS", 2):
+            resolved = drafts._state_paths(worktrees[:4])
+        self.assertFalse(overlap.broken)
+        self.assertEqual(resolved, [real(item) for item in worktrees[:4]])
+
+    def test_the_scan_leaves_no_thread_behind(self):
+        before = set(threading.enumerate())
+        list(drafts._draft_worktrees(self.repo))
+        self.assertEqual(set(threading.enumerate()) - before, set())
+
+    def test_a_single_worktree_starts_no_thread(self):
+        with mock.patch.object(drafts.concurrent.futures, "ThreadPoolExecutor",
+                               side_effect=AssertionError("no pool for one worktree")):
+            self.assertEqual(drafts._state_paths([self.repo]), [drafts._state_path(self.repo)])
+            self.assertEqual(drafts._state_paths([]), [])
+
+    def test_a_checkout_git_refuses_still_fails_the_scan(self):
+        (self.linked[1] / ".git").write_text("gitdir: " + str(self.root / "missing") + "\n", encoding="utf-8")
+        self.add_state(self.linked[3])
         with self.assertRaises(drafts.DraftError) as raised:
             list(drafts._draft_worktrees(self.repo))
         self.assertEqual(raised.exception.code, "git-failed")
 
-    def test_a_worktree_removed_from_disk_costs_no_git_process(self):
-        shutil.rmtree(str(self.linked[0]))
-        found, calls = self.scan()
-        self.assertEqual(found, [])
-        self.assertEqual(len(calls), 2)
+    def test_the_first_failure_in_listing_order_is_the_one_raised(self):
+        worktrees = [self.repo] + self.linked
 
-    def test_the_scan_opens_nothing_inside_the_worktrees_themselves(self):
+        def failing(worktree):
+            if worktree in (self.linked[1], self.linked[3]):
+                raise drafts.DraftError("git-failed", worktree.name)
+            return None
+
+        with mock.patch.object(drafts, "_state_path", failing):
+            with self.assertRaises(drafts.DraftError) as raised:
+                drafts._state_paths(worktrees)
+        self.assertEqual(str(raised.exception), self.linked[1].name)
+
+    def test_the_scan_opens_no_file_itself(self):
         opened = []
         real_read = Path.read_text
 
@@ -115,17 +110,7 @@ class DraftListingScaleTests(unittest.TestCase):
 
         with mock.patch.object(Path, "read_text", recording):
             list(drafts._draft_worktrees(self.repo))
-        common = (self.repo / ".git").resolve()
-        self.assertTrue(opened)
-        self.assertEqual([path for path in opened if common not in path.resolve().parents], [])
-
-    def test_a_missing_or_malformed_registration_is_left_out_of_the_index(self):
-        common = (self.repo / ".git").resolve()
-        entries = sorted((common / "worktrees").iterdir())
-        (entries[0] / "gitdir").write_text("\n", encoding="utf-8")
-        (entries[1] / "gitdir").write_text(str(self.root / "elsewhere") + "\n", encoding="utf-8")
-        index = drafts._state_index(self.repo)
-        self.assertEqual(set(index), {self.repo, self.linked[2]})
+        self.assertEqual(opened, [])
 
 
 if __name__ == "__main__":

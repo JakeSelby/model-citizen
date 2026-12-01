@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import concurrent.futures
 import copy
 import contextlib
 import datetime
@@ -311,51 +312,20 @@ def _state_path(worktree: Path) -> Optional[Path]:
         raise
 
 
-def _state_index(repo: Path) -> Dict[Path, bool]:
-    """Each worktree the repository's own git directory accounts for, and whether its
-    administrative directory holds draft state.
+SCAN_WORKERS = 8
 
-    Read from the common git directory alone, one git process in all: the main checkout's state
-    sits in that directory, and each linked worktree's sits under `worktrees/<id>`, whose `gitdir`
-    file names the checkout it belongs to. A worktree missing from the index, or whose own entry
-    no longer points back, is not known either way, and the caller resolves it through git."""
-    try:
-        raw = _git(repo, "rev-parse", "--git-common-dir").stdout.strip()
-    except DraftError:
-        return {}
-    if not raw:
-        return {}
-    common = Path(raw)
-    common = (common if common.is_absolute() else repo / common).resolve()
-    index: Dict[Path, bool] = {}
-    if common.name == ".git":
-        index[common.parent] = (common / STATE_DIR / "state.json").is_file()
-    try:
-        entries = sorted((common / "worktrees").iterdir())
-    except OSError:
-        return index
-    for entry in entries:
-        try:
-            pointer = (entry / "gitdir").read_text(encoding="utf-8").strip()
-        except (OSError, UnicodeError):
-            continue
-        if not pointer:
-            continue
-        marker = Path(pointer)
-        marker = marker if marker.is_absolute() else entry / marker
-        if marker.name != ".git":
-            continue
-        try:
-            # The checkout's own entry must still point back here. Its size is compared, not its
-            # text, so the scan opens no file inside a checkout; one that differs is left to git.
-            if marker.lstat().st_size != len(os.fsencode("gitdir: %s\n" % entry)):
-                continue
-        except FileNotFoundError:
-            pass  # a checkout removed from disk holds nothing; `_state_path` passes it over
-        except OSError:
-            continue
-        index[marker.parent.resolve()] = (entry / STATE_DIR / "state.json").is_file()
-    return index
+
+def _state_paths(worktrees: List[Path]) -> List[Optional[Path]]:
+    """Each worktree's draft state path, in the order given, resolved a few at a time.
+
+    Resolving one costs a git process, and a shared repository can register hundreds of worktrees
+    that are not drafts, so the processes overlap instead of queueing. The first failure in
+    listing order is the one raised, as it would be one at a time.
+    """
+    if len(worktrees) < 2:
+        return [_state_path(worktree) for worktree in worktrees]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(SCAN_WORKERS, len(worktrees))) as pool:
+        return list(pool.map(_state_path, worktrees))
 
 
 def _draft_worktrees(repo: Path) -> Iterable[Path]:
@@ -363,16 +333,11 @@ def _draft_worktrees(repo: Path) -> Iterable[Path]:
 
     Other sessions add and remove worktrees of a shared repository at any time, so one listed a
     moment ago can be gone before its git directory resolves; only that failure is skipped. A
-    checkout that still exists and cannot be read is an error. A repository can hold hundreds of
-    worktrees that are not drafts, so one the repository's git directory shows has no draft state
-    is passed over without a git process; every candidate, and any worktree that directory does
-    not account for, is still resolved through git.
+    checkout that still exists and cannot be read is an error. Every registered worktree is
+    resolved through git, because only git can say a checkout is unreadable.
     """
-    index = _state_index(repo)
-    for worktree in _registered_worktrees(repo):
-        if index.get(worktree) is False:
-            continue
-        state_path = _state_path(worktree)
+    worktrees = list(_registered_worktrees(repo))
+    for worktree, state_path in zip(worktrees, _state_paths(worktrees)):
         if state_path is not None and state_path.is_file():
             yield worktree
 
