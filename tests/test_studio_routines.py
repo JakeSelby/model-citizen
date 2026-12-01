@@ -24,13 +24,17 @@ RUN_FIELDS = {"run_id", "started_at", "finished_at", "outcome", "summary"}
 
 
 class FakeLaunchctl:
-    def __init__(self, bootstrap_code=0, stderr=""):
+    def __init__(self, bootstrap_code=0, stderr="", bootout=None):
         self.calls = []
         self.bootstrap_code = bootstrap_code
         self.stderr = stderr
+        self.bootout = bootout  # (code, stderr) for every bootout, when a test scripts one
 
     def __call__(self, args):
         self.calls.append(list(args))
+        if args[0] == "bootout" and self.bootout is not None:
+            code, stderr = self.bootout
+            return subprocess.CompletedProcess(["launchctl", *args], code, "", stderr)
         code = self.bootstrap_code if args[0] == "bootstrap" else 0
         return subprocess.CompletedProcess(["launchctl", *args], code, "", self.stderr)
 
@@ -231,6 +235,46 @@ class ScheduleTests(RoutinesTestCase):
         self.assertEqual(raised.exception.code, "launchd_refused")
         self.assertIn("Input/output error", raised.exception.reason)
         self.assertFalse(routines.plist_path(self.home, "hook-liveness").exists())
+
+    def test_a_refused_unload_keeps_the_agent_file_and_is_an_error(self):
+        self.install()
+        path = routines.plist_path(self.home, "hook-liveness")
+        refusing = FakeLaunchctl(bootout=(5, "Boot-out failed: 5: Operation not permitted\n"))
+        with self.assertRaises(routines.RoutineError) as raised:
+            routines.remove(self.home, "hook-liveness", launchctl=refusing, now=NOW)
+        self.assertEqual(raised.exception.code, "launchd_refused")
+        self.assertIn("Operation not permitted", raised.exception.reason)
+        self.assertTrue(path.is_file(), "launchd may still hold the agent, so its file stays")
+
+    def test_a_launchctl_that_cannot_run_keeps_the_agent_file(self):
+        self.install()
+        path = routines.plist_path(self.home, "hook-liveness")
+        failing = mock.Mock(side_effect=subprocess.TimeoutExpired("launchctl", 30))
+        with self.assertRaises(routines.RoutineError) as raised:
+            routines.remove(self.home, "hook-liveness", launchctl=failing, now=NOW)
+        self.assertEqual(raised.exception.code, "launchd_refused")
+        self.assertTrue(path.is_file())
+
+    def test_an_agent_launchd_no_longer_holds_is_still_removed(self):
+        for code, stderr in ((3, "Boot-out failed: 3: No such process\n"),
+                             (113, "Boot-out failed: 113: Could not find specified service\n"),
+                             (1, "No such process\n"),
+                             (1, "could not find service\n")):
+            with self.subTest(code=code, stderr=stderr):
+                self.install()
+                path = routines.plist_path(self.home, "hook-liveness")
+                absent = FakeLaunchctl(bootout=(code, stderr))
+                row = routines.remove(self.home, "hook-liveness", launchctl=absent, now=NOW)
+                self.assertFalse(path.exists())
+                self.assertFalse(row["installed"])
+
+    def test_a_missing_launchctl_binary_still_removes_the_file(self):
+        self.install()
+        path = routines.plist_path(self.home, "hook-liveness")
+        missing = mock.Mock(side_effect=FileNotFoundError("launchctl"))
+        row = routines.remove(self.home, "hook-liveness", launchctl=missing, now=NOW)
+        self.assertFalse(path.exists())
+        self.assertFalse(row["installed"])
 
     def test_the_real_launchctl_is_refused_for_a_home_that_is_not_the_accounts_own(self):
         with mock.patch.object(routines, "run_launchctl") as real:
