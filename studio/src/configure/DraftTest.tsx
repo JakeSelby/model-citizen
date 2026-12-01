@@ -11,9 +11,9 @@ import { loadReplayCatalog } from "../experiments/replay/api";
 import { packKey, packOptions, withEngineReason, type ReplayCatalog } from "../experiments/replay/model";
 import { loadDraftVerdicts, planDraftTest, registerDraftTest, startDraftTest } from "./draftTestApi";
 import {
-  currentRegistration, draftTestErrorMessage, draftTestTasks, evidenceBadge, initialForm, planBody, readingLines, registerBlocked, registerBody,
-  spendLine, startBlocked, startedMessage, startingPack, validateDraftTest, verdictBadge, withNeededTrials, withPack,
-  type DraftTestForm, type DraftTestPlan, type DraftTestRegistration, type DraftTestVerdict, type DraftTestVerdicts,
+  currentRegistration, draftTestErrorMessage, draftTestTasks, evidenceBadge, initialForm, planBody, planKey, readingLines, registerBlocked,
+  registerBody, samePlanKey, spendLine, startBlocked, startedMessage, startingPack, validateDraftTest, verdictBadge, withNeededTrials, withPack,
+  type DraftTestForm, type DraftTestPlan, type DraftTestPlanKey, type DraftTestRegistration, type DraftTestVerdict, type DraftTestVerdicts,
 } from "./draftTestModel";
 
 type Props = { draft: string; revision: string };
@@ -113,18 +113,34 @@ export function CheckpointList({ verdicts }: { verdicts: DraftTestVerdicts | nul
   );
 }
 
+/** The evaluator catalog failed to load: without it no task can be chosen, so say so beside the
+ * form and offer to read it again. */
+export function CatalogFailure({ error, onRetry }: { error: string; onRetry: () => void }) {
+  return (
+    <Alert color="red" title="No tasks to choose from">
+      <Text size="sm">{error}</Text>
+      <Button mt="xs" size="xs" variant="light" onClick={onRetry}>Read the catalog again</Button>
+    </Alert>
+  );
+}
+
 /** Test the draft against the commit it was based on, as one matched pair, and keep a verdict for
  * each checkpoint. Power and spend are shown before anything starts. */
 export function DraftTest({ draft, revision }: Props) {
   const [catalog, setCatalog] = useState<ReplayCatalog | null>(null);
   const [form, setForm] = useState<DraftTestForm>(initialForm("", null));
-  const [plan, setPlan] = useState<DraftTestPlan | null>(null);
+  // A plan is kept with what it was made for and shown only while that still holds, so a plan made
+  // before the checkpoint or the registration changed, or one that arrives late, never reaches Start.
+  const [planned, setPlanned] = useState<{ value: DraftTestPlan; key: DraftTestPlanKey } | null>(null);
+  const [catalogError, setCatalogError] = useState("");
+  const [catalogAttempt, setCatalogAttempt] = useState(0);
   const [verdicts, setVerdicts] = useState<DraftTestVerdicts | null>(null);
   const [status, setStatus] = useState("Choose tasks, trials and the change worth detecting.");
   const [busy, setBusy] = useState(false);
   const [preRegister, setPreRegister] = useState(false);
   const errors = validateDraftTest(form);
   const registration = currentRegistration(verdicts);
+  const plan = planned && samePlanKey(planned.key, planKey(draft, revision, preRegister, registration)) ? planned.value : null;
   const blocked = startBlocked(preRegister, registration);
   const unregistrable = registerBlocked(form);
   // The server's deviations, for the registration this plan named; never recomputed here.
@@ -133,13 +149,17 @@ export function DraftTest({ draft, revision }: Props) {
 
   useEffect(() => {
     let active = true;
+    setCatalogError("");
     void loadReplayCatalog().then((value) => {
       if (!active) return;
       setCatalog(value);
       setForm((prior) => ({ ...prior, model: prior.model || value.default_model, pack: startingPack(value, prior.pack) }));
-    }).catch(() => {});
+    }).catch((error: unknown) => {
+      if (!active) return;
+      setCatalogError(error instanceof Error ? `The evaluator catalog could not be read (${error.message}).` : "The evaluator catalog could not be read.");
+    });
     return () => { active = false; };
-  }, []);
+  }, [catalogAttempt]);
 
   // Only the newest refresh may land: a slower, older answer would show an old checkpoint current.
   const sequence = useRef(0);
@@ -160,16 +180,17 @@ export function DraftTest({ draft, revision }: Props) {
 
   function update(next: DraftTestForm) {
     setForm(next);
-    setPlan(null);
+    setPlanned(null);
   }
 
   async function check() {
     if (errors.length) return;
     setBusy(true);
     try {
-      const under = preRegister && registration ? { registration: registration.registration_id } : {};
+      const key = planKey(draft, revision, preRegister, registration);
+      const under = key.registration ? { registration: key.registration } : {};
       const value = await planDraftTest({ ...planBody(draft, form), ...under });
-      setPlan(value);
+      setPlanned({ value, key });
       setStatus("Power and spend are ready. Nothing has started.");
     } catch (error) {
       setStatus(message(error, "The plan could not be made."));
@@ -183,7 +204,7 @@ export function DraftTest({ draft, revision }: Props) {
     setBusy(true);
     try {
       await registerDraftTest(registerBody(draft, form));
-      setPlan(null);
+      setPlanned(null);
       setStatus("Registered. It backs one run and is fixed; any edit to the draft makes it stale. Check power and spend again.");
       await refresh();
     } catch (error) {
@@ -200,7 +221,7 @@ export function DraftTest({ draft, revision }: Props) {
       const body = planBody(draft, form);
       const under = preRegister && registration ? registration.registration_id : null;
       const value = await startDraftTest(draft, plan.preview.request, plan.preview.confirmation_token, body.effect, body.cv, under);
-      setPlan(null);
+      setPlanned(null);
       setStatus(startedMessage(value));
       await refresh();
     } catch (error) {
@@ -228,6 +249,7 @@ export function DraftTest({ draft, revision }: Props) {
         {catalog && catalog.packs.length > 0 && <Select label="Evaluator pack" data={packOptions(catalog.packs)}
           value={form.pack ? packKey(form.pack) : null} allowDeselect={false} disabled={busy}
           onChange={(key) => update(withPack(form, catalog, key))} />}
+        {catalogError && <CatalogFailure error={catalogError} onRetry={() => setCatalogAttempt((count) => count + 1)} />}
         <MultiSelect label="Tasks" data={tasks} value={form.tasks} disabled={busy}
           onChange={(value) => update({ ...form, tasks: value })} />
         <Group align="flex-end" grow>
@@ -257,7 +279,7 @@ export function DraftTest({ draft, revision }: Props) {
         )}
         <Checkbox checked={preRegister} disabled={busy} label="Pre-register this test"
           description="Optional. A run that matches its registration exactly may read helped or worse; any other run stays exploratory."
-          onChange={(event) => { setPreRegister(event.currentTarget.checked); setPlan(null); }} />
+          onChange={(event) => { setPreRegister(event.currentTarget.checked); setPlanned(null); }} />
         {preRegister && (
           <Stack gap="xs">
             {registration && deviations === null && <Text c="dimmed" size="sm">Registered. Check power and spend to see whether this test matches it.</Text>}
