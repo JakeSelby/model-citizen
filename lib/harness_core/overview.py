@@ -56,6 +56,10 @@ def unavailable(message: str) -> Dict[str, Any]:
     }
 
 
+# Any ordinary failure, and a CLI source's exit, marks only its own section unavailable.
+_SOURCE_ERRORS = (Exception, SystemExit)
+
+
 def snapshot(root: Path, *, catalog: Callable[[], Mapping[str, Any]],
              doctor: Callable[[], Sequence[str]], drift: Callable[[], Sequence[str]],
              selection: Callable[[], Mapping[str, Any]],
@@ -71,14 +75,14 @@ def snapshot(root: Path, *, catalog: Callable[[], Mapping[str, Any]],
             raise ValueError("catalog version is invalid")
         payload["installed"] = {"status": "current", "version": version}
         payload["release"] = stable_release(Path(root), version)
-    except (OSError, TypeError, ValueError, subprocess.SubprocessError, SystemExit):
+    except _SOURCE_ERRORS:
         pass
 
     try:
         payload["doctor"] = {
             "status": "current", "message": None, "checks": doctor_checks(doctor()),
         }
-    except (OSError, TypeError, ValueError, subprocess.SubprocessError, SystemExit):
+    except _SOURCE_ERRORS:
         payload["doctor"] = {"status": "failed", "message": "Doctor checks are unavailable.",
                              "checks": []}
 
@@ -90,7 +94,7 @@ def snapshot(root: Path, *, catalog: Callable[[], Mapping[str, Any]],
             "status": "drift" if items else "current", "message": None,
             "items": items, "command": COMMANDS["sync"],
         }
-    except (OSError, TypeError, ValueError, subprocess.SubprocessError, SystemExit):
+    except _SOURCE_ERRORS:
         payload["drift"] = {"status": "failed", "message": "Projection drift is unavailable.",
                             "items": [], "command": COMMANDS["sync"]}
 
@@ -102,13 +106,13 @@ def snapshot(root: Path, *, catalog: Callable[[], Mapping[str, Any]],
         if not isinstance(value, str) or source is not None and not isinstance(source, str):
             raise ValueError("selection mode is invalid")
         payload["mode"] = {"status": "current", "value": value, "source": source}
-    except (OSError, TypeError, ValueError, subprocess.SubprocessError, SystemExit):
+    except _SOURCE_ERRORS:
         payload["mode"] = {"status": "failed", "value": None, "source": None}
 
     try:
         payload["runs"] = {"status": "current", "message": None,
                            "items": recent_runs(runs())}
-    except (OSError, TypeError, ValueError, subprocess.SubprocessError, SystemExit):
+    except _SOURCE_ERRORS:
         payload["runs"] = {"status": "failed", "message": "Recent runs are unavailable.",
                            "items": []}
     return payload

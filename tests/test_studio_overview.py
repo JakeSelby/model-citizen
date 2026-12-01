@@ -86,6 +86,18 @@ class OverviewDomainTests(unittest.TestCase):
         self.assertNotIn("private detail", str(result))
         self.assertEqual(result["drift"]["status"], "drift")
 
+    def test_an_unexpected_source_error_fails_only_its_own_section(self):
+        sources = self.sources()
+        sources["doctor"] = mock.Mock(side_effect=RuntimeError("private detail"))
+        sources["selection"] = mock.Mock(side_effect=SystemExit(2))
+        result = overview.snapshot(ROOT, **sources)
+        self.assertEqual(result["doctor"]["status"], "failed")
+        self.assertEqual(result["mode"]["status"], "failed")
+        self.assertEqual(result["installed"], {"status": "current", "version": "1.2.3"})
+        self.assertEqual(result["drift"]["status"], "drift")
+        self.assertEqual(result["runs"]["status"], "current")
+        self.assertNotIn("private detail", str(result))
+
     def test_newer_stable_release_links_changelog_without_fetching_or_updating(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
