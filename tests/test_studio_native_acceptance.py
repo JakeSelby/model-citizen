@@ -674,28 +674,39 @@ class StudioNativeAcceptanceTests(unittest.TestCase):
         (repository / "VERSION").write_text("0.18.0\n", encoding="utf-8")
         subprocess.run(["git", "-C", str(repository), "add", "."], check=True)
         subprocess.run(["git", "-C", str(repository), "commit", "-qm", "target"], check=True)
-        commit = subprocess.run(
-            ["git", "-C", str(repository), "rev-parse", "HEAD"], capture_output=True,
-            text=True, check=True).stdout.strip()
+        def head():
+            return subprocess.run(
+                ["git", "-C", str(repository), "rev-parse", "HEAD"], capture_output=True,
+                text=True, check=True).stdout.strip()
+
+        commit = head()
         subprocess.run(["git", "-C", str(repository), "tag", "v0.18.0"], check=True)
+        (repository / "NOTES").write_text("later\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(repository), "add", "."], check=True)
+        subprocess.run(["git", "-C", str(repository), "commit", "-qm", "later"], check=True)
+        later = head()
+        self.assertNotEqual(commit, later)
         worktree = root / "managed-target"
         subprocess.run(["git", "-C", str(repository), "worktree", "add", "-q",
                         "--detach", str(worktree), commit], check=True)
         self.addCleanup(lambda: subprocess.run(
             ["git", "-C", str(repository), "worktree", "remove", "--force", str(worktree)],
             capture_output=True, check=False))
+        # Installed HEAD and the draft sit on a later commit than the release tag, the
+        # branch commit and the worktree, so a kind resolved through the wrong path fails.
         requested = [
-            ("installed", "current"), ("release", "v0.18.0"),
-            ("branch", commit), ("worktree", str(worktree)), ("draft", "candidate"),
+            ("installed", "current", later), ("release", "v0.18.0", commit),
+            ("branch", commit, commit), ("worktree", str(worktree), commit),
+            ("draft", "candidate", later),
         ]
         spend = {"max_budget_usd": "0.20", "spend_cap_usd": "1.00",
                  "pricing_source": "api_credit"}
-        draft = {"name": "candidate", "revision": commit, "actual_revision": commit}
+        draft = {"name": "candidate", "revision": later, "actual_revision": later}
 
         with mock.patch.object(targets.drafts, "read_config",
                                return_value={"draft": draft, "config": {}}), \
                 mock.patch.object(targets.drafts, "find", return_value=(repository, {})):
-            for index, (kind, ref) in enumerate(requested):
+            for index, (kind, ref, expected) in enumerate(requested):
                 with self.subTest(kind=kind):
                     state = root / ("target-state-%d" % index)
                     target_service = targets.TargetService(repository)
@@ -714,9 +725,8 @@ class StudioNativeAcceptanceTests(unittest.TestCase):
                         started = adapter.start(
                             selection, spend, preview["confirmation_token"])
                     self.assertEqual(started["target"]["kind"], "branch")
-                    self.assertEqual(started["target"]["ref"],
-                                     started["selection"]["source_commit"])
-                    self.assertRegex(started["selection"]["source_commit"], r"^[0-9a-f]{40}$")
+                    self.assertEqual(started["target"]["ref"], expected)
+                    self.assertEqual(started["selection"]["source_commit"], expected)
 
         invalid_state = root / "invalid-target-state"
         target_service = targets.TargetService(repository)
