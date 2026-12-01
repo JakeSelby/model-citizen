@@ -624,7 +624,8 @@ class ModuleEditorBrowserTests(unittest.TestCase):
         )
         self._wait("globalThis.__selectionSaved === true",
                    "newer parent revision was not accepted")
-        time.sleep(0.1)
+        self._wait("document.body.textContent.includes(%s)" % json.dumps(newer[:12]),
+                   "the editor did not apply the newer parent revision")
         self.devtools.evaluate(
             "[...document.querySelectorAll('button')].find(b => b.textContent === 'Retry save').click()"
         )
