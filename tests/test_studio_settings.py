@@ -11,7 +11,7 @@ import sys
 import tempfile
 import threading
 import unittest
-from contextlib import nullcontext, redirect_stdout
+from contextlib import contextmanager, nullcontext, redirect_stdout
 from io import StringIO
 from pathlib import Path
 from unittest import mock
@@ -557,15 +557,35 @@ class DraftConfigurationOperationTests(unittest.TestCase):
             path = Path(temporary) / "config.json"
             path.write_text('{"identity":{"name":"Operator"}}\n', encoding="utf-8")
             state = {"schema_version": 1, "revision": "a" * 40}
+            events = []
+
+            @contextmanager
+            def locked(_worktree):
+                events.append("lock")
+                try:
+                    yield
+                finally:
+                    events.append("unlock")
+
+            def step(name, value):
+                def record(*_args):
+                    events.append(name)
+                    return value
+                return record
+
             with mock.patch.object(settings.drafts, "find", return_value=(Path(temporary), state)), \
-                    mock.patch.object(settings.drafts, "_locked", return_value=nullcontext()), \
+                    mock.patch.object(settings.drafts, "_locked", side_effect=locked), \
                     mock.patch.object(settings.drafts, "_read_state", return_value=state), \
-                    mock.patch.object(settings.drafts, "_recover", return_value=state), \
-                    mock.patch.object(settings.drafts, "_paths", return_value={"config": path}), \
-                    mock.patch.object(settings.drafts, "describe", return_value={"revision": "a" * 40}):
+                    mock.patch.object(settings.drafts, "_recover", side_effect=step("recover", state)), \
+                    mock.patch.object(settings.drafts, "_paths",
+                                      side_effect=step("config", {"config": path})), \
+                    mock.patch.object(settings.drafts, "describe",
+                                      side_effect=step("describe", {"revision": "a" * 40})):
                 result = settings.drafts.read_config(ROOT, "test")
         self.assertEqual(result["config"]["identity"]["name"], "Operator")
         self.assertEqual(result["draft"]["revision"], "a" * 40)
+        # Recovery, the configuration read and the description all happen inside the lock.
+        self.assertEqual(events, ["lock", "recover", "config", "describe", "unlock"])
 
     def test_checkpoint_config_serializes_one_canonical_draft_transaction(self):
         with mock.patch.object(settings.drafts, "checkpoint",
