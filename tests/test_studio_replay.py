@@ -1011,5 +1011,104 @@ class ReplayReviewFixTests(unittest.TestCase):
         self.assertEqual([args.exploratory for args in seen], [False, True])
 
 
+class ReplayReviewRoundTests(unittest.TestCase):
+    def test_a_non_string_target_kind_is_a_replay_error_on_both_entry_points(self):
+        with self.assertRaisesRegex(replay.ReplayError, "unsupported kind"):
+            replay.ReplayTarget.parse(dict(target("release", "v0.17.0", "a" * 40), kind=[]))
+        value = dict(request(), targets=[{"kind": [], "ref": "main"},
+                                         {"kind": "branch", "ref": "main"}])
+        value.pop("pre_registration")
+        with self.assertRaisesRegex(replay.ReplayError, "only kind and ref"):
+            replay.resolve_request(value, lambda _kind, _ref: {})
+
+    def test_task_ids_that_differ_only_in_case_are_one_task(self):
+        with self.assertRaisesRegex(replay.ReplayError, "unique explicit task ids"):
+            replay.ReplayRequest.parse(request(tasks=["Job", "job"]))
+        parsed = replay.ReplayRequest.parse(request(tasks=["Job", "other"]))
+        self.assertEqual(len(set(replay.case_identities(parsed))),
+                         len(replay.case_identities(parsed)))
+
+    def test_a_non_numeric_pass_rate_is_an_unreadable_summary(self):
+        parsed = replay.ReplayRequest.parse(request(tasks=["one"], repetitions=1))
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary) / "out"
+
+            def launch(command, **_kwargs):
+                ref = command[command.index("--tag") + 1]
+                write_native_result(command, [row(ref, "one", arm, 1, True, 0.25)
+                                              for arm in replay.ARM_NAMES])
+                return SimpleNamespace(returncode=0)
+
+            replay.execute(parsed, REPO, output, launch)
+            path = output / replay.SUMMARY_NAME
+            summary = json.loads(path.read_text(encoding="utf-8"))
+            summary["table"][0]["pass_rate"] = "0.5"
+            path.write_text(json.dumps(summary), encoding="utf-8")
+            with self.assertRaisesRegex(replay.ReplayError, "invalid result table"):
+                replay.read_summary(path)
+
+    def test_a_first_progress_line_without_its_newline_is_no_rows_yet(self):
+        parsed = replay.ReplayRequest.parse(request(tasks=["one"], repetitions=1))
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / replay.RESULTS_NAME
+            path.write_bytes(b'{"arm":')
+            self.assertEqual(replay.read_progress_rows(path, parsed.targets[0], parsed), [])
+
+    def test_a_target_that_cannot_be_prepared_still_settles_the_earlier_spend(self):
+        parsed = replay.ReplayRequest.parse(request(tasks=["one"], repetitions=1))
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary) / "out"
+            output.mkdir()
+            (output / "target-2").write_text("not a directory", encoding="utf-8")
+
+            def launch(command, **_kwargs):
+                ref = command[command.index("--tag") + 1]
+                write_native_result(command, [row(ref, "one", arm, 1, True, 1.5)
+                                              for arm in replay.ARM_NAMES], preflight=0.5)
+                return SimpleNamespace(returncode=0)
+
+            with self.assertRaisesRegex(replay.ReplayExecutionError,
+                                        "target 2 could not be prepared") as caught:
+                replay.execute(parsed, REPO, output, launch)
+        summary = caught.exception.summary
+        self.assertEqual(summary["spend_usd"], 3.5)
+        self.assertEqual(len(summary["spend_files"]), 1)
+
+    def test_an_interrupted_cleanup_never_reverts_a_published_history_pair(self):
+        real_rmtree = shutil.rmtree
+
+        def killed_after_marker(path, *args, **kwargs):
+            # The order `rmtree` may take: the marker first, then a kill before the manifest.
+            path = Path(path)
+            if path.name == replay.HISTORY_TRANSACTION:
+                (path / "committed").unlink()
+                raise KeyboardInterrupt
+            return real_rmtree(path, *args, **kwargs)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            repository = Path(temporary)
+            history = repository / "benchmarks"
+            history.mkdir()
+            for name, content in {"history.jsonl": b'{"old": true}\n', "history.md": b"old\n"}.items():
+                (history / name).write_bytes(content)
+
+            def update(stage):
+                (stage / "history.jsonl").write_text('{"new": true}\n', encoding="utf-8")
+                (stage / "history.md").write_text("new\n", encoding="utf-8")
+                return SimpleNamespace(returncode=0)
+
+            with mock.patch.object(replay.shutil, "rmtree", side_effect=killed_after_marker):
+                try:
+                    replay.release_history_transaction(repository, update)
+                except KeyboardInterrupt:
+                    pass
+            replay.release_history_transaction(
+                repository, lambda _stage: SimpleNamespace(returncode=1))
+            published = {name: (history / name).read_bytes() for name in replay.HISTORY_NAMES}
+            transaction_exists = (history / replay.HISTORY_TRANSACTION).exists()
+        self.assertEqual(published, {"history.jsonl": b'{"new": true}\n', "history.md": b"new\n"})
+        self.assertFalse(transaction_exists)
+
+
 if __name__ == "__main__":
     unittest.main()
