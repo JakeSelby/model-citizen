@@ -115,9 +115,17 @@ def record(home: Path, label: str = "", now: Optional[dt.datetime] = None) -> Di
     path = periods.baselines_path(home)
     path.parent.mkdir(parents=True, exist_ok=True)
     line = (json.dumps(row, sort_keys=True) + "\n").encode("utf-8")
-    descriptor = os.open(str(path), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    descriptor = os.open(str(path), os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o600)
     try:
-        os.write(descriptor, line)
+        size = os.fstat(descriptor).st_size
+        if size and os.pread(descriptor, 1, size - 1) != b"\n":
+            line = b"\n" + line  # end a torn earlier write, which the reader then skips
+        view = memoryview(line)
+        while view:
+            written = os.write(descriptor, view)
+            if written <= 0:
+                raise OSError("the baseline could not be written in full")
+            view = view[written:]
     finally:
         os.close(descriptor)
     row["_ts"] = periods.parse_ts(row["ts"])
