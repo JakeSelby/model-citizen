@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
 """Draft lookup survives an unrelated worktree vanishing while the list is being read."""
+import contextlib
 import json
 import shutil
 import subprocess
@@ -64,7 +65,7 @@ class VanishingWorktreeTests(unittest.TestCase):
     def test_list_skips_a_worktree_removed_after_listing(self):
         described = []
 
-        def describe(repo, worktree):
+        def describe(repo, worktree, **_known):
             described.append(worktree)
             return {"name": "kept", "draft_id": "kept-id"}
 
@@ -77,7 +78,7 @@ class VanishingWorktreeTests(unittest.TestCase):
         self.assertEqual(described, [self.draft])
 
     def give_other_a_state_then_remove_it_after_the_probe(self):
-        """Other is a draft too; its checkout vanishes after `_state_path` says it has state."""
+        """Other is a draft too; its checkout vanishes after the listing names it."""
         admin = Path(subprocess.run(
             ["git", "-C", str(self.other), "rev-parse", "--absolute-git-dir"],
             check=True, capture_output=True, text=True).stdout.strip()) / drafts.STATE_DIR
@@ -85,17 +86,12 @@ class VanishingWorktreeTests(unittest.TestCase):
         (admin / "state.json").write_text(json.dumps({
             "schema_version": drafts.SCHEMA_VERSION, "name": "gone", "draft_id": "gone-id",
         }), encoding="utf-8")
-        real = drafts._state_path
+        def listing_then_removing(repo):
+            shutil.rmtree(str(self.other))
+            return iter([self.other, self.draft])
 
-        def probe_then_remove(worktree):
-            path = real(worktree)
-            if worktree == self.other:
-                shutil.rmtree(str(self.other))
-            return path
-
-        return (mock.patch.object(drafts, "_registered_worktrees",
-                                  lambda repo: iter([self.other, self.draft])),
-                mock.patch.object(drafts, "_state_path", probe_then_remove))
+        return (mock.patch.object(drafts, "_registered_worktrees", listing_then_removing),
+                contextlib.nullcontext())
 
     def test_find_skips_a_draft_whose_checkout_vanishes_before_its_state_is_read(self):
         listing, probe = self.give_other_a_state_then_remove_it_after_the_probe()
@@ -110,13 +106,16 @@ class VanishingWorktreeTests(unittest.TestCase):
         self.assertEqual([(item["draft_id"], item["path"]) for item in listed],
                          [("kept-id", str(self.draft))])
 
-    def test_a_present_checkout_that_git_refuses_still_fails(self):
+    def test_a_present_checkout_that_git_refuses_fails_only_when_it_holds_a_draft(self):
         (self.other / ".git").write_text("gitdir: " + str(self.root / "missing") + "\n",
                                          encoding="utf-8")
         with mock.patch.object(drafts, "_registered_worktrees",
                                lambda repo: iter([self.other, self.draft])):
-            with self.assertRaises(drafts.DraftError) as caught:
-                drafts.find(self.repo, "kept")
+            self.assertEqual(drafts.find(self.repo, "kept")[0], self.draft)
+        (self.draft / ".git").write_text("gitdir: " + str(self.root / "missing") + "\n",
+                                         encoding="utf-8")
+        with self.assertRaises(drafts.DraftError) as caught:
+            drafts.list_drafts(self.repo)
         self.assertEqual(caught.exception.code, "git-failed")
 
 

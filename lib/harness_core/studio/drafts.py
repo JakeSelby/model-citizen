@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import base64
-import concurrent.futures
 import copy
 import contextlib
 import datetime
@@ -89,8 +88,8 @@ def _admin_dir(worktree: Path) -> Path:
     return (worktree / path).resolve() if not path.is_absolute() else path.resolve()
 
 
-def _paths(worktree: Path) -> Dict[str, Path]:
-    root = _admin_dir(worktree) / STATE_DIR
+def _paths(worktree: Path, admin: Optional[Path] = None) -> Dict[str, Path]:
+    root = (_admin_dir(worktree) if admin is None else admin) / STATE_DIR
     return {
         "root": root,
         "state": root / "state.json",
@@ -131,8 +130,8 @@ def _atomic_json(path: Path, value: Dict[str, Any]) -> None:
     _atomic_bytes(path, (json.dumps(value, indent=2, sort_keys=True) + "\n").encode())
 
 
-def _read_state(worktree: Path) -> Dict[str, Any]:
-    path = _paths(worktree)["state"]
+def _read_state(worktree: Path, admin: Optional[Path] = None) -> Dict[str, Any]:
+    path = _paths(worktree, admin)["state"]
     try:
         state = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
@@ -287,65 +286,76 @@ def create(
 
 
 def _registered_worktrees(repo: Path) -> Iterable[Path]:
+    """Yield the checkouts git lists and does not mark prunable, without touching any of them."""
     out = _git(repo, "worktree", "list", "--porcelain")
     for block in out.stdout.strip().split("\n\n"):
         record = block.splitlines()
         line = next((item for item in record if item.startswith("worktree ")), None)
-        if line is None or any(item == "prunable" or item.startswith("prunable ") for item in record):
+        if line is None or "bare" in record or any(
+                item == "prunable" or item.startswith("prunable ") for item in record):
             continue
-        path = Path(line[9:])
-        if path.is_dir():
-            yield path.resolve()
+        yield Path(line[9:])
 
 
 def _vanished(worktree: Path) -> bool:
     return not (worktree / ".git").exists()
 
 
-def _state_path(worktree: Path) -> Optional[Path]:
-    """Return a registered worktree's draft state path, or None once it has no checkout."""
+def _common_dir(repo: Path) -> Path:
+    raw = _git(repo, "rev-parse", "--git-common-dir").stdout.strip()
+    path = Path(raw)
+    return (repo / path).resolve() if not path.is_absolute() else path.resolve()
+
+
+def _linked_checkout(admin: Path) -> Optional[str]:
+    """The checkout a linked worktree's admin directory names in its `gitdir` file, if readable."""
     try:
-        return _paths(worktree)["state"]
-    except DraftError:
-        if _vanished(worktree):
-            return None
-        raise
+        raw = (admin / "gitdir").read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeError):
+        return None
+    if not raw:
+        return None
+    # Newer git may record the path relative to the admin directory.
+    dot_git = os.path.normpath(os.path.join(str(admin), raw))
+    return os.path.dirname(dot_git) if os.path.basename(dot_git) == ".git" else dot_git
 
 
-SCAN_WORKERS = 8
+def _draft_checkouts(repo: Path) -> Iterable[Tuple[Path, Path]]:
+    """Yield `(checkout, admin directory)` for each registered draft, in git's listing order.
 
-
-def _state_paths(worktrees: List[Path]) -> List[Optional[Path]]:
-    """Each worktree's draft state path, in the order given, resolved a few at a time.
-
-    Resolving one costs a git process, and a shared repository can register hundreds of worktrees
-    that are not drafts, so the processes overlap instead of queueing. The first failure in
-    listing order is the one raised, as it would be one at a time.
+    Draft state lives in a checkout's admin directory, and every admin directory sits inside the
+    git common directory, so one scan of it finds every draft without a git process per worktree
+    and without opening anything in another checkout. A checkout that holds no draft is never
+    consulted, so a broken one cannot fail the listing; a candidate is kept only while
+    `git worktree list` still names it and does not mark it prunable.
     """
-    if len(worktrees) < 2:
-        return [_state_path(worktree) for worktree in worktrees]
-    with concurrent.futures.ThreadPoolExecutor(max_workers=min(SCAN_WORKERS, len(worktrees))) as pool:
-        return list(pool.map(_state_path, worktrees))
-
-
-def _draft_worktrees(repo: Path) -> Iterable[Path]:
-    """Yield registered worktrees holding draft state, skipping any removed mid-scan.
-
-    Other sessions add and remove worktrees of a shared repository at any time, so one listed a
-    moment ago can be gone before its git directory resolves; only that failure is skipped. A
-    checkout that still exists and cannot be read is an error. Every registered worktree is
-    resolved through git, because only git can say a checkout is unreadable.
-    """
-    worktrees = list(_registered_worktrees(repo))
-    for worktree, state_path in zip(worktrees, _state_paths(worktrees)):
-        if state_path is not None and state_path.is_file():
-            yield worktree
+    common = _common_dir(repo)
+    candidates: Dict[str, Path] = {}
+    if common.name == ".git" and (common / STATE_DIR / "state.json").is_file():
+        candidates[os.path.normpath(str(common.parent))] = common
+    try:
+        entries = list(os.scandir(str(common / "worktrees")))
+    except FileNotFoundError:
+        entries = []
+    for entry in entries:
+        admin = common / "worktrees" / entry.name
+        if not (admin / STATE_DIR / "state.json").is_file():
+            continue
+        checkout = _linked_checkout(admin)
+        if checkout is not None:
+            candidates[checkout] = admin
+    if not candidates:
+        return
+    for worktree in _registered_worktrees(repo):
+        admin = candidates.get(os.path.normpath(str(worktree)))
+        if admin is not None:
+            yield worktree, admin
 
 
 def find(repo: Path, name: str) -> Tuple[Path, Dict[str, Any]]:
-    for worktree in _draft_worktrees(repo):
+    for worktree, admin in _draft_checkouts(repo):
         try:
-            state = _read_state(worktree)
+            state = _read_state(worktree, admin)
         except DraftError:
             if _vanished(worktree):
                 continue
@@ -355,17 +365,22 @@ def find(repo: Path, name: str) -> Tuple[Path, Dict[str, Any]]:
     raise DraftError("not-found", "draft does not exist: " + name)
 
 
-def _rebase_in_progress(worktree: Path) -> bool:
-    admin = _admin_dir(worktree)
+def _rebase_in_progress(worktree: Path, admin: Optional[Path] = None) -> bool:
+    admin = _admin_dir(worktree) if admin is None else admin
     return (admin / "rebase-merge").exists() or (admin / "rebase-apply").exists()
 
 
-def describe(repo: Path, worktree: Path, state: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    state = _read_state(worktree) if state is None else state
-    installed = _revision(repo)
+def describe(repo: Path, worktree: Path, state: Optional[Dict[str, Any]] = None,
+             admin: Optional[Path] = None, installed: Optional[str] = None) -> Dict[str, Any]:
+    """Describe one draft; a listing passes the admin directory and installed revision it holds."""
+    state = _read_state(worktree, admin) if state is None else state
+    # Asked of git first, not read from the admin directory, so a checkout git refuses or one
+    # removed mid-listing fails here as `git-failed` before its state is trusted.
+    actual = _revision(worktree)
+    installed = _revision(repo) if installed is None else installed
     behind = _git(repo, "rev-list", "--count", state["base_revision"] + ".." + installed, check=False)
     behind_by = int(behind.stdout.strip()) if behind.returncode == 0 and behind.stdout.strip().isdigit() else None
-    actual = _revision(worktree)
+    conflicted = _rebase_in_progress(worktree, admin)
     return {
         "draft_id": state["draft_id"],
         "name": state["name"],
@@ -378,8 +393,8 @@ def describe(repo: Path, worktree: Path, state: Optional[Dict[str, Any]] = None)
         "installed_revision": installed,
         "behind_by": behind_by,
         "behind_installed": bool(behind_by),
-        "can_rebase": bool(behind_by) and not _rebase_in_progress(worktree),
-        "rebase_conflicted": _rebase_in_progress(worktree),
+        "can_rebase": bool(behind_by) and not conflicted,
+        "rebase_conflicted": conflicted,
         "state_matches_checkout": actual == state["revision"],
         "created_at": state["created_at"],
         "source": str(state.get("source") or ""),
@@ -388,9 +403,12 @@ def describe(repo: Path, worktree: Path, state: Optional[Dict[str, Any]] = None)
 
 def list_drafts(repo: Path) -> List[Dict[str, Any]]:
     drafts: List[Dict[str, Any]] = []
-    for worktree in _draft_worktrees(repo):
+    installed: Optional[str] = None
+    for worktree, admin in _draft_checkouts(repo):
+        if installed is None:
+            installed = _revision(repo)
         try:
-            drafts.append(describe(repo, worktree))
+            drafts.append(describe(repo, worktree, admin=admin, installed=installed))
         except DraftError:
             if not _vanished(worktree):
                 raise
