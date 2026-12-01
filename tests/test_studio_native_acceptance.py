@@ -110,6 +110,57 @@ class StudioNativeAcceptanceTests(unittest.TestCase):
                     **self.selection.public(), "cases": cases,
                 })
 
+    def test_non_string_client_is_refused_as_an_invalid_selection(self):
+        for client in ([], {}, 7):
+            with self.subTest(client=client), self.assertRaisesRegex(
+                    studio_native.NativeAcceptanceError, "unknown native acceptance client"):
+                studio_native.Selection.parse(REPO, {
+                    **self.selection.public(), "client": client,
+                })
+
+    def test_non_string_verdicts_are_skipped_in_progress_and_estimates(self):
+        path = self.write_progress("\n".join([
+            self.line("installation", [], "unhashable"),
+            self.line("stance-switch", "passed", "kept", spend_usd=0.1),
+        ]) + "\n")
+        snapshot = studio_native.progress_snapshot(REPO, path, self.selection)
+        self.assertEqual([item["status"] for item in snapshot["cases"]],
+                         ["pending", "passed", "pending"])
+        self.assertIn("Ignored an invalid native acceptance case record.", snapshot["warnings"])
+        studio_native.evidence_path(self.directory, "run-123").write_text(
+            "{}\n", encoding="utf-8")
+        estimate = studio_native.native_estimate(self.directory, 1)
+        self.assertEqual(estimate["amount_usd"], 0.1)
+
+    def test_worker_cases_are_refused_before_a_paid_preview(self):
+        admission = mock.Mock()
+        adapter = studio_native.NativeRunAdapter(REPO, self.directory, admission)
+        spend = {"max_budget_usd": "0.20", "spend_cap_usd": "1.00",
+                 "pricing_source": "api_credit"}
+        for case in ("role-confinement", "spawn-confinement"):
+            with self.subTest(case=case), self.assertRaisesRegex(
+                    studio_native.NativeAcceptanceError, "no in-flight dollar cap"):
+                adapter.preview({**self.selection.public(),
+                                 "cases": ["installation", "cost-posture", case]}, spend)
+        admission.preview.assert_not_called()
+
+    def test_pinned_draft_builds_its_own_target_even_when_its_commit_is_cached(self):
+        target_service = mock.Mock()
+        admission = studio_native.SupervisorAdmission(
+            mock.Mock(), target_service, self.directory / "native-evidence")
+        cached = self.directory / "cached-source"
+        cached.mkdir()
+        admission._write_private(admission._record_path("earlier"), {
+            "run_id": "run-0", "root": str(cached), "source_commit": COMMIT,
+            "version": "0.18.0"})
+        draft = {"kind": "draft", "ref": "my-draft", "source_commit": COMMIT}
+        self.assertEqual(admission._execution_target(draft),
+                         (target_service, "draft", "my-draft"))
+        branch = {"kind": "branch", "ref": COMMIT, "source_commit": COMMIT}
+        service, kind, ref = admission._execution_target(branch)
+        self.assertEqual((Path(service.repository).resolve(), kind, ref),
+                         (cached.resolve(), "installed", "current"))
+
     def test_progress_drops_non_finite_duration_and_invalid_session_counts(self):
         lines = [
             self.line("installation", "passed", "nan", seconds=float("nan"), sessions=True),
@@ -791,6 +842,105 @@ class NativeSpendAccountingTests(unittest.TestCase):
             self.assertEqual([item["spend_usd"] for item in result["cases"]], [0.0, 0.2])
             self.assertIsNone(result["stop_reason"])
             self.assertEqual([first_result["spend_usd"], result["spend_usd"]], [0.8, 0.2])
+
+    def resume_header(self, routing):
+        return {
+            "kind": "native", "client": CLIENT, "harness_version": RUNNER.VERSION,
+            "runtime_version": "1", "client_version": "1",
+            "platform": RUNNER.CLIENTS[CLIENT]["platform"],
+            "source_commit": "a" * 40, "tier_routing": routing,
+            "model_run": "claude-haiku-4-5",
+        }
+
+    def test_resume_counts_spend_of_attempts_that_earned_no_verdict(self):
+        with tempfile.TemporaryDirectory() as directory:
+            progress = Path(directory) / "resume.partial.jsonl"
+            routing = {"execution_model": "claude-haiku-4-5",
+                       "assessment_model": "different-model"}
+            header = self.resume_header(routing)
+            rows = [dict(header, case="installation", result="unverified",
+                         observation="first", spend_usd=0.08),
+                    dict(header, case="stance-switch", result="unverified",
+                         observation="before pass", spend_usd=0.03),
+                    dict(header, case="stance-switch", result="passed",
+                         observation="kept", spend_usd=0.05)]
+            progress.write_text("".join(json.dumps(row) + "\n" for row in rows),
+                                encoding="utf-8")
+            progress.chmod(0o600)
+            budget = RUNNER.SpendBudget("0.10", "0.20")
+            seen = []
+
+            def runner(client, name, model, keep, confirmed, budget=None):
+                seen.append((name, budget.turn_limit()))
+                budget.begin_case()
+                budget.add(0.01)
+                return {"case": name, "result": "passed", "observation": "new",
+                        "seconds": 1, "sessions": 1, "spend_usd": 0.01}
+
+            def git(*arguments):
+                return "" if arguments == ("status", "--porcelain") else "a" * 40
+
+            with mock.patch.object(RUNNER, "git", side_effect=git), \
+                    mock.patch.object(RUNNER, "client_version", return_value="1"):
+                RUNNER.record(
+                    CLIENT, ["installation", "stance-switch"], "claude-haiku-4-5", False,
+                    runner=runner, progress=progress, confirmed=(CLIENT,),
+                    tier_routing=routing, budget=budget,
+                )
+            # 0.08 + 0.03 + 0.05 already spent from the 0.20 cap leaves 0.04 for the rerun.
+            self.assertEqual([(name, str(limit)) for name, limit in seen],
+                             [("installation", "0.04")])
+            self.assertEqual(float(budget.total), 0.17)
+            result = budget.result("run-id", ["installation", "stance-switch"])
+            self.assertEqual(result["spend_usd"], 0.01)
+
+    def test_cap_reached_between_turns_keeps_known_spend_and_stops_on_the_cap(self):
+        budget = RUNNER.SpendBudget("0.20", "0.20")
+
+        class Home:
+            launched = 0
+            root = Path("/nonexistent-home")
+
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def discard(self):
+                pass
+
+        def two_turns(home):
+            home.launched += 1
+            home.spend_budget.add(0.2)
+            home.spend_budget.turn_limit()
+            return "second turn ran"
+
+        spec = RUNNER.CLIENTS[CLIENT]
+        with mock.patch.dict(RUNNER.HOMES, {spec["runtime"]: Home}), \
+                mock.patch.dict(RUNNER.CASES, {"installation": (two_turns, "test")}):
+            item = RUNNER.probe(CLIENT, "installation", "claude-haiku-4-5", False,
+                                confirmed=(CLIENT,), budget=budget)
+        self.assertEqual(item["result"], "unverified")
+        self.assertEqual(item["spend_usd"], 0.2)
+        budget.finish_case("installation", item)
+        result = budget.result("run-id", ["installation", "stance-switch"])
+        self.assertEqual(result["spend_usd"], 0.2)
+        self.assertEqual(result["stop_reason"], "spend_cap")
+
+    def test_budgeted_run_refuses_cases_whose_workers_have_no_cap(self):
+        environment = {"CITIZEN_STUDIO_RESULT": "/nonexistent/spend-result.json",
+                       "CITIZEN_STUDIO_RUN_ID": "run-id"}
+        with mock.patch.dict(os.environ, environment, clear=False), \
+                mock.patch.object(RUNNER, "record") as record, \
+                self.assertRaisesRegex(SystemExit, "role-confinement"):
+            RUNNER.main(["--client", CLIENT, "--cases", "installation,role-confinement",
+                         "--model", "claude-haiku-4-5", "--max-budget-usd", "0.2",
+                         "--spend-cap", "1"])
+        record.assert_not_called()
+        home = self.claude_home(RUNNER.SpendBudget("0.20", "1.00"))
+        home.harness = mock.Mock()
+        home.runtime = "claude-code"
+        with self.assertRaisesRegex(RUNNER.SpendAccountingError, "no in-flight dollar cap"):
+            RUNNER.role_run(home, "gatherer", Path("brief.md"))
+        home.harness.assert_not_called()
 
     def test_native_estimator_samples_cumulative_progress_after_resume(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -28,6 +28,9 @@ IDENTITY_KEYS = ("kind", "client", "harness_version", "runtime_version", "client
                  "platform", "source_commit", "tier_routing", "model_run")
 COMMIT = re.compile(r"^[0-9a-f]{40}$")
 PROGRESS_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
+# Cases whose isolated workers run outside the turn cap (`UNCAPPED_WORKER_CASES` in
+# scripts/native_acceptance.py, which refuses them under a budget too).
+UNCAPPED_WORKER_CASES = frozenset(("role-confinement", "spawn-confinement"))
 
 
 class NativeAcceptanceError(ValueError):
@@ -132,7 +135,7 @@ class Selection:
         known = catalog(root)
         clients = {item["id"]: item for item in known["clients"]}
         client = value.get("client")
-        if client not in clients:
+        if not isinstance(client, str) or client not in clients:
             raise NativeAcceptanceError("unknown native acceptance client")
         available = {item["id"] for item in known["cases"]}
         cases = value.get("cases")
@@ -199,6 +202,11 @@ class NativeRunAdapter:
                       if item["id"] == selection.client)
         if not client["spend_cap_supported"]:
             raise NativeAcceptanceError(client["unavailable_reason"])
+        uncapped = sorted(UNCAPPED_WORKER_CASES.intersection(selection.cases))
+        if uncapped:
+            raise NativeAcceptanceError(
+                ", ".join(uncapped) + " launch isolated workers with no in-flight dollar cap; "
+                "paid Studio launch is refused.")
         evidence = self.state_directory / "native-evidence"
         evidence.mkdir(parents=True, exist_ok=True, mode=0o700)
         argv = [sys.executable, "-m", "harness_core.studio.native_runner", "--root", ".",
@@ -390,6 +398,10 @@ class SupervisorAdmission:
             raise NativeAcceptanceError("only a failed case can use retry admission")
 
     def _execution_target(self, target: Mapping[str, Any]) -> tuple:
+        # A reused source is built as the installed checkout with an empty configuration, so a
+        # draft, whose configuration is the thing under test, always builds its own target.
+        if target.get("kind") == "draft":
+            return self.target_service, target["kind"], target["ref"]
         reused = self._source_for_commit(target.get("source_commit"))
         if reused is not None:
             return targets.TargetService(reused), "installed", "current"
@@ -504,7 +516,8 @@ def native_estimate(evidence_directory: Path, case_count: int) -> Dict[str, Any]
         for row in rows:
             if isinstance(row, dict) and isinstance(row.get("case"), str):
                 latest[row["case"]] = row
-        settled = [row for row in latest.values() if row.get("result") in SETTLED]
+        settled = [row for row in latest.values()
+                   if isinstance(row.get("result"), str) and row["result"] in SETTLED]
         amounts = [row.get("spend_usd") for row in settled]
         if (len(settled) == case_count
                 and all(isinstance(amount, (int, float)) and not isinstance(amount, bool)
@@ -628,7 +641,8 @@ def progress_snapshot(root: Path, path: Path, selection: Selection, *,
         case = item.get("case")
         result = item.get("result")
         observation = item.get("observation")
-        if case not in selection.cases or result not in VERDICTS or not isinstance(observation, str):
+        if (case not in selection.cases or not isinstance(result, str)
+                or result not in VERDICTS or not isinstance(observation, str)):
             warnings.append("Ignored an invalid native acceptance case record.")
             continue
         latest[case] = item
