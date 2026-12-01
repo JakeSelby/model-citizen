@@ -10,6 +10,7 @@ import {
   loadDraftModule, previewDraftModule, saveDraftModule,
   type EditableModule, type ModulePreview,
 } from "./api";
+import { bufferKey, keepsNewerBuffer, openedBuffer, revisionAfterSwitch, type RetainedBuffer } from "./moduleEditorModel";
 import "./module-editing.css";
 
 const PREVIEW_DELAY_MS = 350;
@@ -69,6 +70,8 @@ export function ModuleEditor({ draft, revision, onRevision }: Props) {
   const errorSummary = useRef<HTMLDivElement>(null);
   const saveAction = useRef<() => void>(() => {});
   const diagnostics = useRef(new Compartment());
+  // Unsaved text of modules the user switched away from, restored when they come back.
+  const retained = useRef(new Map<string, RetainedBuffer>());
   currentRevision.current = revision;
   currentModuleKey.current = moduleKey;
 
@@ -137,14 +140,20 @@ export function ModuleEditor({ draft, revision, onRevision }: Props) {
     void loadDraftModule(draft, moduleKey).then((result) => {
       if (moduleGeneration.current !== current || moduleKey !== result.module?.key) return;
       if (result.status !== "ready" || !result.module) throw new Error(result.message);
-      setModule(result.module);
-      setContent(result.content);
-      setSavedContent(result.content);
-      setSourceDigest(result.source_digest);
       const canonicalRevision = result.draft.revision ?? "";
-      setLoadedRevision(canonicalRevision);
+      const key = bufferKey(draft, moduleKey);
+      const opened = openedBuffer(retained.current.get(key),
+        { content: result.content, sourceDigest: result.source_digest, revision: canonicalRevision });
+      retained.current.delete(key);
+      setModule(result.module);
+      setContent(opened.content);
+      setSavedContent(opened.saved);
+      setSourceDigest(opened.sourceDigest);
+      setLoadedRevision(opened.revision);
       if (canonicalRevision) onRevision(canonicalRevision);
-      setMessage("Module editor is ready. Nothing applied.");
+      setMessage(opened.restored
+        ? "Your unsaved text for this module is restored. Nothing applied."
+        : "Module editor is ready. Nothing applied.");
     }).catch((reason: unknown) => {
       if (moduleGeneration.current !== current) return;
       setError(reason instanceof Error ? reason.message : "Draft module is unavailable.");
@@ -290,7 +299,16 @@ export function ModuleEditor({ draft, revision, onRevision }: Props) {
       const result = await saveDraftModule(
         draft, selectedModule.key, loadedRevision, sourceDigest, saveRequest.current.key, candidate,
       );
-      if (editorGeneration.current !== current) return;
+      if (editorGeneration.current !== current) {
+        // Another module has the editor, which this result must not touch; the checkpoint was still
+        // made, so the draft's shared revision follows it.
+        const published = revisionAfterSwitch(
+          { draft, base: loadedRevision, result: result.saved ? result.result?.revision ?? null : null },
+          { draft: inventoryDraft.current, revision: currentRevision.current },
+        );
+        if (published) onRevision(published);
+        return;
+      }
       const liveContent = view.current?.state.doc.toString() ?? candidate;
       const newerBuffer = liveContent !== candidate;
       if (!result.saved) {
@@ -388,21 +406,27 @@ export function ModuleEditor({ draft, revision, onRevision }: Props) {
     setRetryAvailable(false);
     saveRequest.current = null;
     setMessage("Reloading canonical draft module…");
+    const atStart = view.current?.state.doc.toString() ?? content;
     try {
       const result = await loadDraftModule(draft, selected);
       if (moduleGeneration.current !== current || result.module?.key !== selected) return;
       if (result.status !== "ready" || !result.module) throw new Error(result.message);
       const editor = view.current;
-      if (editor) {
+      // Text typed while the read was pending is newer than the reload asked for: keep it, now
+      // checked against the canonical checkpoint, instead of replacing it and calling it clean.
+      const newerBuffer = keepsNewerBuffer(atStart, editor?.state.doc.toString() ?? atStart);
+      if (editor && !newerBuffer) {
         editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: result.content } });
       }
-      setContent(result.content);
+      if (!newerBuffer) setContent(result.content);
       setSavedContent(result.content);
       setSourceDigest(result.source_digest);
       const canonicalRevision = result.draft.revision ?? currentRevision.current;
       setLoadedRevision(canonicalRevision);
       setPreview(null);
-      setMessage("Canonical draft module reloaded. Nothing applied.");
+      setMessage(newerBuffer
+        ? "Canonical draft module reloaded; newer unsaved text is retained. Nothing applied."
+        : "Canonical draft module reloaded. Nothing applied.");
       onRevision(canonicalRevision);
     } catch (reason) {
       if (moduleGeneration.current !== current) return;
@@ -410,6 +434,20 @@ export function ModuleEditor({ draft, revision, onRevision }: Props) {
       setError(reason instanceof Error ? reason.message : "Draft module reload failed.");
       setMessage("Reload failed. Your buffer is retained.");
     }
+  }
+
+  // Switching modules keeps the one being left's unsaved text, so coming back restores it.
+  function selectModule(next: string) {
+    if (module && next !== moduleKey) {
+      const live = view.current?.state.doc.toString() ?? content;
+      const key = bufferKey(draft, module.key);
+      if (live !== savedContent) {
+        retained.current.set(key, { content: live, saved: savedContent, sourceDigest, revision: loadedRevision });
+      } else {
+        retained.current.delete(key);
+      }
+    }
+    setModuleKey(next);
   }
 
   function focusLine(line: number) {
@@ -448,7 +486,7 @@ export function ModuleEditor({ draft, revision, onRevision }: Props) {
         placeholder="Choose a rule, skill, or stance"
         searchable
         value={moduleKey || null}
-        onChange={(value) => setModuleKey(value ?? "")}
+        onChange={(value) => selectModule(value ?? "")}
       />
 
       {module && <Stack gap="lg" mt="lg">
