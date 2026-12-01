@@ -589,6 +589,10 @@ def run_paid(suite: str, repository: Path, revision: str, run_cap: str, spend_ca
         except (TypeError, ValueError):
             analysis["error"] = ((summary.stderr or "").strip().splitlines() or
                                  ["the engine printed no analysis"])[-1]
+        # A result printed by a summarise that then failed may be partial, so it never reads clean.
+        if summary.returncode != 0:
+            analysis["error"] = ((summary.stderr or "").strip().splitlines() or
+                                 ["summarise exited %s" % summary.returncode])[-1]
     else:
         analysis["error"] = "the replay wrote no results (exit %d)" % done.returncode
     if failure:
