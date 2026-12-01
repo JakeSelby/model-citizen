@@ -32,12 +32,13 @@ class SelectionEditingBrowserTests(unittest.TestCase):
         self.config_path.write_bytes((browser_support.REPO / "config.example.json").read_bytes())
         self.live_before = self.config_path.read_bytes()
         self.draft = draft_support.draft_name("selection-browser-")
+        draft_support.register_draft_cleanup(self, self.draft, self.env,
+                                             stop=self._stop_studio, missing_ok=True)
         created = subprocess.run(
             [sys.executable, str(CLI), "draft", "create", self.draft, "--json"],
             env=self.env, capture_output=True, text=True, timeout=15,
         )
         self.assertEqual(created.returncode, 0, created.stderr or created.stdout)
-        draft_support.register_draft_cleanup(self, self.draft, self.env, stop=self._stop_studio)
         self.assertTrue(created.stdout, "draft create returned no JSON output")
         self.created = json.loads(created.stdout)
 
@@ -620,12 +621,13 @@ class SelectionEditingBrowserTests(unittest.TestCase):
 
     def test_draft_switch_intent_cancels_pending_selection_debounce_before_load(self):
         other = draft_support.draft_name("selection-pending-other-")
+        draft_support.register_draft_cleanup(self, other, self.env,
+                                             stop=self._stop_studio, missing_ok=True)
         created = subprocess.run(
             [sys.executable, str(CLI), "draft", "create", other, "--json"],
             env=self.env, capture_output=True, text=True, timeout=15,
         )
         self.assertEqual(created.returncode, 0, created.stderr or created.stdout)
-        draft_support.register_draft_cleanup(self, other, self.env, stop=self._stop_studio)
         self._open("""
             globalThis.__releaseDraftSwitchRead = null;
             globalThis.__draftSwitchReadStarted = false;
@@ -684,12 +686,13 @@ class SelectionEditingBrowserTests(unittest.TestCase):
 
     def test_switching_drafts_ignores_an_old_save_response(self):
         other = draft_support.draft_name("selection-other-")
+        draft_support.register_draft_cleanup(self, other, self.env,
+                                             stop=self._stop_studio, missing_ok=True)
         created = subprocess.run(
             [sys.executable, str(CLI), "draft", "create", other, "--json"],
             env=self.env, capture_output=True, text=True, timeout=15,
         )
         self.assertEqual(created.returncode, 0, created.stderr or created.stdout)
-        draft_support.register_draft_cleanup(self, other, self.env, stop=self._stop_studio)
         other_created = json.loads(created.stdout)
         self._open("""
             globalThis.__releaseOldSelectionSave = null;

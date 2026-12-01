@@ -676,11 +676,11 @@ class SaveDuringApply(Home):
     def test_a_save_while_an_apply_holds_the_draft_is_busy_in_plain_words(self):
         name = draft_support.draft_name("busy-save-")
         env = {k: v for k, v in os.environ.items() if k != "HARNESS_QUIET"}
+        draft_support.register_draft_cleanup(self, name, env, missing_ok=True)
         created = subprocess.run([sys.executable, str(REPO / "bin" / "harness"), "draft",
                                   "create", name, "--json"], cwd=REPO, env=env,
                                  capture_output=True, text=True, timeout=120)
         self.assertEqual(created.returncode, 0, created.stderr)
-        draft_support.register_draft_cleanup(self, name, env)
         revision = json.loads(created.stdout.strip().splitlines()[-1])["revision"]
         changes = self.home / "changes.json"
         changes.write_text(json.dumps({"rules.cache-hygiene": "off"}), encoding="utf-8")

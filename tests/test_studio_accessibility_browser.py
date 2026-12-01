@@ -823,11 +823,12 @@ class StudioAccessibilityBrowserTests(unittest.TestCase):
         draft = draft_support.draft_name("a11y-browser-")
         # The suite's isolation sets HARNESS_QUIET, which silences --json; this call reads it.
         loud = {key: value for key, value in self.env.items() if key != "HARNESS_QUIET"}
+        draft_support.register_draft_cleanup(self, draft, self.env,
+                                             stop=self._stop_studio, missing_ok=True)
         created = subprocess.run(
             [sys.executable, str(CLI), "draft", "create", draft, "--json"],
             env=loud, capture_output=True, text=True, timeout=30)
         self.assertEqual(created.returncode, 0, created.stderr or created.stdout)
-        draft_support.register_draft_cleanup(self, draft, self.env, stop=self._stop_studio)
         described = json.loads(created.stdout)
         revision = described.get("revision") or described.get("draft", {}).get("revision")
         self.assertTrue(revision, created.stdout)

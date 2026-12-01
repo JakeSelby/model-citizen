@@ -1042,6 +1042,7 @@ class ModuleEditingTests(unittest.TestCase):
                 "HARNESS_HOME": str(home),
                 "HARNESS_WORKTREE_ROOT": str(Path(temporary) / "worktrees"),
             })
+            draft_support.register_draft_cleanup(self, name, environment, missing_ok=True)
             created = subprocess.run(
                 [sys.executable, str(ROOT / "bin" / "harness"), "draft", "create", name, "--json"],
                 cwd=ROOT, env=environment, capture_output=True, text=True, timeout=30,
@@ -1215,6 +1216,7 @@ class ModuleEditingTests(unittest.TestCase):
             environment.update({"HARNESS_HOME": str(home),
                                 "HARNESS_WORKTREE_ROOT": str(base / "drafts")})
             name = draft_support.draft_name("linked-resolution-")
+            draft_support.register_draft_cleanup(self, name, environment, missing_ok=True)
             created = subprocess.run(
                 [sys.executable, str(linked / "bin" / "harness"),
                  "draft", "create", name, "--json"],
@@ -1299,6 +1301,7 @@ class ModuleEditingTests(unittest.TestCase):
                            if not key.startswith("HARNESS_")}
             environment.update({"HARNESS_HOME": str(home),
                                 "HARNESS_WORKTREE_ROOT": str(base / "worktrees")})
+            draft_support.register_draft_cleanup(self, name, environment, missing_ok=True)
             created = subprocess.run(
                 [sys.executable, str(ROOT / "bin" / "harness"), "draft", "create", name, "--json"],
                 cwd=ROOT, env=environment, capture_output=True, text=True, timeout=30,
@@ -1363,6 +1366,7 @@ class ModuleEditingTests(unittest.TestCase):
                            if not key.startswith("HARNESS_")}
             environment.update({"HARNESS_HOME": str(home),
                                 "HARNESS_WORKTREE_ROOT": str(base / "worktrees")})
+            draft_support.register_draft_cleanup(self, name, environment, missing_ok=True)
             created = subprocess.run(
                 [sys.executable, str(ROOT / "bin" / "harness"), "draft", "create", name, "--json"],
                 cwd=ROOT, env=environment, capture_output=True, text=True, timeout=30,
@@ -1620,6 +1624,7 @@ class ModuleEditingTests(unittest.TestCase):
                            if not key.startswith("HARNESS_")}
             environment.update({"HARNESS_HOME": str(home),
                                 "HARNESS_WORKTREE_ROOT": str(base / "worktrees")})
+            draft_support.register_draft_cleanup(self, name, environment, missing_ok=True)
             created = subprocess.run(
                 [sys.executable, str(ROOT / "bin" / "harness"), "draft", "create", name, "--json"],
                 cwd=ROOT, env=environment, capture_output=True, text=True, timeout=30,

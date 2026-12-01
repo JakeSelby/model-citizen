@@ -30,12 +30,13 @@ class ConfigureBrowserTests(browser_support.DraftLoading, unittest.TestCase):
         config_path.parent.mkdir(parents=True)
         config_path.write_bytes((browser_support.REPO / "config.example.json").read_bytes())
         self.draft = draft_support.draft_name("configure-browser-")
+        draft_support.register_draft_cleanup(self, self.draft, self.env,
+                                             stop=self._stop_studio, missing_ok=True)
         created = subprocess.run(
             [sys.executable, str(CLI), "draft", "create", self.draft, "--json"],
             env=self.env, capture_output=True, text=True, timeout=10,
         )
         self.assertEqual(created.returncode, 0, created.stderr or created.stdout)
-        draft_support.register_draft_cleanup(self, self.draft, self.env, stop=self._stop_studio)
 
     def _wait(self, expression: str, message: str, attempts: int = 400):
         for _ in range(attempts):

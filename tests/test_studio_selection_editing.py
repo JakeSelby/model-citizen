@@ -76,6 +76,7 @@ class SelectionEditingTests(unittest.TestCase):
                 "HARNESS_HOME": str(home),
                 "HARNESS_WORKTREE_ROOT": str(Path(temporary) / "worktrees"),
             })
+            draft_support.register_draft_cleanup(self, name, environment, missing_ok=True)
             created = subprocess.run(
                 [sys.executable, str(ROOT / "bin" / "harness"), "draft", "create", name,
                  "--json"],
@@ -269,6 +270,7 @@ class SelectionEditingTests(unittest.TestCase):
                 "HARNESS_HOME": str(home),
                 "HARNESS_WORKTREE_ROOT": str(Path(temporary) / "worktrees"),
             })
+            draft_support.register_draft_cleanup(self, name, environment, missing_ok=True)
             created = subprocess.run(
                 [sys.executable, str(ROOT / "bin" / "harness"), "draft", "create", name,
                  "--json"],
