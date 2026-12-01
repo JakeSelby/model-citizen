@@ -882,12 +882,26 @@ class ModuleEditingTests(unittest.TestCase):
         guard = threading.Lock()
         active = 0
         maximum = 0
+        arrived = 0
+        entered = 0
         release = threading.Event()
+        slots = module_editing._GLOBAL_PREVIEWS
+
+        class CountingSlots:
+            def __enter__(self):
+                nonlocal arrived
+                with guard:
+                    arrived += 1
+                return slots.__enter__()
+
+            def __exit__(self, *exc):
+                return slots.__exit__(*exc)
 
         def evaluate(_repo, _name, _key, content):
-            nonlocal active, maximum
+            nonlocal active, maximum, entered
             with guard:
                 active += 1
+                entered += 1
                 maximum = max(maximum, active)
             release.wait(5)
             with guard:
@@ -900,20 +914,22 @@ class ModuleEditingTests(unittest.TestCase):
                 "_content": content.encode(), "_config": {},
             }
 
-        with mock.patch.object(module_editing, "_preview", side_effect=evaluate):
+        with mock.patch.object(module_editing, "_preview", side_effect=evaluate), \
+                mock.patch.object(module_editing, "_GLOBAL_PREVIEWS", CountingSlots()):
             threads = [threading.Thread(
                 target=module_editing.preview,
                 args=(self.worktree, "global-" + str(index), self.item["key"], str(index)),
             ) for index in range(8)]
             for thread in threads:
                 thread.start()
-            deadline = time.time() + 2
-            while maximum < 4 and time.time() < deadline:
-                time.sleep(0.01)
+            # Every caller has reached the bound and four hold a slot; the rest must stay out.
+            self._await(lambda: arrived == 8 and active == 4, "four held slots and four waiters")
+            time.sleep(0.1)
+            self.assertEqual((maximum, entered), (4, 4))
             release.set()
             for thread in threads:
                 thread.join(5)
-        self.assertEqual(maximum, 4)
+        self.assertEqual((maximum, entered), (4, 8))
 
     def test_ephemeral_harness_import_cleanup_restores_process_state_on_success_and_failure(self):
         baseline_path = list(sys.path)
