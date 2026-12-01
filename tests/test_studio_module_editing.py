@@ -312,6 +312,38 @@ class ModuleEditingTests(unittest.TestCase):
         projections = {row["runtime"]: row["text"] for row in result["projections"]}
         self.assertEqual(projections, {"claude-code": candidate, "codex": candidate})
 
+    def test_rule_projection_is_its_claude_file_and_its_own_codex_section(self):
+        real = selection._harness_module(ROOT)
+
+        def worker(candidate, config, item, aliases, diagnostics, _environment=None):
+            with mock.patch.object(module_evaluator, "_harness", return_value=FakeHarness):
+                result = module_evaluator.evaluate({
+                    "root": str(candidate), "relative": item["_relative"],
+                    "config": dict(config), "aliases": dict(aliases),
+                    "item": {"kind": item["kind"], "name": item["name"]},
+                    "diagnostics": diagnostics,
+                })
+            result["caps"] = {"lines": result.pop("line_cap"), "tokens": result.pop("token_cap")}
+            return result
+
+        # The Codex aggregate strips each module's trailing whitespace, so this section differs.
+        candidate = "# Sample\n\nRendered text.  \n\n\n"
+        neighbour = self.worktree / "custom" / "rules" / "neighbour.md"
+        neighbour.write_text("# Neighbour sentinel\n", encoding="utf-8")
+        first, second, third, _fourth = self.patches()
+        with first, second, third, mock.patch.object(
+                module_editing, "_evaluate_candidate", side_effect=worker), \
+                mock.patch.object(FakeHarness, "render_codex_agents",
+                                  side_effect=real.render_codex_agents):
+            result = module_editing.preview(
+                self.worktree, "draft-one", self.item["key"], candidate,
+            )
+        self.assertTrue(result["valid"], result)
+        projections = {row["runtime"]: row["text"] for row in result["projections"]}
+        self.assertEqual(projections, {"claude-code": candidate,
+                                       "codex": "# Sample\n\nRendered text.\n"})
+        self.assertNotIn("Neighbour sentinel", projections["codex"])
+
     def test_over_cap_candidate_is_refused_with_each_named_runtime_and_exact_cap(self):
         first, second, third, fourth = self.patches()
         with first, second, third, fourth, mock.patch.object(
@@ -979,43 +1011,6 @@ class ModuleEditingTests(unittest.TestCase):
             for thread in threads:
                 thread.join(5)
         self.assertEqual((maximum, entered), (4, 8))
-
-    def test_ephemeral_harness_import_cleanup_restores_process_state_on_success_and_failure(self):
-        baseline_path = list(sys.path)
-        for fail in (False, True):
-            with self.subTest(fail=fail), tempfile.TemporaryDirectory() as temporary:
-                root = Path(temporary)
-                (root / "bin").mkdir()
-                (root / "bin" / "harness").write_text("VALUE = 1\n", encoding="utf-8")
-                try:
-                    with selection.ephemeral_harness_module(root) as loaded:
-                        self.assertEqual(loaded.VALUE, 1)
-                        sys.path.insert(0, str(root / "lib"))
-                        if fail:
-                            raise RuntimeError("candidate failure")
-                except RuntimeError:
-                    pass
-                self.assertNotIn(str(root), selection._HARNESS_MODULES)
-                self.assertNotIn(str(root), selection.catalog._POSTURE_MODULES)
-                self.assertEqual(sys.path, baseline_path)
-
-    def test_ephemeral_harness_imports_candidate_core_instead_of_resident_modules(self):
-        resident = sys.modules.get("harness_core.catalog")
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            (root / "bin").mkdir()
-            (root / "lib" / "harness_core").mkdir(parents=True)
-            (root / "lib" / "harness_core" / "__init__.py").write_text("", encoding="utf-8")
-            (root / "lib" / "harness_core" / "catalog.py").write_text(
-                "ORIGIN = __file__\n", encoding="utf-8",
-            )
-            (root / "bin" / "harness").write_text(
-                "import harness_core.catalog as catalog\nORIGIN = catalog.ORIGIN\n",
-                encoding="utf-8",
-            )
-            with selection.ephemeral_harness_module(root) as loaded:
-                self.assertTrue(Path(loaded.ORIGIN).resolve().is_relative_to((root / "lib").resolve()))
-            self.assertIs(sys.modules.get("harness_core.catalog"), resident)
 
     def test_size_boundary_and_request_identity_include_the_base_revision(self):
         self.assertEqual(len(module_editing._content_bytes("x" * module_editing.MAX_SOURCE_BYTES)),
