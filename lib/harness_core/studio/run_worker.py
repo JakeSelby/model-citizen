@@ -18,6 +18,10 @@ from .runs import (RunError, RunSupervisor, SuiteCatalog, TERMINAL, charge_spend
 MAX_FREE_RESULT_BYTES = 4 * 1024 * 1024
 
 
+def _failure_reason(exc: BaseException) -> str:
+    return "run worker failed: " + (str(exc) if isinstance(exc, RunError) else "I/O failure")
+
+
 def _free_case_results(supervisor, run_id, record, returncode):
     if record.get("suite_id") != "unit-tests":
         identities = record.get("case_identities")
@@ -168,11 +172,25 @@ def execute(supervisor: RunSupervisor, run_id: str, admission_token: str) -> int
             return 1
         try:
             supervisor._write(record)
-        except (OSError, RunError):
+        except (OSError, RunError) as exc:
             stopped = terminate_owned_group(process.pid, process=process)
             stdout.close()
             stderr.close()
             if stopped:
+                if record["cost_class"] == "spends_usage":
+                    # The stored record shows no start, so the ordinary failure path would
+                    # settle no spend for a paid command that did run.
+                    with contextlib.suppress(OSError, RunError):
+                        current = supervisor._read(run_id)
+                        if current["status"] not in TERMINAL:
+                            current.pop("admission_token", None)
+                            current["status"] = "failed"
+                            current["started_at"] = record["started_at"]
+                            current["completed_at"] = utc_now()
+                            current["reason"] = _failure_reason(exc)
+                            supervisor._record_final_spend_locked(current)
+                            supervisor._write(current)
+                            supervisor._settle_usage_locked(current)
                 raise
             # The command outlived its stop: keep its slot reserved rather than letting the
             # ordinary failure path admit queued work beside it.
@@ -292,8 +310,7 @@ def main(argv=None) -> int:
     except (OSError, RunError) as exc:
         if supervisor is not None:
             with contextlib.suppress(OSError, RunError):
-                detail = str(exc) if isinstance(exc, RunError) else "I/O failure"
-                supervisor.fail(args.run_id, "run worker failed: " + detail,
+                supervisor.fail(args.run_id, _failure_reason(exc),
                                 admission_token=args.admission_token)
         return 2
 

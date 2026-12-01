@@ -1,9 +1,12 @@
 """A paid run that ends with no readable spend result is charged its whole-run cap."""
+import contextlib
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -153,17 +156,63 @@ class SpendCapChargeTests(unittest.TestCase):
 
     def test_an_identity_failure_after_spawn_charges_its_cap_once_stopped(self):
         run_id = self.created()
-        with self.supervisor.lock():
-            record = self.supervisor._read(run_id)
-            record.update(status="admitted", admission_token="a" * 32)
-            self.supervisor._write(record)
-            record.update(status="starting", runner_pid=os.getpid(),
-                          runner_identity=runs.process_identity(os.getpid()))
-            self.supervisor._write(record)
+        self.running(run_id, (os.getpid(), runs.process_identity(os.getpid())), None,
+                     started=False)
         with mock.patch.object(run_worker, "process_identity", return_value=None):
             self.assertEqual(run_worker.execute(self.supervisor, run_id, "a" * 32), 1)
         final = self.assert_charged(run_id, "failed")
         self.assertIn("suite process identity could not be established", final["reason"])
+
+    def refuse_the_running_write(self):
+        original = self.supervisor._write
+
+        def write(record):
+            if record.get("status") == "running":
+                raise runs.RunError("fixture state failure")
+            return original(record)
+        return mock.patch.object(self.supervisor, "_write", side_effect=write)
+
+    def test_a_command_stopped_after_a_failed_running_write_charges_its_cap(self):
+        run_id = self.created()
+        self.running(run_id, (os.getpid(), runs.process_identity(os.getpid())), None,
+                     started=False)
+        with self.refuse_the_running_write(), self.assertRaises(runs.RunError):
+            run_worker.execute(self.supervisor, run_id, "a" * 32)
+        final = self.assert_charged(run_id, "failed")
+        self.assertIn("run worker failed: fixture state failure", final["reason"])
+        self.assertIn("started_at", final)
+
+    def test_a_command_that_survives_a_failed_running_write_is_charged_at_release(self):
+        run_id = self.created()
+        self.running(run_id, (os.getpid(), runs.process_identity(os.getpid())), None,
+                     started=False)
+        launched = []
+        real_popen = subprocess.Popen
+
+        def capture(*args, **kwargs):
+            launched.append(real_popen(*args, **kwargs))
+            return launched[-1]
+
+        def reap():
+            for process in launched:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                process.wait(timeout=5)
+
+        self.addCleanup(reap)
+        with mock.patch.object(run_worker.subprocess, "Popen", side_effect=capture), \
+                self.refuse_the_running_write(), \
+                mock.patch.object(run_worker, "terminate_owned_group", return_value=False):
+            self.assertEqual(run_worker.execute(self.supervisor, run_id, "a" * 32), 1)
+        held = self.supervisor._read(run_id)
+        self.assertEqual((held["status"], held.get("capacity_reserved")), ("orphaned", True))
+        self.assertNotIn("spend_actual", held)
+        reap()
+        deadline = time.monotonic() + 5
+        while runs._group_exists(launched[0].pid) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.supervisor.reconcile_and_drain()
+        self.assert_charged(run_id, "orphaned")
 
     def test_a_worker_failure_after_the_command_started_charges_its_cap(self):
         run_id = self.created()
