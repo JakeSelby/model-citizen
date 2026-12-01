@@ -41,11 +41,47 @@ If it fails: fall back to `applies.jsonl` plus `git log` of the config, and Effi
 
 ## Result
 
-Not run.
+**Failed: time passed, boundaries failed.**
+
+- **October run.** The build's handoff notes of 2026-10-15 record only: "Periods spike FAILED its
+  exit (2 of 6 surfaces attributable: Stances 4, Sources harness versions); fallback in place: one
+  period plus a note, applies.jsonl and config git log start new periods." Its run time was not
+  recorded.
+- **Re-measured 2026-11-30** on the maintainer's Mac (Apple silicon, macOS) with
+  `citizen harness periods --surface S --days 30 --json`, through the shipped module rather than a
+  scratch script:
+
+  | Surface | Time | Items | Boundaries |
+  |---|---|---|---|
+  | Rules | 0.55 s | 10 | none |
+  | Stances | 0.21 s | 9 | none |
+  | Hooks | 0.36 s | 20 | none |
+  | Roles | 0.25 s | 5 | none |
+  | Workflows | 0.27 s | 0 | none |
+  | Sources | 0.22 s | 1 | none |
+
+  Every surface answers under the 2 s limit, and each shows one period with the fallback note.
+- **Exit criterion:** the time half passed; the boundaries half failed, with real boundaries on two
+  of six surfaces in October and none in the 30 days to 2026-11-30, against the three required.
 
 ## Decision
 
-Pending the result. A pass unblocks AH-S369; a fail switches AH-S369 to the fallback.
+The fallback shipped, as AH-S369 (#1321) built it in `lib/harness_core/studio/periods.py`.
+Periods are derived at request time and only read the logs they use:
+
+- **applies:** a completed apply in the Studio's journal, `applies.jsonl`, whose config commands
+  name the item's key, with its before value from the journal's `prior_config`;
+- **config-git:** a commit of the user's `config.json`, when it is tracked in git, that changes the
+  item's value;
+- **usage:** usage rows stamped with the item's value, compared within one profile stream; a change
+  counts only when the old value stops before the new one starts, within a two-hour tolerance, and
+  a usage boundary within a day of an applies or config-git boundary to the same value is the same
+  change;
+- **baseline:** a baseline recorded from the Baseline page (added by AH-S382, #1334), which starts a
+  period at the value its snapshot names.
+
+The profile fingerprint is never a boundary. A surface with no boundary in the window answers one
+period per item with the note, which is what Efficacy shows today.
 
 ## Dev notes
 
@@ -57,3 +93,4 @@ Pending the result. A pass unblocks AH-S369; a fail switches AH-S369 to the fall
 ## Change log
 
 - 2026-10-12: written at filing (#1317).
+- 2026-11-30: result and decision recorded: the October outcome from the build's handoff notes and a re-measurement through the shipped module (#1358).

@@ -2,7 +2,7 @@
 title: Model Citizen product requirements
 status: final
 created: 2026-09-23
-updated: 2026-09-29
+updated: 2026-11-30
 supersedes: ../prd-agent-harness-2026-09-19/prd.md
 sources:
   - ../../source-ledger.md
@@ -1469,6 +1469,11 @@ changed, within two seconds of a change on disk, and meet WCAG 2.2 AA at every w
 **Consequences (testable):**
 - The resolved selection equals `citizen selection`'s for the same inputs.
 - A change made with the CLI shows in an open Studio within two seconds.
+- WCAG 2.2 AA qualification fails unless keyboard-only and screen-reader acceptance reaches every
+  operational action and exposes its status, errors and progress.
+- Qualification fails unless recorded checks pass AA contrast, 320-CSS-pixel and 400%-browser-zoom
+  reflow, 200% text-only zoom, reduced-motion and phone-width layouts without clipped or overlapping
+  content or page-level two-dimensional scrolling outside a named evidence, source-code or log region.
 
 #### FR-78: Tune in drafts
 Every Studio edit (a mode, stance variant, switch, setting, module text, or a new or forked module) must
@@ -1486,7 +1491,9 @@ root or a contribution branch, never in place. **Status:** planned (v0.18.0, #97
 
 **Consequences (testable):**
 - An applied state equals running the CLI commands the Studio shows.
-- A rollback restores the config, the root and the projections byte for byte.
+- A rollback restores every still-owned field and file to its recorded prior semantic value, and the
+  resulting owned files are byte-identical when no later user edit intervened. If a current value no
+  longer matches what the harness applied, rollback refuses that conflict and preserves the user edit.
 
 #### FR-80: Run any suite or single test against any target
 The Studio must launch every suite in its catalog, whole or down to one test or case, against the installed
@@ -1533,6 +1540,29 @@ test and apply loop headless, and a new install must reach an applied draft thro
 **Consequences (testable):**
 - A mutating API route with no CLI equivalent fails a test.
 - An abandoned first run changes nothing live.
+
+#### FR-85: An advisory AI health overview
+Only after the developer opts in, the Studio must automatically analyze recent immutable local health and
+performance evidence through a pluggable configured development model or tool and present an advisory
+health overview and investigation queue. Every generated claim and suggested investigation must link to
+the immutable evidence that supports it. The Studio must show provider, model and tool provenance,
+generation time, evidence window, freshness or staleness, and estimated or actual cost status and
+coverage. Assessment is provider-neutral, read-only and tool-disabled, obeys a daily cap, preserves the
+last good assessment as stale, offers manual refresh, cannot mutate harness or alert state, and is never
+the system of record. **Status:** planned (v0.18.0, #955).
+
+**Consequences (testable):**
+- Opted out or disabled means no model or tool call occurs.
+- Every claim and investigation link resolves to an immutable evidence identity and the supporting field;
+  missing or partial evidence remains visible instead of becoming an unsupported claim.
+- Assessment leaves files, configuration, drafts, proposals and authoritative alert state unchanged, and
+  no mutation action is available to the model or tool.
+- Eligible evidence changes coalesce for 60 seconds into one automatic refresh; while it runs or after it
+  fails, the last good assessment remains visible as stale with the reason.
+- Reaching the daily cap starts no automatic call; manual refresh remains available and returns `refused`
+  without a call until capacity is available.
+- An unavailable configured provider, model or tool reports `unavailable`, preserves any last good
+  assessment as stale, and does not fabricate a replacement.
 
 ## 5. Cross-cutting non-functional requirements
 
@@ -1656,7 +1686,8 @@ test and apply loop headless, and a new install must reach an applied draft thro
 ## 7. Public surface, versioning and dependencies
 
 - **Public surface:**
-  - the `harness` CLI subcommands and their flags;
+  - the `citizen` CLI subcommands and their flags, including `citizen studio`, `citizen draft` and
+    `citizen runs`; `harness` remains the supported alias;
   - the configuration schema (`config.json` and its `telemetry` setting);
   - primitive file formats;
   - the stance dimension format;
@@ -1664,6 +1695,9 @@ test and apply loop headless, and a new install must reach an applied draft thro
   - integration descriptors;
   - the ledger schema, including exported attribute names;
   - `product.json`.
+- **Private implementation surface:**
+  - the Studio's loopback HTTP API is private to the bundled UI; it is not a compatibility surface and
+    may change with the committed bundle as one versioned unit.
 - **Versioning:**
   - Semantic versioning, with minor releases continuing before 1.0.
   - From 1.0, `docs/compatibility-policy.md` binds every change to the public surface, covering
@@ -1684,6 +1718,8 @@ test and apply loop headless, and a new install must reach an applied draft thro
 - **Never caps spend.** Budgets inform, and nothing is denied for cost.
   *Amended 2026-09-24:* this stays the default. An opt-in cap module may deny for cost when the user
   switches it on; see the [§1 amendment](#amendment-2026-09-24-a-layered-configurable-measurable-harness).
+  FR-85's opt-in daily cap governs only the AI overview calls the developer enabled; it does not impose a
+  global cap on agent work.
 - **Never relaxes a decision.** No decision provider relaxes a decision or denies one. Semantic
   auto-authorization is out of scope.
 - **No distillation.** The harness never trains a model on a third-party provider's output. Any local model
@@ -1814,6 +1850,7 @@ observation, then evaluation, then proof. Each entry names what the milestone ne
   - the adoption cohort (#212, #213, #214).
 - **v0.18.0, Studio** (added 2026-09-26, #960):
   - `citizen studio`, a local UI over the whole harness, locked to its launcher (FR-75 to FR-77);
+  - an opt-in, evidence-linked AI health overview and investigation queue (FR-85);
   - drafts for every change, applied through the governed path and reversible (FR-78, FR-79);
   - any suite or single test against the installed version, a release or a draft, with spend shown first
     (FR-80, FR-81);
@@ -2049,3 +2086,131 @@ Appended for #797 (AH-S241). The requirement IDs and the earlier text stand; the
   is a core hook, so it is on in every cell.
 - **FR-58.** An ablation manifest lists arms. A design manifest declares factors instead, and the runner
   derives its arms from them: bare plus four cells for the two-by-two.
+
+## Amendment — 2026-11-30: the Studio as built for v0.16.0 (#1358)
+
+Appended for #1358. The requirement IDs and the earlier text stand; these lines add to them and give
+the §4.16 requirements their status. The Studio is built for v0.16.0, not v0.18.0, and since
+2026-10-15 its pages are organized around the developer's questions rather than the harness's parts
+(epic #1318): Home, Sessions, seven Harness pages (Rules, Stances, Skills, Hooks, Roles, Workflows,
+Sources) each with Efficacy and Settings tabs, Routines, Changes, Evals and Baseline. The user-facing
+reference is `docs/studio.md`.
+
+**Status words.** The Studio is built on its feature branch and is not yet on `main`. "Delivered"
+below means built there for v0.16.0; under §0 each such FR reads `unreleased` once that branch merges
+and `implemented (0.16)` at the tag. "Delivered with a difference" names how the build differs from
+the FR's text. "Not delivered" names the issue and milestone that carry the remainder.
+
+**§4.16 description.** The prebuilt UI bundle no longer waits: AD-21's 2026-09-27 amendment settled
+the browser-code exception, and the bundle ships under it with its notices and a CI rebuild check.
+
+**§9.2.** The "v0.18.0, Studio" entry is read as v0.16.0, per the 2026-09-28 delivery roadmap
+amendment, except for the two requirements marked not delivered below.
+
+**FR-85 is used twice.** §4.5 FR-85 is the soft-estimate report (#798) and §4.16 FR-85 is the
+advisory AI health overview. The second was written on 2026-09-27 on the Studio branch and the first
+on 2026-09-30 on `main` (#1125), each as the next free number where it was written. Neither is
+renumbered, since the
+architecture spine, story files and this document already cite both. From this amendment on, a
+reference that could mean either qualifies it with its section, as §4 nests every FR under its
+feature: **§4.5 FR-85** and **§4.16 FR-85**. In the earlier text, the §8 note on the daily cap and
+the §9.2 Studio entry mean §4.16 FR-85; the spine's AD-32 binds §4.16 FR-85 and its "Ledgers,
+pricing, telemetry" capability-map row binds §4.5 FR-85. New FRs continue at FR-86.
+
+**Status of FR-75 to FR-84 and §4.16 FR-85 for v0.16.0:**
+
+- **FR-75, one command opens the Studio:** delivered (#964).
+- **FR-76, locked to its launcher:** delivered with a difference (#965). A spend, an apply and a
+  routine install or remove also need the person's presence at the Mac, confirmed through macOS
+  Touch ID or the login password, because a session or token proves a browser and not a person
+  (#1271, #1284). Where presence cannot be checked, the action is refused.
+- **FR-77, see the whole harness, live:** delivered with a difference (#968 to #972, #1320 to #1327,
+  #1330). The views FR-77 names are spread over the redesigned pages rather than an overview,
+  selection, library and activity page: the installed version and health are on Baseline, the layer
+  each value comes from is on each Harness page's Settings tab, every module with its manifest,
+  projection and context cost is in the Sources module browser, and what the harness decided and
+  changed is the Hooks log. Changes from the CLI show within two seconds. Accessibility checks run
+  in CI (#999); the compatibility catalog's Studio entry names lifecycle, flow and security evidence
+  and no separate accessibility record.
+- **FR-78, tune in drafts:** delivered (#973 to #977). Each Harness page's Settings tab is a further
+  way in; its edits go into a draft and are reviewed on Changes.
+- **FR-79, apply and roll back through the governed path:** delivered (#978, #979). Changes lists every
+  draft and the history of applies and rollbacks; an apply is also rolled back from its Hooks log
+  entry.
+- **FR-80, run any suite or single test against any target:** delivered (#980 to #988, #1009), on the
+  Experiments tab of Evals. Routines (FR-87) are not catalog runs and keep their own records.
+- **FR-81, spend shown and capped first:** delivered with a difference (#985, #1208). Paid native
+  acceptance launches are Claude Code only, because Codex has no in-flight dollar ceiling for the
+  Studio to enforce; a paid start also needs presence (FR-76); and a definitive evaluation launch is
+  held to the budget its committed pre-registration declares (AD-37).
+- **FR-82, compare runs and judge a change:** delivered (#990, #991, #992, #1211). A draft test reads
+  helped or worse only when it was registered first; any other run is exploratory.
+- **FR-83, rule health, usage and proposals:** partial. Rule health is on Rules and spend is on
+  Sessions and Roles (#994, #995). Stance proposals are not delivered: #996, v0.18.0.
+- **FR-84, the same loop for agents and newcomers:** delivered with a difference (#997, #998). The
+  route registry fails a route that has neither a `citizen` command nor a named exemption, but the
+  UI preference read and write routes are exempt and have no `citizen` equivalent. The guided first
+  run opens from Home and Baseline.
+- **§4.16 FR-85, an advisory AI health overview:** not delivered. #1275 is open; its story still names
+  the retired Hub, and on GitHub it carries no milestone at this date.
+
+**Requirements for what was built with no FR.** They belong to §4.16 and are delivered for v0.16.0
+under epic #1318.
+
+#### FR-86: Sessions: cost and context per session
+The Studio must show, for the sessions in a chosen window, each session's cost, cost per turn and
+context per main-thread call against the cost stance's context lines, each compaction and harness
+reseed where it fell, and the costliest sessions, read from the runtime's own transcripts and marked
+as observations of the developer's own sessions. **Status:** delivered (v0.16.0, #1328, #1329).
+
+**Consequences (testable):**
+- A call with no price leaves its session's cost incomplete; it is never counted as $0.
+- While transcripts are still being indexed the page says so and shows what is ready, never an empty
+  list.
+
+#### FR-87: Routines: scheduled local checks that only read
+The Studio and `citizen studio routine` must install, remove and run now the defined routines, a
+rule adherence audit with no model call and a hook liveness check, on a per-user schedule, and show
+each routine's schedule, last runs and history. A routine reads and never changes the setup; Home
+lists one only when its last run failed or it is overdue. **Status:** delivered (v0.16.0, #1335),
+scheduled through launchd on macOS.
+
+**Consequences (testable):**
+- A routine run leaves the configuration, primitive roots and projections unchanged.
+- An interrupted run reads as failed, never as running.
+- Install and remove need the routine named twice and the person's presence at the Mac.
+
+#### FR-88: Baseline: start from what you have
+The Studio must show what the developer has now (the installed version, doctor checks, projection
+drift, and the stances, rule switches, settings and enabled third-party plugins in effect) and record
+it as a baseline. Recording writes only its own row, never `config.json`, and starts a setting period
+on every Harness page so later periods compare against it. `citizen baseline show` and
+`citizen baseline record` answer through the same handlers. **Status:** delivered (v0.16.0, #1334).
+
+**Consequences (testable):**
+- Recording a baseline leaves `config.json` byte for byte unchanged.
+- The setting-period answer carries the recorded baseline as a period marked as one.
+
+#### FR-89: Setting periods, with Efficacy and Settings tabs
+Each Harness page (Rules, Stances, Skills, Hooks, Roles, Workflows and Sources) must open on an
+Efficacy tab with one row per item per setting period, stamped with the setting in effect and its
+dates, and carry a Settings tab whose edits go into a draft. Periods are derived from logs the
+harness already writes: completed applies, the history of a git-tracked `config.json`, usage rows and
+recorded baselines. A surface with no change in the window shows one period per item with a note, and a
+period under seven days old is marked as still measuring. `citizen harness periods` prints the same
+answer. **Status:** delivered (v0.16.0, #1321 to #1327, #1330).
+
+**Consequences (testable):**
+- A profile fingerprint change alone starts no period.
+- An unknown surface is refused with 400.
+- A Settings edit leaves the live configuration unchanged until its draft is applied.
+
+#### FR-90: Home: an attention queue
+Home must show the last day of sessions and a queue of at most five things that need the developer,
+ordered by severity and then recency, each with one action. A source that fails shows as an error and
+one still loading as pending, never as nothing to do. Home changes nothing itself: a drift fix goes
+through a reviewed `citizen sync --dry-run` on Changes. **Status:** delivered (v0.16.0, #1332).
+
+**Consequences (testable):**
+- One failing source leaves every other source's items in the queue.
+- `GET /api/home` answers without waiting for a slow read; `citizen home --json` waits for every read.
