@@ -695,6 +695,44 @@ class DraftTests(unittest.TestCase):
         self.assertEqual(self.git("rev-parse", "draft/tone-down").stdout.strip(), moved)
         self.assertTrue(path.exists())
 
+    def test_discard_refuses_a_locked_worktree_before_touching_its_branch(self):
+        created = self.create()
+        path = Path(created["path"])
+        self.git("worktree", "lock", str(path))
+        with self.assertRaises(drafts.DraftError) as locked:
+            drafts.discard(self.repo, "tone-down", self.remove_worktree)
+        self.assertEqual(locked.exception.code, "discard-failed")
+        self.assertIn("locked", str(locked.exception))
+        self.assertEqual(self.git("rev-parse", "draft/tone-down").stdout.strip(), created["revision"])
+        self.assertEqual(self.git("symbolic-ref", "--short", "HEAD", cwd=path).stdout.strip(),
+                         "draft/tone-down")
+        self.git("worktree", "unlock", str(path))
+        drafts.discard(self.repo, "tone-down", self.remove_worktree)
+        self.assertFalse(path.exists())
+        self.assertNotEqual(self.git("rev-parse", "--verify", "--quiet", "draft/tone-down",
+                                     check=False).returncode, 0)
+
+    def test_a_failed_worktree_removal_restores_the_branch_so_discard_can_retry(self):
+        created = self.create()
+        path = Path(created["path"])
+        original_git = harness._git
+
+        def refuse_removal(repo, *args, **kwargs):
+            if args[:2] == ("worktree", "remove"):
+                return subprocess.CompletedProcess(args, 128, "", "fatal: simulated refusal")
+            return original_git(repo, *args, **kwargs)
+
+        with mock.patch.object(harness, "_git", side_effect=refuse_removal):
+            with self.assertRaises(drafts.DraftError) as failed:
+                drafts.discard(self.repo, "tone-down", self.remove_worktree)
+        self.assertEqual(failed.exception.code, "discard-failed")
+        self.assertEqual(str(failed.exception), "fatal: simulated refusal")
+        self.assertEqual(self.git("rev-parse", "draft/tone-down").stdout.strip(), created["revision"])
+        self.assertEqual(self.git("symbolic-ref", "--short", "HEAD", cwd=path).stdout.strip(),
+                         "draft/tone-down")
+        drafts.discard(self.repo, "tone-down", self.remove_worktree)
+        self.assertFalse(path.exists())
+
     def test_discard_is_serialized_by_the_draft_writer_lock(self):
         created = self.create()
         lock = drafts._paths(Path(created["path"]))["lock"]

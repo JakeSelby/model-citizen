@@ -4080,6 +4080,10 @@ def remove_managed_worktree_exact(
         return 1, "refusing to discard draft with modified, untracked, or ignored files: " + detail
     if actual != branch:
         return 1, "draft branch no longer matches its recorded branch"
+    # git refuses to remove a locked worktree, so refuse before the ref is touched.
+    if any(Path(record["worktree"]).resolve() == dest and "locked" in record
+           for record in _registered_worktrees(repo)):
+        return 1, "draft worktree is locked; run `git worktree unlock` on it, then discard again"
     head = _git(dest, "rev-parse", "--verify", "HEAD^{commit}", capture=True)
     ref = f"refs/heads/{branch}"
     tip = _git(repo, "rev-parse", "--verify", ref + "^{commit}", capture=True)
@@ -4094,7 +4098,19 @@ def remove_managed_worktree_exact(
         return deleted.returncode, "draft branch moved while discard was starting; nothing was force-deleted"
     removed = _git(repo, "worktree", "remove", str(dest), capture=True)
     if removed.returncode:
-        return removed.returncode, removed.stderr.strip() or "git worktree remove failed"
+        detail = removed.stderr.strip() or "git worktree remove failed"
+        # Put the draft back as it was, so a retry finds its recorded branch: recreate the ref
+        # only if nothing else created it, and reattach only a checkout still at the revision.
+        restored = _git(repo, "update-ref", ref, expected_revision, "0" * len(expected_revision),
+                        capture=True)
+        still = _git(dest, "rev-parse", "--verify", "HEAD^{commit}", capture=True)
+        if (restored.returncode or still.returncode
+                or still.stdout.strip() != expected_revision):
+            return removed.returncode, detail + "; the draft branch could not be restored"
+        reattached = _git(dest, "symbolic-ref", "HEAD", ref, capture=True)
+        if reattached.returncode:
+            return removed.returncode, detail + "; the draft branch could not be restored"
+        return removed.returncode, detail
     recreated = _git(repo, "show-ref", "--verify", "--quiet", ref, capture=True)
     if recreated.returncode == 0:
         return 1, "worktree removed but draft branch was recreated and was not deleted"
