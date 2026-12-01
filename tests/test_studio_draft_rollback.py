@@ -68,15 +68,23 @@ class RollbackTests(unittest.TestCase):
                 with mock.patch.dict(os.environ, home.env, clear=True):
                     yield home
             finally:
-                # Discarded while the home and its worktree root still exist.
+                # Discarded while the home and its worktree root still exist. Every draft is
+                # attempted, and the first failure is the one reported.
+                failures = []
                 for name in self.drafts:
-                    draft_support.discard_draft(self, name, home.env)
+                    try:
+                        draft_support.discard_draft(self, name, home.env, missing_ok=True)
+                    except Exception as exc:  # re-raised below, after the rest are attempted
+                        failures.append(exc)
+                if failures:
+                    raise failures[0]
 
     def draft(self, home, prefix):
         name = draft_support.draft_name(prefix + "-")
+        # Tracked before create: a create that fails can still leave a branch or worktree.
+        self.drafts.append(name)
         created = home.cli("draft", "create", name, "--json", timeout=60)
         self.assertEqual(created.returncode, 0, created.stderr or created.stdout)
-        self.drafts.append(name)
         return name, json.loads(created.stdout)["revision"]
 
     def add_rule(self, name, revision, rule="greeting"):
