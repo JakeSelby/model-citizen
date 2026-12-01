@@ -124,7 +124,9 @@ STUBS = r"""
       globalThis.__a11yActivityReads = (globalThis.__a11yActivityReads || 0) + 1;
       (globalThis.__a11yActivityBodies = globalThis.__a11yActivityBodies || []).push(body);
       return globalThis.__a11yHoldActivity
-        ? new Promise((resolve) => { globalThis.__a11yReleaseActivity = () => resolve(reply(states.activity)); })
+        // A test may reshape the held answer, to tell it apart from a later one.
+        ? new Promise((resolve) => { globalThis.__a11yReleaseActivity = (shape) =>
+            resolve(reply(shape ? shape(states.activity) : states.activity)); })
         : reply(states.activity);
     }
     if (method !== 'GET' && !READS.has(url)) {
@@ -459,7 +461,17 @@ class StudioAccessibilityBrowserTests(unittest.TestCase):
             " globalThis.__a11yVisits = 0;"
             " document.querySelectorAll('[data-a11y-visit]').forEach(node => delete node.dataset.a11yVisit)")
         self.devtools.evaluate(BASELINE)
-        self.devtools.evaluate("document.querySelector('.skip-link').focus()")
+        # From the start of the document with no control focused, the first Tab lands on the skip
+        # link: focusing it directly would pass a skip link a keyboard cannot reach.
+        self.devtools.evaluate(
+            "(body => { body.tabIndex = -1; body.focus(); body.removeAttribute('tabindex'); })(document.body)")
+        self._press_tab()
+        first = self.devtools.evaluate(
+            "document.activeElement.classList.contains('skip-link') ? ''"
+            " : document.activeElement.tagName.toLowerCase() + ' \"'"
+            " + (document.activeElement.innerText || '').trim().slice(0, 50) + '\"'")
+        if first:
+            failures.append("%s [keyboard] the first Tab reached %s, not the skip link" % (route, first))
         seen: List[str] = []
         left_page = False
         previous, stays = None, 0
@@ -921,11 +933,18 @@ class StudioAccessibilityBrowserTests(unittest.TestCase):
         self._wait("globalThis.__a11yActivityBodies.length === 1", "the filter load was not sent")
         self.devtools.evaluate("globalThis.__a11yHoldActivity = false; globalThis.__a11yReleaseRollback()")
         self._wait("globalThis.__a11yActivityBodies.length === 2", "the rollback did not refresh the list")
-        self.devtools.evaluate("globalThis.__a11yReleaseActivity()")
-        self._wait("document.querySelector('.activity-list article') !== null", "the refreshed list did not render")
+        rows = "[...document.querySelectorAll('.activity-list article')].map(node => node.innerText).join('\\n')"
+        self._wait("(%s).includes('Draft applied')" % rows, "the refreshed list did not render")
+        # The filter load answers last, with a row of its own: it must not replace the refresh.
+        self.devtools.evaluate(
+            "globalThis.__a11yReleaseActivity(answer => ({ ...answer, entries: answer.entries.map(entry =>"
+            " ({ ...entry, id: entry.id + '-late', title: 'Late filter page' })) }))")
         bodies = json.loads(self.devtools.evaluate("JSON.stringify(globalThis.__a11yActivityBodies)"))
         self.assertEqual([body["session"] for body in bodies], ["s-new", "s-new"])
         time.sleep(0.3)
+        shown = self.devtools.evaluate(rows)
+        self.assertIn("Draft applied", shown)
+        self.assertNotIn("Late filter page", shown)
         self.assertFalse(self.devtools.evaluate("__has('Loading local activity')"))
         self._assert_nothing_refused()
 
