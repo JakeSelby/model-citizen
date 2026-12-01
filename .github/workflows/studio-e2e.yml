@@ -9,10 +9,11 @@ on:
 permissions:
   contents: read
 
-# A newer push to the same pull request supersedes a run still in progress. Pushes to a branch
-# queue instead, so every commit that lands on main keeps its own result.
+# A newer push to the same pull request supersedes a run still in progress. Every other run takes
+# a group of its own: a group holds one pending run and a newer one cancels it, so a shared group
+# for branch pushes would drop a queued commit's result. Each commit on main keeps its own result.
 concurrency:
-  group: studio-e2e-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: studio-e2e-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

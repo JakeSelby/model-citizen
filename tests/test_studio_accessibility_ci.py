@@ -37,6 +37,16 @@ class AccessibilityInCiTests(unittest.TestCase):
         self.assertNotIn("coverage:", step)
         self.assertIn("google-chrome --version", text[:text.index("- name: Accessibility")])
 
+    def test_only_pull_request_runs_share_a_concurrency_group(self):
+        # A group keeps one pending run, so a shared group for pushes would cancel a queued commit.
+        text = WORKFLOW.read_text(encoding="utf-8")
+        block = text[text.index("\nconcurrency:"):text.index("\njobs:")]
+        group = next(line for line in block.splitlines() if line.strip().startswith("group:"))
+        self.assertIn("github.event_name == 'pull_request' && github.event.pull_request.number"
+                      " || github.run_id", group)
+        self.assertNotIn("github.ref", group)
+        self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", block)
+
     def test_opted_in_a_missing_chrome_fails_instead_of_skipping(self):
         case = accessibility.StudioAccessibilityBrowserTests("test_tab_reaches_every_route_control_with_visible_focus_and_no_trap")
         with mock.patch.dict(os.environ, {e2e_support.OPT_IN_ENV: "1"}), \
