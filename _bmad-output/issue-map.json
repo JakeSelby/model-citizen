@@ -6,7 +6,7 @@
   "next_ids": {
     "bug": 193,
     "chore": 117,
-    "decision": 15,
+    "decision": 16,
     "epic": 30,
     "spike": 22,
     "story": 385,
@@ -10044,6 +10044,19 @@
       "type": "chore",
       "native_type": "Task",
       "artifact_path": "_bmad-output/implementation-artifacts/AH-C116.md",
+      "parent_bmad_id": null,
+      "parent_github_number": null,
+      "lifecycle": "active",
+      "provenance": "authored"
+    },
+    {
+      "bmad_id": "AH-D015",
+      "github_number": 1369,
+      "github_url": "https://github.com/JakeSelby/model-citizen/issues/1369",
+      "title": "Effort and surface-drift stops stay marked as cap stops in the spend sidecar",
+      "type": "decision",
+      "native_type": "Task",
+      "artifact_path": "_bmad-output/implementation-artifacts/AH-D015.md",
       "parent_bmad_id": null,
       "parent_github_number": null,
       "lifecycle": "active",
