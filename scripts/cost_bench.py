@@ -2138,6 +2138,8 @@ def _run_replay(tasks, opts, launch, sink, out, names, stop):
                 for row in session:
                     sink.write(json.dumps(row, sort_keys=True) + "\n")
                 sink.flush()
+            # A checkpoint, so a later launch that raises still leaves this charge recorded.
+            _write_spend_sidecar(out, opts, preflight_spent, spent, False)
             if session[-1]["error_kind"].startswith("effort:"):
                 stop(STOP_EFFORT)
                 _write_spend_sidecar(out, opts, preflight_spent, spent, True)
@@ -2166,6 +2168,7 @@ def _run_replay(tasks, opts, launch, sink, out, names, stop):
         if sink is not None:
             sink.write(json.dumps(row, sort_keys=True) + "\n")
             sink.flush()
+        _write_spend_sidecar(out, opts, preflight_spent, spent, False)  # checkpoint, as above
         where = "the %s arm's run of %s rep %d" % (arm, task["id"], rep)
         if row.get("observed_effort") is not None and row["observed_effort"] != row["effort"]:
             stop(STOP_EFFORT)
@@ -2908,7 +2911,8 @@ def harness_configuration(args):
     if applied is None:
         return None
     sources, roots = arms.configuration_roots(applied, ROOT)
-    return {"config": applied, "sha256": arms.measured_sha256(applied, ROOT), "sources": sources, "roots": roots}
+    return {"config": applied, "sha256": arms.measured_sha256(applied, ROOT, roots), "sources": sources,
+            "roots": roots}
 
 
 def configuration_refusal(configuration, commit, tmp=None):
@@ -2952,7 +2956,8 @@ def snapshot_configurations(pairs, out, tmp=None):
     configuration is written to `out/config-<i>.json` pointing at those copies, so every run that
     reads the snapshot measures the same bytes whatever happens to the originals. Each answer is
     check-config's, plus the `path` to give `--harness-config`."""
-    out = Path(out)
+    # Absolute, so each copied root written into a configuration is one the resolver reads.
+    out = Path(os.path.abspath(str(out)))
     if arms._inside(os.path.realpath(str(out)), os.path.realpath(str(ROOT))):
         raise SystemExit("cost-bench: a configuration snapshot must lie outside the checkout")
     (out / "roots").mkdir(parents=True, exist_ok=True)
@@ -3372,6 +3377,7 @@ def _cmd_replay(args, pack):
               "cli_version": bare["manifest"].get("claude_code_version") or bare_decl["claude_code_version"],
               "client_env": arms.client_env({arms.CREDENTIAL: os.environ[arms.CREDENTIAL]}),
               "protocol": protocol, "pair": pair,
+              "root_sources": configuration["sources"] if configuration else None,
               "pack_stamp": replay_pack.identity(pack) if pack else {}}
     status = 0
     with arms.egress(bare["image"]) as net:
@@ -3711,6 +3717,10 @@ def replay_tag(tag, args, common, harness):
     try:
         (parent / "home").mkdir()
         profile_root = snapshot(ROOT, commit, parent / "checkout")
+        if configured is not None and (harness.get("declaration") or {}).get(arms.CONFIGURATION_ROOTS):
+            # The image holds a checked copy of each root outside the checkout; the profile
+            # resolves the configuration over the same bytes, at the same place in its clone.
+            arms._copy_roots(harness["declaration"], profile_root, common.get("root_sources"))
         pair = common.get("pair")
         opts = {"repo": ROOT, "home": parent / "home", "profile_root": profile_root, "model": args.model,
                 "tag": tag, "reps": args.reps, "run_cap": args.run_cap, "spend_cap": args.spend_cap,
@@ -3869,8 +3879,9 @@ def arm_stances(arm, opts):
 def recorded_stances(row):
     """The stances a saved run's arm ran with, from what its row records, for an offline `detect`:
     none for bare, a config arm's `arm_config` or a pair arm's `selection` over this checkout's
-    defaults, the defaults alone for the harness arm. None for any other arm, whose selection the
-    row does not hold by value, so its stance-gated detectors are unknown rather than guessed."""
+    defaults, the defaults alone for an unconfigured harness arm. None for any other arm, a
+    configured harness arm included, whose selection the row does not hold by value, so its
+    stance-gated detectors are unknown rather than guessed."""
     arm = row.get("arm")
     if arm == "bare":
         return {}
@@ -3880,6 +3891,10 @@ def recorded_stances(row):
     if arm in replay_pair.HARNESS_ARMS and isinstance(row.get("selection"), dict):
         return resolved_stances(ROOT, dict((k, v) for k, v in row["selection"].items() if isinstance(v, str)))
     if arm == "harness":
+        # A configured harness row holds the configuration's digest, not its stances: the
+        # defaults would be a guess, so its stance-gated detectors stay unknown.
+        if row.get("arm_configuration_sha256"):
+            return None
         return resolved_stances(ROOT, {})
     return None
 

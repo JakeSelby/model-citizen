@@ -469,5 +469,70 @@ class ReviewRoundTests(unittest.TestCase):
         self.assertIn("changed while it was copied", str(caught.exception))
 
 
+class ConfigurationRootTests(unittest.TestCase):
+    """The digest, the snapshot and the host profile all read the one declared set of root bytes."""
+
+    def test_the_measured_digest_is_of_the_root_hashes_the_declaration_records(self):
+        reads = iter([{"stances/voice/mine.md": "a" * 64}, {"stances/voice/mine.md": "b" * 64}])
+        with tempfile.TemporaryDirectory() as tmp:
+            personal = personal_root(Path(tmp) / "personal")
+            path = write(tmp, dict(EDITED, primitive_roots=[str(personal)]), "c.json")
+            args = types.SimpleNamespace(harness_config=path, inherited_config=None)
+            with mock.patch.object(ARMS, "_root_files", lambda _path: next(reads)):
+                configuration = BENCH.harness_configuration(args)
+        self.assertEqual(configuration["roots"], {"0": {"stances/voice/mine.md": "a" * 64}})
+        self.assertEqual(configuration["sha256"], ARMS.digest({
+            "configuration": ARMS.arm_configuration(configuration["config"], REPO, ARMS.HARNESS_ROOT),
+            "roots": configuration["roots"]}))
+
+    def test_a_relative_snapshot_output_writes_absolute_root_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            personal = personal_root(Path(tmp) / "personal")
+            config = dict(EDITED, primitive_roots=[str(personal)])
+            cwd = os.getcwd()
+            os.chdir(tmp)
+            try:
+                with mock.patch.object(BENCH, "configuration_refusal", lambda *a, **k: None), \
+                        mock.patch.object(BENCH, "resolve_tag", lambda repo, tag: "0" * 40):
+                    answers = BENCH.snapshot_configurations([("v9.9.9", config)], "snapshots/job")
+            finally:
+                os.chdir(cwd)
+            written = json.loads(Path(answers[0]["path"]).read_text())
+            root = written["primitive_roots"][0]
+            self.assertTrue(os.path.isabs(root), root)
+            self.assertEqual([kind for _entry, kind, _path in ARMS._roots(written, REPO)], ["outside"])
+            self.assertEqual(ARMS.measured_sha256(written), ARMS.measured_sha256(config))
+
+    def test_the_profile_clone_holds_the_checked_roots_the_image_holds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            personal = personal_root(Path(tmp) / "personal")
+            config = dict(EDITED, stances={"voice": "mine"}, primitive_roots=[str(personal)])
+            sources, roots = ARMS.configuration_roots(config, REPO)
+            installed = ARMS.arm_configuration(config, REPO, ARMS.HARNESS_ROOT)
+            record = dict(configured_record(installed, roots=roots), harness_commit="0" * 40)
+            args = types.SimpleNamespace(
+                tasks=str(FIXTURE_TASKS), model="claude-test", tier=None, series_source=b"set", tmp=tmp,
+                reps=1, run_cap=1.0, spend_cap=10.0, stance_cost=None, raw=False, change_note=None,
+                skip_preflight=True, bucket=None, predicted_ratio=None, allow_surface_drift=False,
+                history_dir=str(Path(tmp) / "history"), set_size=1)
+            common = {"tasks": [TASK], "plan": [(TASK, 1, "harness")], "bare": {}, "out": Path(tmp) / "out",
+                      "prices": {}, "network": "n", "proxy": "p", "cli_version": "2.0", "client_env": {},
+                      "protocol": {"evidence": "pre-registered"}, "root_sources": sources}
+            seen = {}
+
+            def replay(tasks, opts, out=None):
+                selected = BENCH.declared_selection(opts, "harness")
+                root = Path(selected["primitive_roots"][0])
+                seen["text"] = (root / "stances" / "voice" / "mine.md").read_text()
+                return [], False
+
+            with mock.patch.object(BENCH, "snapshot", lambda repo, sha, dest: Path(dest)), \
+                    mock.patch.object(BENCH, "tag_version", lambda repo, commit, ref: "9.9.9"), \
+                    mock.patch.object(BENCH, "replay", replay), \
+                    redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                BENCH.replay_tag("v9.9.9", args, common, record)
+        self.assertEqual(seen["text"], "# Voice: mine\n\nShort answers.\n")
+
+
 if __name__ == "__main__":
     unittest.main()

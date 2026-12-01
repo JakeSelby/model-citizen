@@ -284,12 +284,14 @@ def _root_files(path):
     return files
 
 
-def measured_sha256(config, checkout=ROOT):
+def measured_sha256(config, checkout=ROOT, roots=None):
     """The digest a configured arm records as what it measured: the configuration as the image
     installs it, re-rooted so no host path is in it, together with the files of every root copied
-    from outside the checkout. Where those files were read from never moves it; their bytes do."""
+    from outside the checkout. Where those files were read from never moves it; their bytes do.
+    `roots`, the declared `configuration_roots(...)[1]`, is digested as given rather than read
+    again, so the digest and the declaration come from one read."""
     return digest({"configuration": arm_configuration(config, checkout, HARNESS_ROOT),
-                   "roots": configuration_roots(config, checkout)[1]})
+                   "roots": configuration_roots(config, checkout)[1] if roots is None else roots})
 
 
 def configuration_roots(config, checkout=ROOT):
