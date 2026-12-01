@@ -86,6 +86,19 @@ export function confirmationBlocker(routine: RoutineStatus, typed: string): stri
   return typed === routine.name ? "" : `Type ${routine.name} to confirm.`;
 }
 
+/** The typed confirmation, held with the routine it was typed for. */
+export type Confirmation = { routine: string; value: string };
+
+/** What the confirmation field shows for `routine`: only text typed while that routine was selected. */
+export function typedFor(confirmation: Confirmation, routine: string): string {
+  return confirmation.routine === routine ? confirmation.value : "";
+}
+
+/** After `routine`'s change succeeds, clear its confirmation and leave one typed for another routine. */
+export function clearedAfter(confirmation: Confirmation, routine: string): Confirmation {
+  return confirmation.routine === routine ? { routine, value: "" } : confirmation;
+}
+
 /** Which change the routine offers: install when it has no agent, remove when it has one. */
 export function changeFor(routine: RoutineStatus): ChangeAction {
   return routine.installed ? "remove" : "install";
