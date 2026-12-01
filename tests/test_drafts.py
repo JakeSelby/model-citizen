@@ -389,6 +389,51 @@ class DraftTests(unittest.TestCase):
         self.assertFalse(drafts._paths(path)["journal"].exists())
         self.assertEqual(drafts._paths(path)["config"].read_bytes(), self.config.read_bytes())
 
+    def test_a_config_write_that_fails_after_its_replace_restores_the_before_image(self):
+        created = self.create()
+        path = Path(created["path"])
+        config_path = drafts._paths(path)["config"]
+        real = drafts._atomic_bytes
+
+        def replace_then_fail(target, content, mode=0o600):
+            real(target, content, mode)
+            if target == config_path and content == b'{"rejected":true}\n':
+                raise OSError("directory sync failed")
+
+        with mock.patch.object(drafts, "_atomic_bytes", side_effect=replace_then_fail):
+            with self.assertRaises(OSError):
+                self.checkpoint("tone-down", created["revision"], "sync-fails",
+                                config=b'{"rejected":true}\n')
+        self.assertEqual(config_path.read_bytes(), self.config.read_bytes())
+        self.assertFalse(drafts._paths(path)["journal"].exists())
+        self.assertEqual(drafts._revision(path), created["revision"])
+
+    def test_a_save_of_a_non_ascii_path_commits_under_default_quoting(self):
+        created = self.create()
+        saved = self.checkpoint("tone-down", created["revision"], "accented",
+                                files={"caf\u00e9.md": b"accent\n"})
+        path = Path(created["path"])
+        self.assertEqual(drafts._revision(path), saved["revision"])
+        self.assertEqual(drafts._tree_entry(path, saved["revision"], "caf\u00e9.md")[0], "100644")
+
+    def test_diff_pairs_the_source_and_configuration_of_one_checkpoint(self):
+        created = self.create()
+        real = drafts._text_diff
+        raced = []
+
+        def save_between_reads(before, after, *names):
+            if not raced:
+                raced.append(self.checkpoint(
+                    "tone-down", created["revision"], "race", files={"race.txt": b"race\n"},
+                    config=b'{"identity":{"name":"Raced"}}\n'))
+            return real(before, after, *names)
+
+        with mock.patch.object(drafts, "_text_diff", side_effect=save_between_reads):
+            shown = drafts.diff(self.repo, "tone-down")
+        self.assertEqual(shown["draft"]["revision"], raced[0]["revision"])
+        self.assertIn("race.txt", shown["source_patch"])
+        self.assertIn("Raced", shown["config_patch"])
+
     def test_invalid_configuration_is_refused_before_the_draft_changes(self):
         created = self.create()
         path = Path(created["path"])

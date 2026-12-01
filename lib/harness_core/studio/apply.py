@@ -263,9 +263,12 @@ def _root_plan(worktree: Path, state: Mapping[str, Any], changed: List[Dict[str,
         except ApplyError as exc:
             refusals.append({"code": exc.code, "message": str(exc)})
             continue
-        if live == content:
+        executable = mode == "100755"
+        live_executable = bool(live_mode & 0o111)
+        if live == content and (content is None or live_executable == executable):
             continue
-        if live != base_bytes:
+        # A permission edit is a hand edit too: replace only what still matches the base.
+        if live != base_bytes or (live is not None and live_executable != (base_mode == "100755")):
             refusals.append({"code": "root-diverged", "message": (
                 relative + " in " + str(dest) + " changed since this draft was made; apply never "
                 "overwrites it. Bring the draft up to date with it, or move your copy aside")})
@@ -273,7 +276,7 @@ def _root_plan(worktree: Path, state: Mapping[str, Any], changed: List[Dict[str,
         operations.append({"path": relative, "draft_path": item["path"],
                            "action": "delete" if content is None else "write",
                            "content": content, "prior": live, "prior_mode": live_mode,
-                           "executable": mode == "100755"})
+                           "executable": executable})
     return operations, refusals
 
 
@@ -321,10 +324,23 @@ def missing_directories(dest: Path, paths: Iterable[str]) -> List[str]:
     return missing
 
 
-def _write_root(dest: Path, operations: List[Dict[str, Any]], created: List[str]) -> None:
-    """Write the planned files; `created` collects every directory made, even when a write fails."""
+def _write_root(dest: Path, operations: List[Dict[str, Any]], created: List[str],
+                written: Optional[List[Dict[str, Any]]] = None) -> None:
+    """Write the planned files; `created` collects every directory made, even when a write fails.
+
+    With `written`, each file is first read again and must still hold the bytes and mode the plan
+    read, so a hand edit saved since planning is refused rather than overwritten; `written` then
+    collects each operation before it touches the disk, so a failure restores only those.
+    """
     for item in operations:
         target = _contained(dest, item["path"])
+        if written is not None:
+            live, live_mode = _live_file(target, item["path"])
+            if live != item["prior"] or (live is not None and live_mode != item["prior_mode"]):
+                raise ApplyError("root-diverged", (
+                    item["path"] + " in " + str(dest) + " changed while the apply was running; "
+                    "apply never overwrites it"))
+            written.append(item)
         if item["action"] == "delete":
             if os.path.lexists(str(target)):
                 target.unlink()
@@ -424,8 +440,13 @@ def _simulate(repo: Path, worktree: Path, base: Mapping[str, Any], draft: Mappin
             for index, change in enumerate(pending):
                 argv = ([sys.executable, str(repo / "bin" / "harness"), "config", change["action"],
                          change["key"]] + ([change["value"]] if change["action"] == "set" else []))
-                run = subprocess.run(argv, cwd=str(repo), env=environment, capture_output=True,
-                                     text=True, timeout=120)
+                try:
+                    run = subprocess.run(argv, cwd=str(repo), env=environment, capture_output=True,
+                                         text=True, timeout=120)
+                except (OSError, subprocess.SubprocessError) as exc:
+                    # A hung or unlaunchable CLI proves nothing: refuse like a refused write.
+                    return order, [{"code": "config-refused", "message": (
+                        change["key"] + ": citizen config did not complete (%s)" % exc)}]
                 if not run.returncode:
                     order.append(change["key"])
                     pending.pop(index)
@@ -956,9 +977,10 @@ def _execute(home: Path, state: Mapping[str, Any], planned: Dict[str, Any],
         return _result("refused", "journal-unavailable",
                        "the apply journal could not be written (%s); nothing was applied" % exc, planned)
     created: List[str] = []
+    written: List[Dict[str, Any]] = []
     synced = False
     try:
-        _write_root(dest, root_operations, created)
+        _write_root(dest, root_operations, created, written)
         for command in commands:
             if command["action"] == "unset":
                 operations.config_unset(command["key"])
@@ -970,7 +992,7 @@ def _execute(home: Path, state: Mapping[str, Any], planned: Dict[str, Any],
             raise ApplyError("sync-refused", "citizen sync did not complete the applied configuration"
                              + (": " + "; ".join(new) if new else ""))
     except BaseException as exc:  # noqa: B036 - an interrupt must restore too, then propagate
-        restored = _restore(live_path, prior_config, prior_mode, dest, root_operations, created,
+        restored = _restore(live_path, prior_config, prior_mode, dest, written, created,
                             operations, synced, baseline.get("attention") or [])
         message = str(exc) or exc.__class__.__name__
         note = _journal_outcome(home, dict(identity, ts=_now(), phase="failed", reason=message,
@@ -1011,6 +1033,35 @@ def _restore(live_path: Path, prior_config: Optional[bytes], prior_mode: int, de
         return True
     except BaseException:  # noqa: B036 - a restore that cannot finish is reported, not raised
         return False
+
+
+def _untouched(document: Mapping[str, Any], written: Iterable[str]) -> str:
+    """The document without the keys an apply wrote, canonical, for a byte-for-byte restore test.
+
+    Compared whole, so an empty object or a derived key changed since still counts as a change.
+    A parent left empty only by removing a written key goes too, and `init_defaults` goes with
+    any stance key, since both are put back with the written keys.
+    """
+    rest = copy.deepcopy(dict(document))
+    written = list(written)
+    for key in written:
+        parts = key.split(".")
+        chain = [rest]
+        for part in parts[:-1]:
+            child = chain[-1].get(part)
+            if not isinstance(child, dict):
+                break
+            chain.append(child)
+        else:
+            if parts[-1] in chain[-1]:
+                chain[-1].pop(parts[-1])
+                for depth in range(len(chain) - 1, 0, -1):
+                    if chain[depth]:
+                        break
+                    chain[depth - 1].pop(parts[depth - 1])
+    if any(key.startswith("stances.") for key in written):
+        rest.pop("init_defaults", None)
+    return _canonical(rest)
 
 
 def _set_path(document: Dict[str, Any], key: str, present: bool, value: Any) -> None:
@@ -1079,9 +1130,9 @@ def _recover(home: Path, intent: Dict[str, Any], operations: Operations, log: Li
             apply_id=str(identity["apply_id"] or ""))
     interrupt: Optional[BaseException] = None
     try:
-        untouched = {key: value for key, value in current.items() if key not in written}
-        if prior_config is not None and untouched == {
-                key: value for key, value in prior.items() if key not in written}:
+        untouched = _untouched(current_document, written)
+        if prior_config is not None and untouched == _untouched(_read_json_bytes(prior_config),
+                                                                written):
             restored_bytes: Optional[bytes] = prior_config  # nothing else moved: byte for byte
         else:
             document = copy.deepcopy(current_document)
@@ -1092,7 +1143,7 @@ def _recover(home: Path, intent: Dict[str, Any], operations: Operations, log: Li
                 _set_path(document, "init_defaults", "init_defaults" in prior_document,
                           prior_document.get("init_defaults"))
             restored_bytes = (json.dumps(document, indent=2) + "\n").encode("utf-8")
-        if prior_config is None and not untouched:
+        if prior_config is None and untouched == _canonical({}):
             if live_path.exists():
                 live_path.unlink()
         elif restored_bytes != current_bytes:
