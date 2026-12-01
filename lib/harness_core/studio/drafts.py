@@ -228,24 +228,33 @@ CREATE_LOCK_TIMEOUT = 60.0
 
 
 @contextlib.contextmanager
-def create_lock(repo: Path, timeout: float = CREATE_LOCK_TIMEOUT):
+def create_lock(repo: Path, timeout: Optional[float] = None):
     """The repository-wide create lock, in the git common directory so every checkout shares it.
 
-    It serializes a `draft create` against another and against the cleanup of a half-created
-    draft, which would otherwise remove a branch a create is still checking out.
+    It serializes a `draft create` against another, against a discard and against the cleanup of
+    a half-created draft, which would otherwise remove a branch a create is still checking out.
+    Whoever also takes a draft's own lock takes this one first.
     """
     path = _common_dir(repo) / CREATE_LOCK
-    deadline = time.monotonic() + timeout
-    with open(path, "a", encoding="utf-8") as stream:
+    deadline = time.monotonic() + (CREATE_LOCK_TIMEOUT if timeout is None else timeout)
+    try:
+        stream = open(path, "a", encoding="utf-8")
+    except OSError as exc:
+        raise DraftError("git-failed", "could not open the draft create lock in the repository's git "
+                                       "directory: " + (exc.strerror or str(exc))) from exc
+    with stream:
         while True:
             try:
                 fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
             except BlockingIOError as exc:
                 if time.monotonic() >= deadline:
-                    raise DraftError("busy", "another draft is being created in this repository; "
-                                             "nothing was changed, try again in a moment") from exc
+                    raise DraftError("busy", "another draft is being created or removed in this "
+                                             "repository; nothing was changed, try again in a moment") from exc
                 time.sleep(0.05)
+            except OSError as exc:
+                raise DraftError("git-failed", "could not take the draft create lock: "
+                                               + (exc.strerror or str(exc))) from exc
         try:
             yield
         finally:
@@ -1486,19 +1495,25 @@ def discard(
     name: str,
     remove_worktree: Callable[[Path, Path, str, str], Optional[List[str]]],
 ) -> Dict[str, Any]:
-    worktree, _ = find(repo, name)
-    with _locked(worktree):
-        state = _recover(worktree, _read_state(worktree))
-        _refuse_pending_rebase(worktree, state)
-        if _revision(worktree) != state["revision"]:
-            raise DraftError("stale-revision", "draft checkout moved outside the draft service")
-        symbolic = _git(worktree, "symbolic-ref", "--quiet", "--short", "HEAD", check=False)
-        if symbolic.returncode or symbolic.stdout.strip() != state["branch"]:
-            raise DraftError("branch-mismatch", "draft branch no longer matches its recorded branch")
-        try:
-            kept = remove_worktree(repo, worktree, state["branch"], state["revision"])
-        except SystemExit as exc:
-            raise DraftError("discard-failed", str(exc)) from exc
+    """Discard a draft under the create lock, taken before the draft's own lock and never after it.
+
+    Holding the create lock keeps a create or a half-created draft's cleanup from interleaving
+    with the removal, where its prune could drop the registration the removal still needs.
+    """
+    with create_lock(repo):
+        worktree, _ = find(repo, name)
+        with _locked(worktree):
+            state = _recover(worktree, _read_state(worktree))
+            _refuse_pending_rebase(worktree, state)
+            if _revision(worktree) != state["revision"]:
+                raise DraftError("stale-revision", "draft checkout moved outside the draft service")
+            symbolic = _git(worktree, "symbolic-ref", "--quiet", "--short", "HEAD", check=False)
+            if symbolic.returncode or symbolic.stdout.strip() != state["branch"]:
+                raise DraftError("branch-mismatch", "draft branch no longer matches its recorded branch")
+            try:
+                kept = remove_worktree(repo, worktree, state["branch"], state["revision"])
+            except SystemExit as exc:
+                raise DraftError("discard-failed", str(exc)) from exc
     result = {"discarded": state["name"], "draft_id": state["draft_id"], "branch": state["branch"]}
     if kept:
         result["kept"] = list(kept)

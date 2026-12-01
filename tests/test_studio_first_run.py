@@ -487,6 +487,9 @@ class FirstRunHandlerTests(unittest.TestCase):
     def test_start_runs_on_the_request_thread_not_the_mutation_executor(self):
         handler, _clear, create = self._start([first_run.NOTHING, first_run.CLEARED])
         create.assert_called_once()
+        # The child's timeout covers the create lock wait as well as the create itself.
+        self.assertEqual(create.call_args.kwargs["timeout"],
+                         drafts.CREATE_LOCK_TIMEOUT + server.CREATE_TIMEOUT)
         handler.server.mutations.call.assert_not_called()
 
     def test_a_timeout_stops_the_whole_process_group_before_returning(self):
@@ -607,6 +610,13 @@ class ClearPartialTests(unittest.TestCase):
         self.assertTrue(draft_support.draft_branch_exists(name))
         self.assertTrue(draft_support.draft_worktree_registered(name))
         self.assertEqual(first_run.clear_partial(ROOT, name), first_run.CLEARED)
+
+    def test_a_create_lock_that_cannot_be_opened_reports_failed_not_a_traceback(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            (Path(temporary) / drafts.CREATE_LOCK).mkdir()
+            with mock.patch.object(drafts, "_common_dir", return_value=Path(temporary)):
+                self.assertEqual(first_run.clear_partial(ROOT, "first-run-" + uuid.uuid4().hex[:10]),
+                                 first_run.FAILED)
 
     def test_nothing_to_clear_is_a_no_op(self):
         self.assertEqual(first_run.clear_partial(ROOT, "first-run-" + uuid.uuid4().hex[:10]),

@@ -304,7 +304,7 @@ class CreateOffTheMutationWorkerTests(unittest.TestCase):
         self.addCleanup(executor.close)
         entered, release = threading.Event(), threading.Event()
 
-        def held_create(_repo, _name, _source=""):
+        def held_create(_repo, _name, _source="", timeout=None):
             entered.set()
             release.wait(30)
             return "create-timeout"
@@ -333,6 +333,18 @@ class CreateOffTheMutationWorkerTests(unittest.TestCase):
                 thread.join(30)
         creator._error.assert_called_once_with(409, "create-timeout")
         clear.assert_called_once_with(ROOT, name)
+
+    def test_a_create_refused_busy_answers_429_and_waits_long_enough(self):
+        name = draft_support.draft_name("busy-")
+        creator = self._handler({"draft": name, "source": "stances"}, mock.Mock())
+        with mock.patch.object(server, "_run_draft_create", return_value="busy") as create, \
+                mock.patch.object(server.first_run, "clear_partial"):
+            server._changes_create(creator, self._route(CREATE))
+        creator._error.assert_called_once_with(429, "busy")
+        # The child's timeout covers the create lock wait as well as the create itself.
+        self.assertEqual(create.call_args.kwargs["timeout"],
+                         drafts.CREATE_LOCK_TIMEOUT + server.CREATE_TIMEOUT)
+        creator.server.mutations.call.assert_not_called()
 
 
 if __name__ == "__main__":

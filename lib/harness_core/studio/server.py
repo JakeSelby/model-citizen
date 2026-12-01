@@ -2249,7 +2249,8 @@ def _first_run_error(handler: Handler, exc: "first_run.FirstRunError") -> None:
 CREATE_TIMEOUT = 120
 
 
-def _run_draft_create(repo_root: Path, draft: str, source: str = "") -> str:
+def _run_draft_create(repo_root: Path, draft: str, source: str = "",
+                      timeout: Optional[float] = None) -> str:
     """Run `citizen draft create` itself, so the draft is the CLI's managed worktree.
 
     The CLI runs in its own session, so a timeout stops its git children with it and the
@@ -2265,7 +2266,7 @@ def _run_draft_create(repo_root: Path, draft: str, source: str = "") -> str:
     except OSError:
         return "create-unavailable"
     try:
-        stdout, _stderr = child.communicate(timeout=CREATE_TIMEOUT)
+        stdout, _stderr = child.communicate(timeout=CREATE_TIMEOUT if timeout is None else timeout)
     except subprocess.TimeoutExpired:
         try:
             os.killpg(child.pid, signal.SIGKILL)
@@ -2307,7 +2308,9 @@ def _first_run_start(handler: Handler, route: Route) -> None:
             return current
         # A create an earlier timeout killed may have left a branch with no draft state.
         _clear_partial_draft(handler.server.repo_root, name)
-        failure = _run_draft_create(handler.server.repo_root, name)
+        # The child waits for the create lock before its own work, so the wait is added on.
+        failure = _run_draft_create(handler.server.repo_root, name,
+                                    timeout=drafts.CREATE_LOCK_TIMEOUT + CREATE_TIMEOUT)
         if failure:
             _clear_partial_draft(handler.server.repo_root, name)
             raise first_run.FirstRunError(failure, "the first-run draft could not be created")
@@ -2382,7 +2385,7 @@ def _changes_create(handler: Handler, route: Route) -> None:
         except drafts.DraftError as exc:
             if exc.code != "not-found":
                 return exc.code
-        failure = _run_draft_create(repo_root, name, source)
+        failure = _run_draft_create(repo_root, name, source, timeout=drafts.CREATE_LOCK_TIMEOUT + CREATE_TIMEOUT)
         if failure:
             # A create killed partway leaves a branch with no draft state; never one that holds work.
             first_run.clear_partial(repo_root, name)
@@ -2391,7 +2394,8 @@ def _changes_create(handler: Handler, route: Route) -> None:
     # On the request thread, as in `_first_run_start`.
     failure = create()
     if failure:
-        handler._error(409, failure)
+        # Busy is the repository's create lock held by another create or a discard: retry shortly.
+        handler._error(429 if failure == "busy" else 409, failure)
         return
     try:
         worktree, _state = drafts.find(repo_root, name)

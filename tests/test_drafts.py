@@ -684,6 +684,45 @@ class DraftTests(unittest.TestCase):
         self.assertEqual([item["name"] for item in drafts.list_drafts(self.repo)], ["twin"])
         self.assertEqual(drafts.find(self.repo, "twin")[1]["draft_id"], results["first"]["draft_id"])
 
+    def test_discard_waits_out_the_create_lock_and_refuses_busy(self):
+        created = self.create("held")
+        with mock.patch.object(drafts, "CREATE_LOCK_TIMEOUT", 0.2), drafts.create_lock(self.repo, 0):
+            with self.assertRaises(drafts.DraftError) as refused:
+                drafts.discard(self.repo, "held", self.remove_worktree)
+        self.assertEqual(refused.exception.code, "busy")
+        self.assertIn("created or removed", str(refused.exception))
+        self.assertTrue(Path(created["path"]).is_dir())
+        drafts.discard(self.repo, "held", self.remove_worktree)
+        self.assertFalse(Path(created["path"]).exists())
+
+    def test_discard_takes_the_create_lock_before_the_draft_lock(self):
+        self.create("ordered")
+        lock_path = drafts._common_dir(self.repo) / drafts.CREATE_LOCK
+        real_locked, seen = drafts._locked, []
+
+        def checked(worktree):
+            with open(lock_path, "a", encoding="utf-8") as probe:
+                try:
+                    fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    seen.append("create lock held")
+                else:
+                    fcntl.flock(probe, fcntl.LOCK_UN)
+                    seen.append("create lock free")
+            return real_locked(worktree)
+
+        with mock.patch.object(drafts, "_locked", side_effect=checked):
+            drafts.discard(self.repo, "ordered", self.remove_worktree)
+        self.assertEqual(seen, ["create lock held"])
+
+    def test_a_create_lock_that_cannot_be_opened_is_a_draft_error(self):
+        (drafts._common_dir(self.repo) / drafts.CREATE_LOCK).mkdir()
+        with self.assertRaises(drafts.DraftError) as failed:
+            self.create("unopened")
+        self.assertEqual(failed.exception.code, "git-failed")
+        self.assertIn("could not open the draft create lock", str(failed.exception))
+        self.assertNotIn("draft/unopened", self.git("branch", "--format=%(refname:short)").stdout.split())
+
     def test_prunable_registered_worktree_does_not_break_valid_draft_lookup(self):
         created = self.create()
         stale, result = harness.create_managed_worktree(
