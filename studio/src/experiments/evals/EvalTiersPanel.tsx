@@ -1,10 +1,10 @@
 import { Alert, Badge, Button, Code, Group, Paper, Select, Stack, Table, Text, TextInput, Title } from "@mantine/core";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { StatusBadge } from "../../components/StudioKit";
 import { pollEvalRun, previewPaidTier, startFreeTier, startPaidTier, type EvalRunState } from "./api";
 import {
-  evalTierRefusal, isHookMatrix, isPaidAnalysis, paidAnalysisLines, paidInput, tierById,
+  evalTierRefusal, isHookMatrix, isPaidAnalysis, paidAnalysisLines, paidInput, requestGeneration, tierById,
   type EvalCatalog, type EvalPreview, type EvalRunResult, type HookMatrixResult, type PaidAnalysis, type PaidTierInput,
 } from "./model";
 
@@ -79,9 +79,11 @@ export function PaidTierForm({ suite, unit, catalog, onStarted }: {
   const [spendCap, setSpendCap] = useState("");
   const [preview, setPreview] = useState<EvalPreview | null>(null);
   const [error, setError] = useState("");
+  const previews = useRef(requestGeneration());
   if (!tier) return null;
   const input = paidInput(suite, { kind, ref, unit, maxBudget, spendCap });
-  const reset = () => { setPreview(null); setError(""); };
+  // An edit drops the shown preview and any still in flight: Confirm sends only what the form shows.
+  const reset = () => { previews.current.invalidate(); setPreview(null); setError(""); };
   return (
     <Stack gap="sm">
       <Group grow>
@@ -96,7 +98,9 @@ export function PaidTierForm({ suite, unit, catalog, onStarted }: {
       <Group>
         <Button disabled={!ref.trim() || !maxBudget.trim() || !spendCap.trim()} variant="light" onClick={() => {
           setError("");
-          void previewPaidTier(input).then(setPreview).catch((caught: unknown) => setError(evalTierRefusal(caught, "Preview failed.")));
+          const asked = previews.current.begin();
+          void previewPaidTier(input).then((value) => { if (previews.current.isCurrent(asked)) setPreview(value); })
+            .catch((caught: unknown) => { if (previews.current.isCurrent(asked)) setError(evalTierRefusal(caught, "Preview failed.")); });
         }}>Preview spend</Button>
         {preview && <Button color="orange" onClick={() => {
           void startPaidTier(preview.request, preview.confirmation_token).then((started) => { setPreview(null); onStarted(started.run_id); })
