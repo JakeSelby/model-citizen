@@ -18,6 +18,7 @@ module therefore moves the whole test process onto a disposable home, `SUITE_HOM
 nothing reaches it.
 """
 import atexit
+import fcntl
 import os
 import pwd
 import shutil
@@ -154,7 +155,8 @@ quiet_git_maintenance()
 # `isfile`, wrapped here); a read made by a subprocess, such as `git -C <path> archive`, is NOT
 # covered. A stat probe, which reads no content, is also allowed on the environment the suite
 # runs in: an ancestor folder of an allowed root, a `PATH` folder, an executable in one and its
-# resolved target, and a working tree this repository's Git directory registers or its ancestors. A thread a Studio test starts, and the threads those start, carry its attribution.
+# resolved target, and a working tree this repository's Git directory registers or its ancestors.
+# A stat given `dir_fd` and a relative path is resolved against that descriptor's folder. A thread a Studio test starts, and the threads those start, carry its attribution.
 # A Studio test that found evaluator packs beside the checkout read `~/repos` this way.
 CHECKOUT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STUDIO_TEST_PREFIX = "test_studio"
@@ -190,21 +192,14 @@ def _allowed_roots():
 
 
 ALLOWED_ROOTS = _allowed_roots()
-_ALLOWED_ABS = tuple(sorted({os.path.abspath(root) for root in ALLOWED_ROOTS}
-                            | {CHECKOUT}))
-_HOME_PREFIXES = tuple(sorted({REAL_HOME.rstrip(os.sep) + os.sep, _HOME.rstrip(os.sep) + os.sep}))
 _local = threading.local()
 
 
 def outside_fixtures(path):
     """True when `path` resolves under the real home but outside the allowed roots: somewhere a
-    Studio test has no business reading. Both sides are compared resolved."""
-    full = os.path.abspath(path)
-    if any(_within(full, root) for root in _ALLOWED_ABS):
-        return False
-    if not (full + os.sep).startswith(_HOME_PREFIXES):
-        return False
-    full = os.path.realpath(full)
+    Studio test has no business reading. The path is resolved before either test, so a link
+    inside a fixture that leads into the home is judged by where it leads."""
+    full = os.path.realpath(os.path.abspath(path))
     return _within(full, _HOME) and not any(_within(full, root) for root in ALLOWED_ROOTS)
 
 
@@ -232,6 +227,11 @@ def _path_targets():
                     targets.add(os.path.realpath(entry))
         _environment["path"] = (tuple(folders), frozenset(targets))
     return _environment["path"]
+
+
+def _worktrees_expired():
+    at = _environment.get("worktrees_at")
+    return at is not None and time.monotonic() - at >= _WORKTREE_REFRESH
 
 
 def _registered_worktrees(refresh=False):
@@ -262,7 +262,9 @@ def _environment_probe(path):
     if path in targets or any(_within(path, folder) for folder in folders) \
             or any(_within(target, path) for target in targets):
         return True
-    for refresh in (False, True):  # a working tree or one of its ancestor folders
+    # A working tree or one of its ancestor folders. A snapshot past its interval is re-read
+    # before it can grant anything, so a tree removed since is not still exempt.
+    for refresh in (_worktrees_expired(), True):
         if any(_within(tree, path) for tree in _registered_worktrees(refresh)):
             return True
     return False
@@ -271,9 +273,11 @@ def _environment_probe(path):
 def _studio_test_on_stack(depth=2):
     frame = sys._getframe(depth)
     while frame is not None:
-        name = os.path.basename(frame.f_code.co_filename)
-        if name.startswith(STUDIO_TEST_PREFIX) and name.endswith(".py"):
-            return name
+        filename = frame.f_code.co_filename
+        if STUDIO_TEST_PREFIX in filename:  # a cheap test first: this runs on every stat
+            name = os.path.basename(filename)
+            if name.startswith(STUDIO_TEST_PREFIX) and name.endswith(".py"):
+                return name
         frame = frame.f_back
     return None
 
@@ -282,19 +286,34 @@ def _attributed():
     return _studio_test_on_stack(3) or getattr(threading.current_thread(), "_studio_test", None)
 
 
-def _record(event, path):
+def _fd_directory(fd):
+    """The folder an open directory descriptor names, or None where it cannot be read."""
+    if hasattr(fcntl, "F_GETPATH"):  # macOS
+        return os.fsdecode(fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024)).split(b"\0", 1)[0])
+    link = "/proc/self/fd/%d" % fd  # Linux
+    return os.readlink(link) if os.path.islink(link) else None
+
+
+def _record(event, path, dir_fd=None):
     if getattr(_local, "busy", False):
         return  # the guard's own path resolution
     _local.busy = True
     try:
+        if not isinstance(path, (str, bytes)) and hasattr(path, "__fspath__"):
+            path = os.fspath(path)
         if isinstance(path, bytes):
             path = os.fsdecode(path)
-        elif hasattr(path, "__fspath__"):
-            path = os.fspath(path)
-        if not isinstance(path, str) or not outside_fixtures(path):
+        if not isinstance(path, str):
             return
-        test = _attributed()
+        test = _attributed()  # first: a test outside the Studio pays for no path resolution
         if test is None:
+            return
+        if dir_fd is not None and not os.path.isabs(path):
+            base = _fd_directory(dir_fd)
+            if base is None:
+                return
+            path = os.path.join(base, path)
+        if not outside_fixtures(path):
             return
         resolved = os.path.realpath(os.path.abspath(path))
         if event in _STAT_EVENTS and _environment_probe(resolved):
@@ -315,7 +334,7 @@ def _watch(module, name, event):
     original = getattr(module, name)
 
     def watched(path, *args, **kwargs):
-        _record(event, path)
+        _record(event, path, kwargs.get("dir_fd"))
         return original(path, *args, **kwargs)
     watched.__wrapped__ = original
     setattr(module, name, watched)

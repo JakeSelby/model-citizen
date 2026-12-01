@@ -4,6 +4,7 @@ from __future__ import annotations
 import ast
 import json
 import os
+import select
 import subprocess
 import sys
 import tempfile
@@ -25,6 +26,7 @@ with drafts._locked(Path(sys.argv[2])):
     sys.stdin.read()
 """
 GUARDS = {"register_draft_cleanup", "discard_draft"}
+READY_SECONDS = 30
 GUARDED_RUN = (
     "test_studio_selection_editing.SelectionEditingTests"
     ".test_saved_checkpoint_equals_sequential_real_config_set_output",
@@ -54,11 +56,25 @@ def _is_guard(node: ast.AST) -> bool:
             and node.func.value.id == "draft_support")
 
 
-def unguarded_creates(source: str, filename: str = "<source>") -> List[str]:
-    """Each shared-repository ``draft create`` whose function registers no later guard.
+def _guarded_name(node: ast.Call):
+    """The draft a guard discards, as source text: its argument after the test."""
+    return ast.dump(node.args[1]) if len(node.args) > 1 else None
 
-    Every create needs its own ``draft_support`` guard after it in the same function, so a
-    second create beside a guarded one is still reported.
+
+def _registered_ahead(node: ast.Call) -> bool:
+    """A ``register_draft_cleanup(..., missing_ok=True)``: safe to register before the create,
+    so a create that writes the branch and then fails is still discarded."""
+    return node.func.attr == "register_draft_cleanup" and any(
+        keyword.arg == "missing_ok" and isinstance(keyword.value, ast.Constant)
+        and keyword.value.value is True for keyword in node.keywords)
+
+
+def unguarded_creates(source: str, filename: str = "<source>") -> List[str]:
+    """Each shared-repository ``draft create`` whose function registers no guard for its draft.
+
+    Every create needs its own ``draft_support`` guard naming the same draft, after it in the
+    same function, or registered before it with ``missing_ok=True``; so a second create beside
+    a guarded one, or one whose guard names another draft, is still reported.
     """
     found = []
     with warnings.catch_warnings():
@@ -73,12 +89,17 @@ def unguarded_creates(source: str, filename: str = "<source>") -> List[str]:
                   and isinstance(inner, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
                   for node in ast.walk(inner)}
         own = [node for node in ast.walk(function) if id(node) not in nested]
-        creates = sorted(node.lineno for node in own if _is_shared_create(node))
-        guards = sorted(node.lineno for node in own if _is_guard(node))
-        for line in creates:
-            later = [guard for guard in guards if guard > line]
-            if later:
-                guards.remove(later[0])
+        creates = sorted((node.lineno, _created_name(node)) for node in own
+                         if _is_shared_create(node))
+        guards = sorted(((node.lineno, _guarded_name(node), _registered_ahead(node))
+                         for node in own if _is_guard(node)), key=lambda guard: guard[0])
+        for line, name in creates:
+            name = ast.dump(name) if name is not None else None
+            mine = [guard for guard in guards if name is not None and guard[1] == name]
+            later = [guard for guard in mine if guard[0] > line]
+            ahead = [guard for guard in mine if guard[0] < line and guard[2]]
+            if later or ahead:
+                guards.remove((later or ahead)[0])
             else:
                 found.append(f"{filename}:{line}")
     return found
@@ -139,14 +160,42 @@ def _is_draft_name(node: ast.AST) -> bool:
             and node.func.value.id == "draft_support")
 
 
+def _bound(target: ast.AST) -> List[ast.AST]:
+    """The names a binding target binds: itself, or each element it unpacks into."""
+    if isinstance(target, (ast.Tuple, ast.List)):
+        return [name for element in target.elts for name in _bound(element)]
+    if isinstance(target, ast.Starred):
+        return _bound(target.value)
+    return [target]
+
+
 def _assigned(scope: ast.AST, matches) -> List[ast.AST]:
-    """The value of every single-target assignment in ``scope`` whose target ``matches``."""
+    """The value of every binding in ``scope`` whose target ``matches``.
+
+    A single-target assignment gives its value. Any other binding (a loop or comprehension
+    target, a ``with ... as``, an unpacked element) gives the target itself, which is never a
+    ``draft_name`` call, so a name it rebinds stays unproven.
+    """
     values = []
     for node in ast.walk(scope):
         if isinstance(node, ast.Assign):
-            values += [node.value for target in node.targets if matches(target)]
+            for target in node.targets:
+                if matches(target):
+                    values.append(node.value)
+                else:
+                    values += [name for name in _bound(target) if matches(name)]
         elif isinstance(node, (ast.AnnAssign, ast.AugAssign)) and matches(node.target):
+            values.append(node.value if node.value is not None else node.target)
+        elif isinstance(node, ast.NamedExpr) and matches(node.target):
             values.append(node.value)
+        else:
+            if isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)):
+                targets = [node.target]
+            elif isinstance(node, ast.withitem) and node.optional_vars is not None:
+                targets = [node.optional_vars]
+            else:
+                continue
+            values += [name for target in targets for name in _bound(target) if matches(name)]
     return values
 
 
@@ -205,13 +254,14 @@ class DraftCleanupTests(unittest.TestCase):
             "HARNESS_WORKTREE_ROOT": str(Path(temporary.name) / "worktrees"),
         })
         self.name = draft_support.draft_name("cleanup-guard-")
+        # Registered before the create, so a create that writes the branch and then times out
+        # is still discarded, and before the holder, so it runs after the holder is released.
+        draft_support.register_draft_cleanup(self, self.name, self.env, missing_ok=True)
         created = subprocess.run(
             [sys.executable, str(draft_support.CLI), "draft", "create", self.name, "--json"],
             cwd=ROOT, env=self.env, capture_output=True, text=True, timeout=30,
         )
         self.assertEqual(created.returncode, 0, created.stderr or created.stdout)
-        # Registered before the holder so it runs after the holder is released.
-        draft_support.register_draft_cleanup(self, self.name, self.env, missing_ok=True)
         self.worktree = Path(json.loads(created.stdout)["path"])
 
     def _hold_lock(self) -> subprocess.Popen:
@@ -220,6 +270,11 @@ class DraftCleanupTests(unittest.TestCase):
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
         )
         self.addCleanup(self._release, holder)
+        ready, _, _ = select.select([holder.stdout], [], [], READY_SECONDS)
+        if not ready:
+            holder.kill()
+            holder.wait(timeout=10)
+            self.fail("the lock holder did not report it held the lock within %ds" % READY_SECONDS)
         self.assertEqual(holder.stdout.readline().strip(), "locked")
         return holder
 
@@ -359,6 +414,45 @@ class GuardScanTests(unittest.TestCase):
             "    run([sys.executable, CLI, 'draft', 'create', name])\n"
         )
         self.assertEqual(unguarded_creates(source), ["<source>:5"])
+
+    def test_scan_matches_each_guard_to_the_draft_it_discards(self):
+        source = (
+            "def test_a(self):\n"
+            "    run([sys.executable, CLI, 'draft', 'create', one])\n"
+            "    run([sys.executable, CLI, 'draft', 'create', two])\n"
+            "    draft_support.register_draft_cleanup(self, one, env)\n"
+            "    draft_support.register_draft_cleanup(self, one, env)\n"
+        )
+        self.assertEqual(unguarded_creates(source), ["<source>:3"])
+
+    def test_scan_accepts_a_cleanup_registered_ahead_only_with_missing_ok(self):
+        source = (
+            "def test_a(self):\n"
+            "    draft_support.register_draft_cleanup(self, one, env, missing_ok=True)\n"
+            "    draft_support.register_draft_cleanup(self, two, env, missing_ok=False)\n"
+            "    draft_support.discard_draft(self, three, env, missing_ok=True)\n"
+            "    run([sys.executable, CLI, 'draft', 'create', one])\n"
+            "    run([sys.executable, CLI, 'draft', 'create', two])\n"
+            "    run([sys.executable, CLI, 'draft', 'create', three])\n"
+        )
+        self.assertEqual(unguarded_creates(source), ["<source>:6", "<source>:7"])
+
+    def test_name_scan_reports_a_name_rebound_by_a_loop_or_unpacking(self):
+        source = (
+            "def test_a(self):\n"
+            "    name = draft_support.draft_name('x-')\n"
+            "    for name in ('bare',):\n"
+            "        run([sys.executable, CLI, 'draft', 'create', name])\n"
+            "def test_b(self):\n"
+            "    name = draft_support.draft_name('x-')\n"
+            "    other, name = 'a', 'bare'\n"
+            "    home.cli('draft', 'create', name)\n"
+            "def test_c(self):\n"
+            "    name = draft_support.draft_name('x-')\n"
+            "    with open(path) as name:\n"
+            "        home.cli('draft', 'create', name)\n"
+        )
+        self.assertEqual(unstamped_creates(source), ["<source>:4", "<source>:8", "<source>:12"])
 
     def test_scan_accepts_every_create_with_its_own_later_guard(self):
         source = (

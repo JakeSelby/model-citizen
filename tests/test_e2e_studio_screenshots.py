@@ -244,7 +244,9 @@ class StudioScreenshots(support.StudioE2E):
         self.open("#/routines")
         self.wait("document.documentElement.dataset.mantineColorScheme === %s" % json.dumps(SCHEME),
                   "the shell did not switch to the %s scheme" % SCHEME)
-        self.js("document.querySelector('button[aria-label=\"Run now: Hook liveness\"]').click()")
+        run_now = "document.querySelector('button[aria-label=\"Run now: Hook liveness\"]')"
+        self.wait(run_now + " !== null", "the Routines table did not render", seconds=60)
+        self.js(run_now + ".click()")
         directory = output_dir()
         written = []
         for name, route, label, ready in PAGES:

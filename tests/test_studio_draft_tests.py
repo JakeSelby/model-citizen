@@ -429,10 +429,17 @@ class VerdictTests(unittest.TestCase):
         cache = supervisor.state_root / draft_tests.RECORDS_DIR / draft_tests.CACHE_DIR
         self.assertEqual(sorted(path.name.split(".")[0] for path in cache.iterdir()),
                          [RUN_ONE, RUN_THREE])
-        # The cache is on disk, so another process (the CLI) reads it without comparing.
+        with draft_at(SECOND_REV):
+            refreshed = draft_tests.verdicts(supervisor, REPO, supervisor.state_root, "tuned")
+        # The cache is on disk, so another consumer (the CLI) reads it without comparing: a
+        # supervisor of its own over the same state, so nothing held in memory can answer.
+        fresh = Runs(supervisor.root)
+        fresh.records = dict(supervisor.records)
+        fresh.state_root = supervisor.state_root
         with draft_at(SECOND_REV), mock.patch.object(compare, "compare",
                                                      side_effect=AssertionError("compared")):
-            third = draft_tests.verdicts(supervisor, REPO, supervisor.state_root, "tuned")
+            third = draft_tests.verdicts(fresh, REPO, fresh.state_root, "tuned")
+        self.assertEqual(third, refreshed)
         self.assertEqual(third["checkpoints"][1], first["checkpoints"][1])
 
     def test_a_result_file_outside_its_run_or_symlinked_is_not_hashed_or_cached(self):
@@ -670,11 +677,43 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(fixture, json.loads(json.dumps(payload)))
 
 
+VERDICT_KEYS = frozenset(("base_revision", "checkpoints", "draft", "evidence_note",
+                          "registrations", "revision", "schema_version", "tests",
+                          "unreadable_records"))
+
+
+def checked_verdicts(status, payload):
+    """`payload` if the verdicts route answered 200 with a whole verdict; else an error, so
+    `--write` never replaces the display fixture with a refusal."""
+    if status != 200 or not isinstance(payload, dict) or set(payload) != VERDICT_KEYS \
+            or not payload["checkpoints"] or not payload["tests"]:
+        raise RuntimeError("the verdicts route did not return a verdict (%s): %r"
+                           % (status, payload))
+    return payload
+
+
 def fixture_payload():
     with tempfile.TemporaryDirectory() as tmp:
         supervisor = tested(tmp, [(RUN_ONE, FIRST_REV, CHEAPER, "2026-10-01T00:00:00+00:00")])
         with draft_at(SECOND_REV):
-            return route_call(supervisor, "/api/configure/test/verdicts", {"draft": "tuned"})[1]
+            return checked_verdicts(*route_call(supervisor, "/api/configure/test/verdicts",
+                                                {"draft": "tuned"}))
+
+
+class FixtureWriterTests(unittest.TestCase):
+    def test_the_written_fixture_is_the_checked_route_payload(self):
+        fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
+        self.assertEqual(json.loads(json.dumps(fixture_payload())), fixture)
+
+    def test_a_refused_or_partial_verdict_is_never_written(self):
+        whole = dict.fromkeys(VERDICT_KEYS, [1])
+        for status, payload in ((404, {"error": "draft_not_found"}), (500, whole),
+                                (200, {"error": "draft_not_found"}),
+                                (200, dict(whole, checkpoints=[]))):
+            with self.subTest(status=status, payload=payload):
+                with self.assertRaises(RuntimeError):
+                    checked_verdicts(status, payload)
+        self.assertIs(checked_verdicts(200, whole), whole)
 
 
 class DraftTestRouteSecurityTests(studio_security.StudioSecurityFixture):

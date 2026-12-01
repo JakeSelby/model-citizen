@@ -166,7 +166,7 @@ class ActivityTests(unittest.TestCase):
         with self.log.open("w", encoding="utf-8") as stream:
             for index in range(100_000):
                 stream.write(json.dumps(self.decision(index), sort_keys=True) + "\n")
-        reads = []
+        reads, read_bytes = [], []
         original_open = Path.open
 
         class TrackingReader:
@@ -184,17 +184,33 @@ class ActivityTests(unittest.TestCase):
 
             def read(self, amount=-1):
                 reads.append(amount)
-                if amount < 0:
+                if amount is None or amount < 0:
                     raise AssertionError("decision ledger was read whole")
-                return self.stream.read(amount)
+                chunk = self.stream.read(amount)
+                read_bytes.append(len(chunk))
+                return chunk
+
+            def _unbounded(self, *args, **kwargs):
+                raise AssertionError("decision ledger was read without a bound")
+
+            readline = readlines = readall = read1 = readinto = readinto1 = _unbounded
+            __iter__ = __next__ = _unbounded
 
         def tracked(path, *args, **kwargs):
             stream = original_open(path, *args, **kwargs)
             return TrackingReader(stream) if Path(path) == self.log else stream
 
+        per_page = []
         with mock.patch.object(Path, "open", tracked):
             first = self.query(limit=20)
+            per_page.append(sum(read_bytes))
             second = self.query(limit=20, cursor=first["next_cursor"])
+            per_page.append(sum(read_bytes) - per_page[0])
+        # Twenty short rows fit in one chunk; a page that scanned the ledger would read megabytes.
+        self.assertGreater(self.log.stat().st_size, 20 * activity.READ_CHUNK)
+        for total in per_page:
+            self.assertGreater(total, 0)
+            self.assertLessEqual(total, 2 * activity.READ_CHUNK)
         self.assertEqual(len(first["entries"]), 20)
         self.assertEqual(len(second["entries"]), 20)
         self.assertTrue(first["next_cursor"].startswith("v1:"))
