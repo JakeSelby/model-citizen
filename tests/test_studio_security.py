@@ -438,6 +438,42 @@ class SerializationAndFileBoundaryTests(unittest.TestCase):
                     roots.read_bytes("static", "index.html")
 
 
+    def test_a_writerless_fifo_is_refused_without_blocking(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(os.path.realpath(temporary))
+            os.mkfifo(str(root / "index.html"))
+            outcome = []
+
+            def read():
+                try:
+                    roots.read_bytes("static", "index.html")
+                except auth.SecurityError as error:
+                    outcome.append(str(error))
+
+            with auth.KnownRoots({"static": root}) as roots:
+                reader = threading.Thread(target=read, daemon=True)
+                reader.start()
+                reader.join(5)
+                if reader.is_alive():
+                    with open(str(root / "index.html"), "wb"):
+                        pass
+                    reader.join(5)
+                    self.fail("opening a writerless FIFO blocked")
+            self.assertEqual(outcome, ["file request refused"])
+
+    def test_non_ascii_session_cookie_and_csrf_are_refused_not_raised(self):
+        sessions = auth.Sessions("127.0.0.1:1")
+        token, _ = sessions.issue()
+        session, _ = sessions.consume(token)
+        for header in ('%s="\u00e9"' % auth.SESSION_COOKIE, "%s=\u00e9" % auth.SESSION_COOKIE):
+            with self.subTest(header=header):
+                self.assertIsNone(sessions.authenticate(header))
+        self.assertEqual(sessions.authenticate("%s=%s" % (auth.SESSION_COOKIE, session.cookie)),
+                         session)
+        self.assertFalse(sessions.csrf_matches(session, "\u00e9"))
+        self.assertTrue(sessions.csrf_matches(session, session.csrf))
+
+
 class StaticServerBoundaryTests(unittest.TestCase):
     def test_static_index_symlink_never_escapes_the_retained_root(self):
         with tempfile.TemporaryDirectory() as temporary:

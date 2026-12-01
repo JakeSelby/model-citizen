@@ -105,6 +105,8 @@ class Sessions:
         if morsel is None:
             return None
         supplied = morsel.value
+        if not supplied.isascii():
+            return None
         with self._lock:
             for cookie, csrf in self._sessions.items():
                 if hmac.compare_digest(cookie, supplied):
@@ -113,7 +115,9 @@ class Sessions:
 
     @staticmethod
     def csrf_matches(session: Session, supplied: Optional[str]) -> bool:
-        return bool(supplied) and hmac.compare_digest(session.csrf, str(supplied))
+        if not supplied or not str(supplied).isascii():
+            return False
+        return hmac.compare_digest(session.csrf, str(supplied))
 
 
 def launcher_document(action: str, token: str) -> bytes:
@@ -268,7 +272,8 @@ class KnownRoots:
         directory, name = self._parent(root, relative)
         handle = -1
         try:
-            handle = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=directory)
+            # O_NONBLOCK keeps a writerless FIFO from blocking before fstat can refuse it.
+            handle = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
             info = os.fstat(handle)
             current = os.stat(name, dir_fd=directory, follow_symlinks=False)
             if not stat.S_ISREG(info.st_mode) or (info.st_dev, info.st_ino) != (current.st_dev, current.st_ino):
