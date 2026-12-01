@@ -74,8 +74,9 @@ config = json.loads((home / ".config/agent-harness/config.json").read_text())
     "module": (source / "primitives/module.md").read_text(),
 }, sort_keys=True))
 (home / "sync-env.json").write_text(json.dumps(dict(os.environ), sort_keys=True))
+# A UDP connect sends no datagram but is still refused by a network sandbox.
 try:
-    socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(b"x", ("127.0.0.1", 9))
+    socket.socket(socket.AF_INET, socket.SOCK_DGRAM).connect(("127.0.0.1", 9))
     network = "allowed"
 except OSError:
     network = "denied"
