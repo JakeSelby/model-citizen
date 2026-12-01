@@ -4,7 +4,7 @@
   "native_type_projection": "labels-only",
   "generated_at": "2026-09-22",
   "next_ids": {
-    "bug": 198,
+    "bug": 199,
     "chore": 117,
     "decision": 15,
     "epic": 30,
@@ -10083,6 +10083,19 @@
       "type": "bug",
       "native_type": "Bug",
       "artifact_path": "_bmad-output/implementation-artifacts/AH-B197.md",
+      "parent_bmad_id": "AH-E023",
+      "parent_github_number": 956,
+      "lifecycle": "active",
+      "provenance": "authored"
+    },
+    {
+      "bmad_id": "AH-B198",
+      "github_number": 1384,
+      "github_url": "https://github.com/JakeSelby/model-citizen/issues/1384",
+      "title": "Draft creation holds the Studio's shared mutation worker",
+      "type": "bug",
+      "native_type": "Bug",
+      "artifact_path": "_bmad-output/implementation-artifacts/AH-B198.md",
       "parent_bmad_id": "AH-E023",
       "parent_github_number": 956,
       "lifecycle": "active",
