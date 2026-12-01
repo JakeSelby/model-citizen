@@ -165,6 +165,19 @@ class DraftComparisonTests(unittest.TestCase):
         for other in (request(repetitions=6), request(tasks=("one",)), request(model="n")):
             self.assertNotEqual(replay.comparison_key(request()), replay.comparison_key(other))
 
+        def pack(digest, **extra):
+            return dict({"name": "pack", "version": "1", "commit": "c" * 40, "digest": digest,
+                         "source": "/packs/pack"}, **extra)
+
+        # Requests identical but for the pinned pack never share a key.
+        first, second = request(pack=pack("1" * 64)), request(pack=pack("2" * 64))
+        self.assertEqual(replay.comparison_key(first), replay.comparison_key(
+            request(pack=pack("1" * 64))))
+        self.assertNotEqual(replay.comparison_key(first), replay.comparison_key(second))
+        self.assertNotEqual(replay.comparison_key(first), replay.comparison_key(request()))
+        self.assertNotEqual(replay.comparison_key(first), replay.comparison_key(
+            request(pack=pack("1" * 64, set="smoke"))))
+
 
 class EngineAnalysisParityTests(unittest.TestCase):
     """The Studio's analysis is the CLI's `summarise --json` output, value for value."""
