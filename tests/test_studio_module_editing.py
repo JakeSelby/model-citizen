@@ -531,16 +531,17 @@ class ModuleEditingTests(unittest.TestCase):
         link = self.source.with_name("linked.md")
         link.symlink_to(self.source)
         linked["source"] = {"path": str(link), "text": ""}
-        core = dict(self.item)
-        core["key"] = "core:rules:sample"
-        core["root"] = dict(self.item["root"], core=True)
-        outside = dict(self.item)
-        outside["key"] = "root-2:rules:outside"
-        outside["root"] = dict(self.item["root"], path=str(Path(self.temporary.name) / "outside"))
+        core = self.worktree / "primitives" / "rules" / "core.md"
+        core.parent.mkdir(parents=True)
+        core.write_text("# Core\n", encoding="utf-8")
+        outside = Path(self.temporary.name) / "outside" / "rules" / "outside.md"
+        outside.parent.mkdir(parents=True)
+        outside.write_text("# Outside\n", encoding="utf-8")
         @contextmanager
         def locked(*_args, **_kwargs):
             yield self.worktree, self.state, {
                 "primitive_roots": [str(self.worktree / "custom"),
+                                    str(self.worktree / "primitives"),
                                     str(Path(self.temporary.name) / "outside")],
             }
         with mock.patch.object(module_editing.drafts, "locked_context", side_effect=locked):
