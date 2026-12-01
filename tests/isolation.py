@@ -157,10 +157,13 @@ quiet_git_maintenance()
 # runs in: an ancestor folder of an allowed root, a `PATH` folder, an executable in one and its
 # resolved target, and a working tree this repository's Git directory registers or its ancestors.
 # A stat given `dir_fd` and a relative path is resolved against that descriptor's folder. A thread a Studio test starts, and the threads those start, carry its attribution.
+# Each row names the test that owns it: the one running on the recording thread, or the one that
+# started the thread. A test reports its own rows; a row whose owner has already finished fails
+# the next test to finish, Studio or not, or the end of the run, and names that owner.
 # A Studio test that found evaluator packs beside the checkout read `~/repos` this way.
 CHECKOUT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STUDIO_TEST_PREFIX = "test_studio"
-STUDIO_HOME_TOUCHES = []  # (test file, event, resolved path)
+STUDIO_HOME_TOUCHES = []  # (test file, event, resolved path, owning test id or None)
 _HOME = os.path.realpath(REAL_HOME)
 
 
@@ -229,29 +232,58 @@ def _path_targets():
     return _environment["path"]
 
 
-def _worktrees_expired():
+def _worktrees_fresh():
     at = _environment.get("worktrees_at")
-    return at is not None and time.monotonic() - at >= _WORKTREE_REFRESH
+    return at is not None and time.monotonic() - at < _WORKTREE_REFRESH
 
 
-def _registered_worktrees(refresh=False):
-    """The working trees this repository's Git directory registers, main checkout included;
-    re-read at most every `_WORKTREE_REFRESH` seconds, since listing them runs Git."""
+def _read_worktrees():
+    """Store the working trees this repository's Git directory registers, main checkout
+    included, with the time they were listed. A listing that fails leaves the last good snapshot
+    and its age alone: an empty one would turn every later probe into a touch. The failure is
+    remembered against that snapshot, so it is not retried on every probe for the interval."""
+    failed = (_environment.get("worktrees_at"), time.monotonic())
+    try:
+        done = subprocess.run(["git", "-C", CHECKOUT, "worktree", "list", "--porcelain"],
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              universal_newlines=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        _environment["worktrees_failed"] = failed
+        return
+    if done.returncode != 0:
+        _environment["worktrees_failed"] = failed
+        return
+    listed = [line[len("worktree "):] for line in done.stdout.splitlines()
+              if line.startswith("worktree ")]
+    _environment["worktrees"] = frozenset(os.path.realpath(item) for item in listed)
+    _environment["worktrees_at"] = time.monotonic()
+
+
+def _worktree_probe(path):
+    """True when `path` is a registered working tree or one of its ancestors.
+
+    Only a snapshot younger than `_WORKTREE_REFRESH` grants, so a tree removed since is not still
+    exempt. A path the snapshot misses gets a fresh listing however young the snapshot is, since
+    another process may have just added the tree; the miss is remembered for the interval, so a
+    path probed in a loop runs Git once."""
     now = time.monotonic()
-    if refresh and now - _environment.get("worktrees_at", -_WORKTREE_REFRESH) < _WORKTREE_REFRESH:
-        refresh = False
-    if refresh or "worktrees" not in _environment:
-        _environment["worktrees_at"] = now
-        try:
-            done = subprocess.run(["git", "-C", CHECKOUT, "worktree", "list", "--porcelain"],
-                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                  universal_newlines=True, timeout=10)
-            listed = [line[len("worktree "):] for line in done.stdout.splitlines()
-                      if line.startswith("worktree ")]
-        except (OSError, subprocess.SubprocessError):
-            listed = []
-        _environment["worktrees"] = frozenset(os.path.realpath(item) for item in listed)
-    return _environment["worktrees"]
+    failed = _environment.get("worktrees_failed")
+    retry = failed is None or failed[0] != _environment.get("worktrees_at") \
+        or now - failed[1] >= _WORKTREE_REFRESH
+    stale = not _worktrees_fresh()
+    if stale and retry:
+        _read_worktrees()
+    if _worktrees_fresh() and any(_within(tree, path) for tree in _environment["worktrees"]):
+        return True
+    misses = _environment.setdefault("worktree_misses", {})
+    if stale:  # already listed just now, or a listing failed inside the interval
+        misses[path] = now
+        return False
+    if now - misses.get(path, now - _WORKTREE_REFRESH) < _WORKTREE_REFRESH:
+        return False
+    misses[path] = now
+    _read_worktrees()
+    return _worktrees_fresh() and any(_within(tree, path) for tree in _environment["worktrees"])
 
 
 def _environment_probe(path):
@@ -262,12 +294,7 @@ def _environment_probe(path):
     if path in targets or any(_within(path, folder) for folder in folders) \
             or any(_within(target, path) for target in targets):
         return True
-    # A working tree or one of its ancestor folders. A snapshot past its interval is re-read
-    # before it can grant anything, so a tree removed since is not still exempt.
-    for refresh in (_worktrees_expired(), True):
-        if any(_within(tree, path) for tree in _registered_worktrees(refresh)):
-            return True
-    return False
+    return _worktree_probe(path)
 
 
 def _studio_test_on_stack(depth=2):
@@ -284,6 +311,25 @@ def _studio_test_on_stack(depth=2):
 
 def _attributed():
     return _studio_test_on_stack(3) or getattr(threading.current_thread(), "_studio_test", None)
+
+
+_running = []  # ids of the tests running now, outermost first
+_finished = set()  # ids of the tests that have finished
+# Rows already reported, or passed over by their own test, by identity: two touches can be equal
+# tuples, and the row is held so its id is not reused.
+_settled = {}
+
+
+def _owner():
+    """The id of the test that owns work on this thread: the innermost test running on it, else
+    the one that started the thread, else the test running now, as the guard charged it before."""
+    running = getattr(_local, "tests", None)
+    if running:
+        return running[-1]
+    started = getattr(threading.current_thread(), "_studio_owner", None)
+    if started is not None:
+        return started
+    return _running[-1] if _running else None
 
 
 def _fd_directory(fd):
@@ -318,7 +364,7 @@ def _record(event, path, dir_fd=None):
         resolved = os.path.realpath(os.path.abspath(path))
         if event in _STAT_EVENTS and _environment_probe(resolved):
             return
-        STUDIO_HOME_TOUCHES.append((test, event, resolved))
+        STUDIO_HOME_TOUCHES.append((test, event, resolved, _owner()))
     except Exception:  # the guard must never break the operation it watches
         return
     finally:
@@ -351,6 +397,7 @@ def _start_attributed(self, *args, **kwargs):
     """A thread carries the Studio test that started it, or its starter's attribution."""
     self._studio_test = (_studio_test_on_stack(2)
                          or getattr(threading.current_thread(), "_studio_test", None))
+    self._studio_owner = _owner()
     return _thread_start(self, *args, **kwargs)
 
 
@@ -358,22 +405,90 @@ threading.Thread.start = _start_attributed
 _test_run = unittest.TestCase.run
 
 
+def _settle(test_id=None):
+    """The unsettled rows `test_id` owns, and those whose owner has finished, now settled. A row
+    owned by a running test, or by no test, waits."""
+    own, orphans = [], []
+    for row in list(STUDIO_HOME_TOUCHES):
+        owner = row[3]
+        if id(row) in _settled or owner is None:
+            continue
+        if owner == test_id:
+            own.append(row)
+        elif owner in _finished and owner not in _running:
+            orphans.append(row)
+    _settled.update((id(row), row) for row in own + orphans)
+    return own, orphans
+
+
+def _fail(result, test, message):
+    try:
+        raise AssertionError(message)
+    except AssertionError:
+        result.addFailure(test, sys.exc_info())
+
+
+def _late_message(orphans):
+    """One line per owner: what its threads read after it had finished."""
+    owners = sorted({row[3] for row in orphans})
+    return "a thread started by a finished test read the real home outside its fixtures " \
+        "(build a fixture instead, and join the thread before the test returns): %s" % "; ".join(
+            "%s: %s" % (owner, ", ".join("%s %s" % (event, path) for _f, event, path, who
+                                        in sorted(set(orphans)) if who == owner))
+            for owner in owners)
+
+
+class _AfterTheRun(unittest.TestCase):
+    """Stands for the run's end in a failure: no test followed the late read."""
+
+    def runTest(self):
+        pass
+
+    def __str__(self):
+        return "after the last test finished (isolation guard)"
+
+
 def _run_guarded(self, result=None):
-    """Run the test; a Studio test that read the real home fails, named with each path."""
-    before = len(STUDIO_HOME_TOUCHES)
-    result = _test_run(self, result)
+    """Run the test; a Studio test that read the real home fails, named with each path, and
+    any test fails for a read owned by a test that had already finished, naming that test."""
+    test_id = self.id()
+    tests = _local.__dict__.setdefault("tests", [])
+    tests.append(test_id)
+    _running.append(test_id)
+    try:
+        result = _test_run(self, result)
+    finally:
+        tests.pop()
+        _running.reverse()
+        _running.remove(test_id)  # the innermost entry, should the same id be nested
+        _running.reverse()
+        _finished.add(test_id)
     module = sys.modules.get(type(self).__module__)
     source = os.path.basename(getattr(module, "__file__", "") or "")
-    found = sorted(set(STUDIO_HOME_TOUCHES[before:]))
-    if source.startswith(STUDIO_TEST_PREFIX) and found and result is not None:
-        try:
-            raise AssertionError("read the real home outside its fixtures (build a fixture "
-                                 "instead): %s" % "; ".join("%s %s" % (event, path)
-                                                             for _test, event, path in found))
-        except AssertionError:
-            result.addFailure(self, sys.exc_info())
+    own, orphans = _settle(test_id)
+    if result is None:
+        return result
+    found = sorted({row[:3] for row in own})
+    if source.startswith(STUDIO_TEST_PREFIX) and found:
+        _fail(result, self, "read the real home outside its fixtures (build a fixture "
+                            "instead): %s" % "; ".join("%s %s" % (event, path)
+                                                       for _test, event, path in found))
+    if orphans:
+        _fail(result, self, _late_message(orphans))
     return result
 
 
+_stop_test_run = unittest.TestResult.stopTestRun
+
+
+def _stop_guarded(self):
+    """End of the run: a late read no test followed fails here, naming its owner."""
+    _own, orphans = _settle()
+    if orphans:
+        _fail(self, _AfterTheRun(), _late_message(orphans))
+    return _stop_test_run(self)
+
+
 unittest.TestCase.run = _run_guarded
+unittest.TestResult.stopTestRun = _stop_guarded
 sys.addaudithook(_audit)

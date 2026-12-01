@@ -682,7 +682,7 @@ development_status:
   ah-c114-record-fleet-orchestration-as-the-delivery-after: ready-for-dev
   ah-c115-reword-field-scan-7-now-that-fleet-orchestration: ready-for-dev
   ah-c116-land-the-citizen-studio-on-main-for-v0-16-0: ready-for-dev
-  ah-c118-the-isolation-guard-reports-a-background-touch: backlog
+  ah-c118-the-isolation-guard-reports-a-background-touch: ready-for-dev
   ah-d001-docs-bmad-decide-the-builder-routing-follow-up: done
   ah-d003-decide-whether-the-credential-probe-names-the: done
   ah-d004-decide-whether-repeated-agent-pairs-get-an: done
