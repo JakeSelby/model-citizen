@@ -606,6 +606,7 @@ development_status:
   ah-b189-fix-workers-codex-role-workers-record-no-token: ready-for-dev
   ah-b192-ci-test-and-test-py39-fail-because-ubuntu-latest: ready-for-dev
   ah-b195-a-paid-run-that-ends-with-no-readable-spend: ready-for-dev
+  ah-b214-an-orphaned-run-loses-its-capacity-reservation: ready-for-dev
   ah-c001-refactor-rules-cap-always-loaded-context-at-200: done
   ah-c002-docs-positioning-line-comparison-rows-and: done
   ah-c003-docs-no-prerequisites-no-platform-statement-and: done

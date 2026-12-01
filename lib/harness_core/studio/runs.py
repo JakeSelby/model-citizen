@@ -100,9 +100,10 @@ def utc_now() -> str:
 
 
 def command_started(record: Mapping[str, Any]) -> bool:
-    """Whether the run's command was launched: only the worker writes `started_at`, right after
-    the command process exists, and no later write removes it."""
-    return "started_at" in record
+    """Whether the run's command was launched: only the worker writes `started_at` and
+    `command_pid`, right after the command process exists, and no later write removes them.
+    `capacity_group` is not evidence: it may name a runner that never launched the command."""
+    return "started_at" in record or "command_pid" in record
 
 
 def charge_spend_cap(record: Dict[str, Any]) -> bool:
@@ -444,6 +445,15 @@ def _group_exists(pgid: int) -> bool:
         return True
 
 
+def capacity_held(record: Mapping[str, Any]) -> bool:
+    """Whether a reserved orphan's process group may still be running.
+
+    `capacity_group` names a group whose leader's identity was never established, so it is only
+    probed here and never signalled: a reused id could belong to an unrelated process."""
+    return any(isinstance(record.get(name), int) and _group_exists(record[name])
+               for name in ("command_pid", "capacity_group"))
+
+
 def terminate_group(pgid: int, identity: str, timeout: float = 5.0) -> bool:
     """Stop the exact process group leader within the bounded cancellation window."""
     if not process_matches(pgid, identity):
@@ -629,7 +639,7 @@ class RunSupervisor:
         optional = {"admission_token", "runner_pid", "runner_identity", "command_pid", "command_identity",
                     "started_at", "completed_at", "reason", "returncode", "capacity_reserved",
                     "spend_actual", "spend_stop_reason", "case_results", "usage_ledger_state",
-                    "rerun_of", "spend_basis"}
+                    "rerun_of", "spend_basis", "capacity_group"}
         lifecycle_optional = optional - {"rerun_of"}
         if set(record) - required - optional or required - set(record):
             raise RunError("run state record has unsupported or missing fields")
@@ -756,7 +766,7 @@ class RunSupervisor:
                     raise RunError("run state record has an invalid " + name) from exc
                 if parsed.tzinfo is None:
                     raise RunError("run state record has an invalid " + name)
-        for name in ("runner_pid", "command_pid"):
+        for name in ("runner_pid", "command_pid", "capacity_group"):
             if name in record and (not isinstance(record[name], int)
                                    or isinstance(record[name], bool)
                                    or not 1 <= record[name] <= (2 ** 31 - 1)):
@@ -837,12 +847,15 @@ class RunSupervisor:
             raise RunError("cancel-requested run state has no runner identity")
         if "capacity_reserved" in record and record["status"] != "orphaned":
             raise RunError("only an orphaned run may reserve capacity")
+        if "capacity_group" in record and ("capacity_reserved" not in record
+                                           or "command_pid" in record):
+            raise RunError("only a reservation without a command identity may name its group")
         return record
 
     @staticmethod
     def _public(record: Mapping[str, Any]) -> Dict[str, Any]:
         private = {"admission_token", "argv", "parameters", "stdout_path", "stderr_path",
-                   "worker_log_path", "profile_path"}
+                   "worker_log_path", "profile_path", "capacity_group"}
         public = {name: value for name, value in record.items() if name not in private}
         target = record.get("target", {})
         public["target"] = {"kind": target.get("kind"), "reference_set": bool(target.get("ref"))}
@@ -1166,9 +1179,9 @@ class RunSupervisor:
                 _DETACHED_WORKERS.pop(pid, None)
         for record in self._records():
             if record.get("capacity_reserved") is True:
-                command_pid = record.get("command_pid")
-                if not isinstance(command_pid, int) or not _group_exists(command_pid):
+                if not capacity_held(record):
                     record.pop("capacity_reserved")
+                    record.pop("capacity_group", None)
                     self._record_final_spend_locked(record)
                     self._write(record)
                 continue
@@ -1240,6 +1253,8 @@ class RunSupervisor:
             record["completed_at"] = utc_now()
             record["reason"] = "run worker identity could not be established"
             record["capacity_reserved"] = True
+            # The worker leads its own session, so its pid is the group to watch.
+            record["capacity_group"] = process.pid
             _DETACHED_WORKERS[process.pid] = process
             self._write(record)
             return
@@ -1257,9 +1272,9 @@ class RunSupervisor:
             for record in records:
                 if record.get("capacity_reserved") is not True:
                     continue
-                command_pid = record.get("command_pid")
-                if not isinstance(command_pid, int) or not _group_exists(command_pid):
+                if not capacity_held(record):
                     record.pop("capacity_reserved")
+                    record.pop("capacity_group", None)
                     self._record_final_spend_locked(record)
                     self._write(record)
                     self._settle_usage_locked(record)
