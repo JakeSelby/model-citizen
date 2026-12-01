@@ -18,8 +18,10 @@ reported as "pending": its items arrive on a later read.
 """
 from __future__ import annotations
 
+import datetime as dt
 import importlib
 import pkgutil
+import re
 import threading
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional
@@ -63,6 +65,26 @@ def _load_sources() -> None:
             except Exception:
                 continue  # A source that cannot import is absent, never fatal to Home.
         _LOADED = True
+
+
+_FRACTION = re.compile(r"\.(\d+)")
+
+
+def _instant(at: Optional[str]) -> float:
+    """An ISO 8601 stamp as seconds since the epoch, so offsets and precisions order by time;
+    a missing or unreadable stamp sorts as the oldest."""
+    if not at:
+        return float("-inf")
+    text = at[:-1] + "+00:00" if at.endswith(("Z", "z")) else at
+    # Python 3.9 reads only three or six fractional digits.
+    text = _FRACTION.sub(lambda m: "." + (m.group(1) + "000000")[:6], text, count=1)
+    try:
+        moment = dt.datetime.fromisoformat(text)
+    except ValueError:
+        return float("-inf")
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=dt.timezone.utc)
+    return moment.timestamp()
 
 
 def valid(item: Any, source: str) -> Optional[Dict[str, Any]]:
@@ -116,6 +138,6 @@ def queue(home: Path, *, limit: int = LIMIT) -> Dict[str, Any]:
             unique.append(item)
     # Newest first within a severity: sort on time descending, then stably on severity.
     unique.sort(key=lambda i: i["id"])
-    unique.sort(key=lambda i: i["at"] or "", reverse=True)
+    unique.sort(key=lambda i: _instant(i["at"]), reverse=True)
     unique.sort(key=lambda i: SEVERITIES.index(i["severity"]))
     return {"items": unique[:max(int(limit), 0)], "total": len(unique), "sources": status}
