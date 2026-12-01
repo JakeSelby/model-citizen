@@ -226,6 +226,7 @@ test("the routed page opens on the tab and item its URL names", () => {
   client.setQueryData(evalsQueries.beforeAfter().queryKey, BEFORE_AFTER);
   client.setQueryData(evalsQueries.autoTrim().queryKey, AUTO_TRIM);
   const html = wrap(h(Routes, {}, h(Route, { path: "/evals", element: h(EvalsPage) })), "/evals?surface=stances&item=voice", client);
-  assert.match(html, /aria-selected="true"[^>]*>[\s\S]*?Before and after|Before and after[\s\S]*?aria-selected="true"/);
+  const selected = [...html.matchAll(/<button\b[^>]*aria-selected="true"[^>]*>([\s\S]*?)<\/button>/g)].map((m) => m[1].replace(/<[^>]+>/g, ""));
+  assert.deepEqual(selected, ["Before and after"]);
   assert.deepEqual([...html.matchAll(/data-boundary="([^"]+)"/g)].map((m) => m[1]), ["stances:voice:2026-10-02T12:00:00Z"]);
 });

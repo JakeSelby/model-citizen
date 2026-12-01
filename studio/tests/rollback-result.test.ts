@@ -37,11 +37,16 @@ function render(node: ReturnType<typeof h>): string {
     .replace(/<style\b[^>]*>[\s\S]*?<\/style>/g, "");
 }
 
-/** The markup from the region's always-mounted live element up to the dismiss control. */
+/** The region's always-mounted live element, whole: from its opening tag to the tag that closes it. */
 function statusOf(html: string): string {
   const start = html.indexOf('<div aria-atomic="true" aria-live="polite" role="status">');
-  const end = html.indexOf("<button", start);
-  return start < 0 ? "" : html.slice(start, end < 0 ? undefined : end);
+  if (start < 0) return "";
+  let depth = 0;
+  for (const tag of html.slice(start).matchAll(/<div\b|<\/div>/g)) {
+    depth += tag[0] === "</div>" ? -1 : 1;
+    if (depth === 0) return html.slice(start, start + tag.index + tag[0].length);
+  }
+  return html.slice(start);
 }
 
 test("a notice keeps the engine's result, or the error when none arrived", () => {
@@ -86,7 +91,8 @@ test("a completed result is announced once, lists the restore, and is dismissed 
   assert.match(status, /rules\.cache-hygiene<\/code> unset/);
   assert.match(status, /rules\/greeting\.md<\/code> removed/);
   assert.doesNotMatch(status, /kept\.md|<code[^>]*>mode<\/code>/);
-  assert.doesNotMatch(status, /Dismiss/);
+  assert.doesNotMatch(status, /Dismiss|<button/);
+  assert.ok(html.indexOf("Dismiss rollback result") > html.indexOf(status) + status.length, "the dismiss control sits outside the live element");
   assert.match(html, /<button[^>]*type="button"[^>]*>[\s\S]*Dismiss rollback result/);
   assert.doesNotMatch(html, /role="alert"/);
 });
