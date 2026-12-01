@@ -1059,6 +1059,10 @@ class NativeSpendAccountingTests(unittest.TestCase):
     def test_budgeted_main_publishes_the_spend_guard_schema_after_evidence(self):
         with tempfile.TemporaryDirectory() as directory:
             result_path = Path(directory) / "spend-result.json"
+            evidence = Path(directory) / "evidence" / "native.json"
+            evidence.parent.mkdir(mode=0o700)
+            evidence_at_settlement = []
+            publish = RUNNER.write_spend_result
 
             def record(*args, **kwargs):
                 budget = kwargs["budget"]
@@ -1067,6 +1071,12 @@ class NativeSpendAccountingTests(unittest.TestCase):
                 budget.finish_case("installation", {"spend_usd": 0.1})
                 return {"cases": {"installation": "passed"}}
 
+            def settle(path, value):
+                evidence_at_settlement.append(
+                    json.loads(evidence.read_text(encoding="utf-8"))
+                    if evidence.exists() else None)
+                return publish(path, value)
+
             environment = {"CITIZEN_STUDIO_RESULT": str(result_path),
                            "CITIZEN_STUDIO_RUN_ID": "run-id"}
             with mock.patch.dict(os.environ, environment, clear=False), \
@@ -1074,13 +1084,18 @@ class NativeSpendAccountingTests(unittest.TestCase):
                         "execution_model": "claude-haiku-4-5",
                         "assessment_model": "different-model",
                     }), mock.patch.object(RUNNER, "host_mismatch", return_value=""), \
-                    mock.patch.object(RUNNER, "record", side_effect=record):
+                    mock.patch.object(RUNNER, "record", side_effect=record), \
+                    mock.patch.object(RUNNER, "write_spend_result", side_effect=settle), \
+                    contextlib.redirect_stdout(open(os.devnull, "w")) as sink:
+                self.addCleanup(sink.close)
                 code = RUNNER.main([
                     "--client", CLIENT, "--cases", "installation",
                     "--model", "claude-haiku-4-5", "--max-budget-usd", "0.2",
-                    "--spend-cap", "1",
+                    "--spend-cap", "1", "--out", str(evidence),
                 ])
             self.assertEqual(code, 0)
+            self.assertEqual(evidence_at_settlement,
+                             [{"cases": {"installation": "passed"}}])
             result = json.loads(result_path.read_text(encoding="utf-8"))
             self.assertEqual(result, {
                 "schema_version": 1, "run_id": "run-id", "spend_usd": 0.1,
