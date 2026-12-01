@@ -23,7 +23,8 @@ guidance, and reports drift. Python 3.9+ with a bundled style-preserving TOML pa
     citizen intent  claim PATH... | release | check [PATH...] | list [--all] | sweep
     citizen intent  merge [clean|conflicted] [--base REF]
     citizen draft create NAME [--base installed|TAG] [--source PAGE] [--json]
-    citizen draft list|diff|rebase|discard [NAME] [--json]
+    citizen draft list|diff|discard [NAME] [--json]
+    citizen draft rebase NAME [--continue | --abort] [--json]
     citizen draft history [--json]
     citizen draft first-run [NAME] [--json]
     citizen draft settings schema|read|preview|save [OPTIONS] [--json]
