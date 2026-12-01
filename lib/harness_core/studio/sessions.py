@@ -80,9 +80,14 @@ def overview(home: Path, *, days: int = DEFAULT_DAYS,
     for one in snap["sessions"]:
         if not one["calls"]:
             continue  # a transcript with no call (unreadable, or no reply yet) is not a session
-        calls.extend(c for c in one["calls"] if not c["sidechain"] and inside(c["ts"]))
-        turn_costs.extend(t["cost"] for t in one["turns"]
-                          if t["cost"] is not None and t["calls"] and inside(t["ts"]))
+        mine = [c for c in one["calls"] if not c["sidechain"] and inside(c["ts"])]
+        calls.extend(mine)
+        # A turn's cost here is its in-window main-thread calls, wherever the turn began.
+        per_turn: Dict[Any, float] = {}
+        for c in mine:
+            if c["cost"] is not None:
+                per_turn[c.get("turn")] = per_turn.get(c.get("turn"), 0.0) + c["cost"]
+        turn_costs.extend(round(cost, 6) for cost in per_turn.values())
         events.extend(dict(e) for e in one["events"] if inside(e["ts"]))
         rows.append(session_row(one))
     rows.sort(key=lambda r: (r["cost"] is not None, r["cost"] or 0, r["max_context"]), reverse=True)
