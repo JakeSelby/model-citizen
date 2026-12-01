@@ -14,7 +14,7 @@ NAME = "drafts"
 ROOT = Path(__file__).resolve().parents[4]
 WAITING = {
     "tested": ("medium", "Draft %s is tested and waiting to be applied",
-               "Its test record names its current revision; review the result and apply it or discard it."),
+               "A test run of its current revision succeeded; review the result and apply it or discard it."),
     "open": ("low", "Draft %s is waiting for a test",
              "Nothing in it is live; test it, apply it, or discard it."),
 }
