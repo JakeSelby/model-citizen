@@ -790,6 +790,29 @@ class DraftTests(unittest.TestCase):
         self.assertNotIn(path.resolve(), self.registered())
         self.assertNotIn("draft/tone-down", self.git("branch", "--format=%(refname:short)").stdout.split())
 
+    def test_a_discard_failing_after_deletion_says_what_was_removed_and_restores_the_branch(self):
+        created, path = self.cached_draft()
+        revision = drafts._revision(path)
+        real = harness._git
+
+        def unregister_fails(cwd, *args, **kwargs):
+            if args[:2] == ("worktree", "remove"):
+                return subprocess.CompletedProcess(args, 1, "", "fatal: simulated failure")
+            return real(cwd, *args, **kwargs)
+
+        with mock.patch.object(harness, "_git", side_effect=unregister_fails):
+            with self.assertRaises(drafts.DraftError) as failed:
+                drafts.discard(self.repo, "tone-down", harness._draft_remove_worktree)
+        message = str(failed.exception)
+        self.assertEqual(failed.exception.code, "discard-failed")
+        self.assertNotIn("refusing", message)
+        self.assertNotIn("could not be restored", message)
+        self.assertIn("deleted the tracked files", message)
+        self.assertIn("still registered", message)
+        self.assertIn("branch draft/tone-down was restored at " + revision, message)
+        self.assertFalse(path.exists())
+        self.assertEqual(self.git("rev-parse", "draft/tone-down").stdout.strip(), revision)
+
     def test_human_discard_output_names_the_kept_files(self):
         _, path = self.cached_draft()
         old_repo = harness.REPO

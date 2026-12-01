@@ -383,6 +383,54 @@ class WorktreeTests(unittest.TestCase):
         self.assertTrue((dest / "__pycache__" / "seen.pyc").exists())
         self.assertIn(dest, self.registered())
 
+    def test_remove_refuses_a_worktree_holding_an_initialised_submodule(self):
+        library = self.base / "library"
+        library.mkdir()
+        subprocess.run(["git", "-C", str(library), "init", "-q", "-b", "main"], check=True)
+        (library / "lib.txt").write_text("library\n")
+        subprocess.run(["git", "-C", str(library), "add", "lib.txt"], check=True)
+        subprocess.run(["git", "-C", str(library), "-c", "user.name=Test", "-c",
+                        "user.email=test" + "@" + "example.invalid", "commit", "-qm", "lib"], check=True)
+        file_ok = ["-c", "protocol.file.allow=always"]
+        subprocess.run(["git", "-C", str(self.repo), *file_ok, "submodule", "add", "-q", str(library), "lib"],
+                       check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(self.repo), "commit", "-qm", "add submodule"], check=True)
+        self.assertEqual(harness.cmd_worktree(self.args("create", "task-one")), 0)
+        dest = (self.base / "worktrees" / "project" / "task-one").resolve()
+        self.assertIsNone(harness._initialised_submodules(dest))
+        subprocess.run(["git", "-C", str(dest), *file_ok, "submodule", "update", "-q", "--init"],
+                       check=True, capture_output=True)
+
+        output = StringIO()
+        with redirect_stdout(output):
+            self.assertEqual(harness.cmd_worktree(self.args("remove", "task-one")), 1)
+        self.assertIn("worktree contains submodules", output.getvalue())
+        self.assertEqual((dest / "lib" / "lib.txt").read_text(), "library\n")
+        self.assertTrue((dest / "README.md").exists())
+        self.assertIn(dest, self.registered())
+
+    def test_a_failure_after_deletion_is_reported_as_unfinished_not_refused(self):
+        dest = self.cache_worktree()
+        real = harness._git
+
+        def unregister_fails(cwd, *args, **kwargs):
+            if args[:2] == ("worktree", "remove"):
+                return subprocess.CompletedProcess(args, 1, "", "fatal: simulated failure")
+            return real(cwd, *args, **kwargs)
+
+        output = StringIO()
+        with mock.patch.object(harness, "_git", side_effect=unregister_fails), redirect_stdout(output):
+            self.assertEqual(harness.cmd_worktree(self.args("remove", "task-one")), 1)
+        said = output.getvalue()
+        self.assertNotIn("refusing", said)
+        self.assertIn("did not finish", said)
+        self.assertIn("deleted the tracked files", said)
+        self.assertIn("simulated failure", said)
+        self.assertIn("still registered", said)
+        self.assertIn("branch task-one was kept", said)
+        self.assertFalse(dest.exists())
+        self.assertIn("task-one", self.branches())
+
     def test_clean_merged_removal_leaves_no_folder_branch_or_registration(self):
         dest = self.cache_worktree()
         self.stub_gh(self.merged_pr_stub(self.tip_of(dest)))

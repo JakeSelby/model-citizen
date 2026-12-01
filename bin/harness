@@ -3964,7 +3964,28 @@ def create_managed_worktree(
 
 
 #: Preflight refusals that are one sentence of their own rather than a list of files.
-REMOVAL_PREFLIGHT_SENTENCES = ("not a registered", "--also-clear", "git status", "worktree is locked")
+REMOVAL_PREFLIGHT_SENTENCES = ("not a registered", "--also-clear", "git status", "worktree is locked",
+                               "worktree contains submodules")
+
+
+def _initialised_submodules(dest: Path) -> Optional[str]:
+    """Return a refusal when `dest` holds an initialised submodule, as `git worktree remove` does.
+
+    Git's own rule: the worktree's admin directory has a `modules` folder, or a gitlink in its
+    index is checked out with a `.git` of its own. Removing either would lose the submodule's
+    repository, which no status check of the outer checkout can see.
+    """
+    admin = _git(dest, "rev-parse", "--absolute-git-dir", capture=True)
+    if admin.returncode == 0 and Path(admin.stdout.strip(), "modules").is_dir():
+        return f"worktree contains submodules, which cannot be removed: {dest}"
+    staged = _git(dest, "ls-files", "--stage", "-z", capture=True)
+    if staged.returncode:
+        return f"worktree contains submodules, which cannot be removed: git ls-files failed in {dest}"
+    for record in staged.stdout.split("\0"):
+        meta, _, name = record.partition("\t")
+        if meta.startswith("160000 ") and os.path.lexists(dest / name / ".git"):
+            return f"worktree contains submodules, which cannot be removed: {dest}"
+    return None
 
 
 def _regenerable_roots(entries: Sequence[str], also_clear: Sequence[str]) -> List[str]:
@@ -3992,8 +4013,9 @@ def managed_worktree_removal_preflight(
 ) -> Tuple[Optional[str], List[str], List[str]]:
     """Return the branch, the blockers and the regenerable directories seen, deleting nothing.
 
-    The third list is what the check saw: `remove_checked_worktree` deletes those directories
-    and no other untracked or ignored path.
+    The third list is the cache directories the check saw: `remove_checked_worktree` deletes each
+    of them whole, including anything written inside one after the check, and no other untracked
+    or ignored path. A worktree holding an initialised submodule is refused here.
     """
     record = next((r for r in _registered_worktrees(repo) if Path(r["worktree"]).resolve() == dest), None)
     if record is None:
@@ -4003,7 +4025,10 @@ def managed_worktree_removal_preflight(
             return None, [f"--also-clear takes one top-level directory name, not {name!r}"], []
     if "locked" in record:
         return None, [f"worktree is locked: {dest}; run `git worktree unlock` on it first"], []
-    status = _git(dest, "status", "--porcelain", "--ignored", "--untracked-files=all", capture=True)
+    submodules = _initialised_submodules(dest)
+    if submodules:
+        return None, [submodules], []
+    status =_git(dest, "status", "--porcelain", "--ignored", "--untracked-files=all", capture=True)
     if status.returncode != 0:
         return None, [status.stderr.strip() or f"git status failed in {dest}"], []
     regenerable, blocking = classify_worktree_status(status.stdout, also_clear)
@@ -4047,12 +4072,15 @@ def _delete_without_links(dest: Path, relative: str) -> None:
 
 def remove_checked_worktree(
     repo: Path, dest: Path, regenerable: Sequence[str],
-) -> Tuple[int, str, List[str]]:
+) -> Tuple[int, str, List[str], bool]:
     """Delete only what the removal check saw, then unregister the worktree.
 
-    Returns (status, detail, kept). A non-zero status from the tracked-file step means nothing
-    was deleted. `kept` lists files that appeared after the check: they stay in place while the
-    worktree is still unregistered, and the status is 0.
+    Returns (status, detail, kept, started). Each regenerable directory the check listed is
+    deleted whole, including anything written inside it after the check. `kept` lists other files
+    that appeared after the check: they stay in place while the worktree is still unregistered,
+    and the status is 0. `started` is False when a failure came before anything was deleted, so
+    the caller may word it as a refusal; once tracked files are gone a failure is not a refusal,
+    and its detail says what was removed and that the registration remains.
     """
     after_removal_check(dest)
     admin = _git(dest, "rev-parse", "--absolute-git-dir", capture=True)
@@ -4060,13 +4088,18 @@ def remove_checked_worktree(
                           capture_output=True, text=True, timeout=120)
     if admin.returncode or tree.returncode or not tree.stdout.strip():
         detail = (admin.stderr or tree.stderr).strip() or "could not prepare the worktree removal"
-        return admin.returncode or tree.returncode or 1, detail, []
+        return admin.returncode or tree.returncode or 1, detail, [], False
     _git(dest, "update-index", "-q", "--refresh", capture=True)
     # git removes a tracked file only while it still matches the index, and refuses the whole
     # operation before deleting anything when one does not.
     emptied = _git(dest, "read-tree", "-m", "-u", "HEAD", tree.stdout.strip(), capture=True)
     if emptied.returncode:
-        return emptied.returncode, emptied.stderr.strip() or "git read-tree failed", []
+        return emptied.returncode, emptied.stderr.strip() or "git read-tree failed", [], False
+
+    def unfinished(status: int, reason: str, folder: str) -> Tuple[int, str, List[str], bool]:
+        return (status or 1, f"deleted the tracked files and cache folders in {dest}, but {reason}; "
+                f"{folder}, and the worktree is still registered", [], True)
+
     for relative in regenerable:
         _delete_without_links(dest, relative)
     kept: List[str] = []
@@ -4087,17 +4120,24 @@ def remove_checked_worktree(
     kept.sort()
     gitfile = dest / ".git"
     if os.path.islink(gitfile) or gitfile.is_file():
-        os.unlink(gitfile)
+        try:
+            os.unlink(gitfile)
+        except OSError as exc:
+            return unfinished(1, f"could not delete its .git file: {exc.strerror}",
+                              f"the folder {dest} remains")
     if not kept:
         try:
             os.rmdir(dest)
         except OSError as exc:
-            return 1, f"could not remove {dest}: {exc.strerror}", []
+            return unfinished(1, f"could not remove the folder: {exc.strerror}",
+                              f"the folder {dest} remains without its .git file")
         # With the folder gone git drops this one registration; prune would drop every stale one.
         dropped = _git(repo, "worktree", "remove", str(dest), capture=True)
         if dropped.returncode:
-            return dropped.returncode, dropped.stderr.strip() or "git worktree remove failed", []
-        return 0, "", []
+            reason = dropped.stderr.strip() or "git worktree remove failed"
+            return unfinished(dropped.returncode, f"git could not unregister it ({reason})",
+                              "the folder is gone")
+        return 0, "", [], True
     # Prune is repository-wide, so it runs only when this worktree is the one stale registration;
     # another one may be a checkout on a volume that is not mounted right now.
     own = "worktrees/" + Path(admin.stdout.strip()).name + ":"
@@ -4106,8 +4146,9 @@ def remove_checked_worktree(
     if preview.returncode == 0 and stale and all(own in line.split() for line in stale):
         pruned = _git(repo, "worktree", "prune", capture=True)
         if pruned.returncode == 0:
-            return 0, "", kept
-    return 0, "the worktree is still registered beside other stale ones; `git worktree prune` drops them all", kept
+            return 0, "", kept, True
+    return (0, "the worktree is still registered beside other stale ones; `git worktree prune` drops them all",
+            kept, True)
 
 
 def removal_kept_message(dest: Path, kept: Sequence[str]) -> str:
@@ -4166,7 +4207,11 @@ def cmd_worktree(args: argparse.Namespace) -> int:
             if refusal:
                 say(f"refusing to delete {branch}: {refusal}")
                 return 1
-        status, detail, kept = remove_checked_worktree(repo, dest, regenerable)
+        status, detail, kept, started = remove_checked_worktree(repo, dest, regenerable)
+        if status and started:
+            left = f"branch {branch} was kept" if branch else "it was detached, so no branch was touched"
+            say(f"worktree removal did not finish: {detail}; {left}")
+            return status
         if status:
             say(f"refusing to remove worktree: {detail}")
             return status
@@ -4230,7 +4275,9 @@ def remove_managed_worktree_exact_kept(
             return 1, blocking[0], []
         if len(blocking) == 1 and blocking[0].startswith("worktree is locked"):
             return 1, "draft worktree is locked; run `git worktree unlock` on it, then discard again", []
-        detail = ", ".join(blocking[:5])
+        if len(blocking) == 1 and blocking[0].startswith("worktree contains submodules"):
+            return 1, "refusing to discard draft: " + blocking[0], []
+        detail =", ".join(blocking[:5])
         return 1, "refusing to discard draft with modified, untracked, or ignored files: " + detail, []
     if actual != branch:
         return 1, "draft branch no longer matches its recorded branch", []
@@ -4246,7 +4293,16 @@ def remove_managed_worktree_exact_kept(
     deleted = _git(repo, "update-ref", "-d", ref, expected_revision, capture=True)
     if deleted.returncode:
         return deleted.returncode, "draft branch moved while discard was starting; nothing was force-deleted", []
-    removed, detail, kept = remove_checked_worktree(repo, dest, regenerable)
+    removed, detail, kept, started = remove_checked_worktree(repo, dest, regenerable)
+    if removed and started:
+        # The checkout cannot be put back, but its revision stays reachable through the branch.
+        restored = _git(repo, "update-ref", ref, expected_revision, "0" * len(expected_revision),
+                        capture=True)
+        if restored.returncode:
+            return removed, (f"draft discard did not finish: {detail}; branch {branch} could not be "
+                             f"restored, and its revision was {expected_revision}"), []
+        return removed, (f"draft discard did not finish: {detail}; branch {branch} was restored at "
+                         f"{expected_revision}"), []
     if removed:
         # Put the draft back as it was, so a retry finds its recorded branch: recreate the ref
         # only if nothing else created it, and reattach only a checkout still at the revision.
