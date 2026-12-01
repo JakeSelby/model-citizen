@@ -127,6 +127,17 @@ class DraftListingScaleTests(unittest.TestCase):
         shutil.rmtree(str(self.linked[0]))
         self.assertEqual([item["name"] for item in drafts.list_drafts(self.repo)], ["kept"])
 
+    def test_a_locked_draft_whose_checkout_is_missing_is_skipped_by_find_and_list(self):
+        self.add_state(self.linked[0], "locked")
+        self.add_state(self.linked[3], "kept")
+        self.git(self.repo, "worktree", "lock", str(self.linked[0]))
+        shutil.rmtree(str(self.linked[0]))
+        self.assertEqual([item["name"] for item in drafts.list_drafts(self.repo)], ["kept"])
+        with self.assertRaises(drafts.DraftError) as raised:
+            drafts.find(self.repo, "locked")
+        self.assertEqual(raised.exception.code, "not-found")
+        self.assertEqual(drafts.find(self.repo, "kept")[0], self.linked[3])
+
     def test_the_scan_opens_nothing_outside_the_git_common_directory(self):
         self.add_state(self.linked[0], "first")
         self.add_state(self.repo, "main")

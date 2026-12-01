@@ -327,7 +327,8 @@ def _draft_checkouts(repo: Path) -> Iterable[Tuple[Path, Path]]:
     git common directory, so one scan of it finds every draft without a git process per worktree
     and without opening anything in another checkout. A checkout that holds no draft is never
     consulted, so a broken one cannot fail the listing; a candidate is kept only while
-    `git worktree list` still names it and does not mark it prunable.
+    `git worktree list` still names it, does not mark it prunable and its checkout folder exists,
+    so a locked draft whose folder is gone is skipped by `find` and `list_drafts` alike.
     """
     common = _common_dir(repo)
     candidates: Dict[str, Path] = {}
@@ -348,7 +349,7 @@ def _draft_checkouts(repo: Path) -> Iterable[Tuple[Path, Path]]:
         return
     for worktree in _registered_worktrees(repo):
         admin = candidates.get(os.path.normpath(str(worktree)))
-        if admin is not None:
+        if admin is not None and worktree.is_dir():
             yield worktree, admin
 
 
