@@ -84,10 +84,13 @@ def missing_fields(text):
 
 def budget_declaration(text):
     """The plan's `Definitive budget` value, or None when it declares none: the field is absent,
-    says "none", or still holds the template's `<...>` placeholder."""
+    says "none", or is nothing but the template's `<...>` placeholder. A value that fills in any
+    `KEY=` outside a placeholder is a declaration, so `parse_budget` judges what is left unfilled."""
     section, name = BUDGET_FIELD
     value = fields(sections(text).get(section, "")).get(name)
-    if not value or _NOT_DECLARED.match(value) or PLACEHOLDER.search(value):
+    if not value or _NOT_DECLARED.match(value):
+        return None
+    if PLACEHOLDER.search(value) and "=" not in PLACEHOLDER.sub("", value):
         return None
     return value
 
@@ -138,7 +141,8 @@ def budget_problems(text):
 def definitive_plans(root):
     """Every plan committed at HEAD under `DIRECTORY` that declares a `Definitive budget`, as
     `(path relative to root, committed text)`. Uncommitted text never declares a budget."""
-    code, listed = _git(root, "ls-files", "-z", "--", DIRECTORY.as_posix())
+    code, listed = _git(root, "ls-tree", "-r", "-z", "--name-only", "HEAD", "--",
+                        DIRECTORY.as_posix())
     if code:
         return []
     found = []
