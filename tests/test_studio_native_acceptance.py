@@ -80,7 +80,11 @@ class StudioNativeAcceptanceTests(unittest.TestCase):
         def build(self, kind, ref, destination):
             value = self.delegate.build(kind, ref, destination)
             shutil.rmtree(value["source_path"])
-            subprocess.run(["git", "clone", "-q", str(REPO), value["source_path"]], check=True)
+            subprocess.run(["git", "clone", "-q", "--no-checkout", str(REPO),
+                            value["source_path"]], check=True)
+            subprocess.run(["git", "-C", value["source_path"], "checkout", "-q", "--detach",
+                            COMMIT], check=True)
+            value = {**value, "revision": COMMIT}
             self.identities[destination.name] = {
                 "kind": kind, "ref": ref, "source_commit": value["revision"],
                 "version": value["version"], "draft": value.get("draft"),
@@ -192,6 +196,7 @@ class StudioNativeAcceptanceTests(unittest.TestCase):
             self.line("installation", "failed", "latest", seconds=3.5, sessions=2,
                       spend_usd=0.12),
             self.line("stance-switch", "passed", "wrong commit", source_commit="b" * 40),
+            self.line("stance-switch", "passed", "wrong client", client="codex-cli"),
             self.line("cost-posture", "passed", "wrong model", model_run="other"),
         ]
         snapshot = studio_native.progress_snapshot(
@@ -658,6 +663,8 @@ class StudioNativeAcceptanceTests(unittest.TestCase):
             record = supervisor._read(started["run_id"])
         self.assertEqual(record["case_identities"], ["native-acceptance"])
         self.assertEqual(record["parameters"]["progress_id"], self.selection.progress_id)
+        self.assertEqual(record["target"]["revision"], COMMIT)
+        self.assertEqual(target_service.identities[started["run_id"]]["source_commit"], COMMIT)
 
     def test_real_target_service_previews_and_starts_every_supported_target_kind(self):
         root = Path(os.path.realpath(self.directory))
@@ -673,28 +680,39 @@ class StudioNativeAcceptanceTests(unittest.TestCase):
         (repository / "VERSION").write_text("0.18.0\n", encoding="utf-8")
         subprocess.run(["git", "-C", str(repository), "add", "."], check=True)
         subprocess.run(["git", "-C", str(repository), "commit", "-qm", "target"], check=True)
-        commit = subprocess.run(
-            ["git", "-C", str(repository), "rev-parse", "HEAD"], capture_output=True,
-            text=True, check=True).stdout.strip()
+        def head():
+            return subprocess.run(
+                ["git", "-C", str(repository), "rev-parse", "HEAD"], capture_output=True,
+                text=True, check=True).stdout.strip()
+
+        commit = head()
         subprocess.run(["git", "-C", str(repository), "tag", "v0.18.0"], check=True)
+        (repository / "NOTES").write_text("later\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(repository), "add", "."], check=True)
+        subprocess.run(["git", "-C", str(repository), "commit", "-qm", "later"], check=True)
+        later = head()
+        self.assertNotEqual(commit, later)
         worktree = root / "managed-target"
         subprocess.run(["git", "-C", str(repository), "worktree", "add", "-q",
                         "--detach", str(worktree), commit], check=True)
         self.addCleanup(lambda: subprocess.run(
             ["git", "-C", str(repository), "worktree", "remove", "--force", str(worktree)],
             capture_output=True, check=False))
+        # Installed HEAD and the draft sit on a later commit than the release tag, the
+        # branch commit and the worktree, so a kind resolved through the wrong path fails.
         requested = [
-            ("installed", "current"), ("release", "v0.18.0"),
-            ("branch", commit), ("worktree", str(worktree)), ("draft", "candidate"),
+            ("installed", "current", later), ("release", "v0.18.0", commit),
+            ("branch", commit, commit), ("worktree", str(worktree), commit),
+            ("draft", "candidate", later),
         ]
         spend = {"max_budget_usd": "0.20", "spend_cap_usd": "1.00",
                  "pricing_source": "api_credit"}
-        draft = {"name": "candidate", "revision": commit, "actual_revision": commit}
+        draft = {"name": "candidate", "revision": later, "actual_revision": later}
 
         with mock.patch.object(targets.drafts, "read_config",
                                return_value={"draft": draft, "config": {}}), \
                 mock.patch.object(targets.drafts, "find", return_value=(repository, {})):
-            for index, (kind, ref) in enumerate(requested):
+            for index, (kind, ref, expected) in enumerate(requested):
                 with self.subTest(kind=kind):
                     state = root / ("target-state-%d" % index)
                     target_service = targets.TargetService(repository)
@@ -713,9 +731,8 @@ class StudioNativeAcceptanceTests(unittest.TestCase):
                         started = adapter.start(
                             selection, spend, preview["confirmation_token"])
                     self.assertEqual(started["target"]["kind"], "branch")
-                    self.assertEqual(started["target"]["ref"],
-                                     started["selection"]["source_commit"])
-                    self.assertRegex(started["selection"]["source_commit"], r"^[0-9a-f]{40}$")
+                    self.assertEqual(started["target"]["ref"], expected)
+                    self.assertEqual(started["selection"]["source_commit"], expected)
 
         invalid_state = root / "invalid-target-state"
         target_service = targets.TargetService(repository)
@@ -1042,6 +1059,10 @@ class NativeSpendAccountingTests(unittest.TestCase):
     def test_budgeted_main_publishes_the_spend_guard_schema_after_evidence(self):
         with tempfile.TemporaryDirectory() as directory:
             result_path = Path(directory) / "spend-result.json"
+            evidence = Path(directory) / "evidence" / "native.json"
+            evidence.parent.mkdir(mode=0o700)
+            evidence_at_settlement = []
+            publish = RUNNER.write_spend_result
 
             def record(*args, **kwargs):
                 budget = kwargs["budget"]
@@ -1050,6 +1071,12 @@ class NativeSpendAccountingTests(unittest.TestCase):
                 budget.finish_case("installation", {"spend_usd": 0.1})
                 return {"cases": {"installation": "passed"}}
 
+            def settle(path, value):
+                evidence_at_settlement.append(
+                    json.loads(evidence.read_text(encoding="utf-8"))
+                    if evidence.exists() else None)
+                return publish(path, value)
+
             environment = {"CITIZEN_STUDIO_RESULT": str(result_path),
                            "CITIZEN_STUDIO_RUN_ID": "run-id"}
             with mock.patch.dict(os.environ, environment, clear=False), \
@@ -1057,13 +1084,18 @@ class NativeSpendAccountingTests(unittest.TestCase):
                         "execution_model": "claude-haiku-4-5",
                         "assessment_model": "different-model",
                     }), mock.patch.object(RUNNER, "host_mismatch", return_value=""), \
-                    mock.patch.object(RUNNER, "record", side_effect=record):
+                    mock.patch.object(RUNNER, "record", side_effect=record), \
+                    mock.patch.object(RUNNER, "write_spend_result", side_effect=settle), \
+                    contextlib.redirect_stdout(open(os.devnull, "w")) as sink:
+                self.addCleanup(sink.close)
                 code = RUNNER.main([
                     "--client", CLIENT, "--cases", "installation",
                     "--model", "claude-haiku-4-5", "--max-budget-usd", "0.2",
-                    "--spend-cap", "1",
+                    "--spend-cap", "1", "--out", str(evidence),
                 ])
             self.assertEqual(code, 0)
+            self.assertEqual(evidence_at_settlement,
+                             [{"cases": {"installation": "passed"}}])
             result = json.loads(result_path.read_text(encoding="utf-8"))
             self.assertEqual(result, {
                 "schema_version": 1, "run_id": "run-id", "spend_usd": 0.1,

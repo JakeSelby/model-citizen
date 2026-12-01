@@ -1,4 +1,5 @@
 """Studio replay sampling, matched draft comparisons and the engine's own analysis (AH-S324)."""
+import contextlib
 import json
 import subprocess
 import sys
@@ -165,6 +166,19 @@ class DraftComparisonTests(unittest.TestCase):
         for other in (request(repetitions=6), request(tasks=("one",)), request(model="n")):
             self.assertNotEqual(replay.comparison_key(request()), replay.comparison_key(other))
 
+        def pack(digest, **extra):
+            return dict({"name": "pack", "version": "1", "commit": "c" * 40, "digest": digest,
+                         "source": "/packs/pack"}, **extra)
+
+        # Requests identical but for the pinned pack never share a key.
+        first, second = request(pack=pack("1" * 64)), request(pack=pack("2" * 64))
+        self.assertEqual(replay.comparison_key(first), replay.comparison_key(
+            request(pack=pack("1" * 64))))
+        self.assertNotEqual(replay.comparison_key(first), replay.comparison_key(second))
+        self.assertNotEqual(replay.comparison_key(first), replay.comparison_key(request()))
+        self.assertNotEqual(replay.comparison_key(first), replay.comparison_key(
+            request(pack=pack("1" * 64, set="smoke"))))
+
 
 class EngineAnalysisParityTests(unittest.TestCase):
     """The Studio's analysis is the CLI's `summarise --json` output, value for value."""
@@ -220,6 +234,43 @@ class EngineAnalysisParityTests(unittest.TestCase):
         self.assertIn("/api/runs/replay/result", routes)
         server.REPLAY_RESULT.validate({"schema_version": 1, "run": {"run_id": "r", "status": "succeeded"},
                                        "progress": [], "result": {"analysis": [], "comparisons": []}})
+        selected = request()
+        analysis = [{"target": 1, "result": {"ratio": 0.5}}, {"target": 2, "error": "refused"}]
+        summary = {"targets": [item.as_dict() for item in selected.targets], "table": [],
+                   "spend_usd": 0.0, "reported_spend_usd": 0.0, "spend_cap_usd": "200",
+                   "stopped_at_cap": False}
+        with tempfile.TemporaryDirectory() as tmp:
+            run_root = Path(tmp).resolve() / "run"
+            (run_root / "replay").mkdir(parents=True)
+            (run_root / "replay" / replay.SUMMARY_NAME).write_text("{}", encoding="utf-8")
+            (run_root / "replay" / replay.ANALYSIS_NAME).write_text(json.dumps(analysis),
+                                                                    encoding="utf-8")
+            supervisor = mock.Mock()
+            supervisor.show.return_value = {"run_id": "r", "suite_id": "live-replay",
+                                            "status": "succeeded"}
+            supervisor.lock.return_value = contextlib.nullcontext()
+            supervisor._read.return_value = {"parameters": {
+                "request_json": json.dumps(selected.as_dict(), sort_keys=True)}}
+            supervisor._run_path.return_value = run_root / "run.json"
+            handler = mock.Mock(request_json={"run_id": "r"})
+            handler.server.run_supervisor = supervisor
+            handler.server.repo_root = REPO
+            handler.server.mutations.call.side_effect = lambda callback: callback()
+            route = next(item for item in server.ROUTES.entries
+                         if item.path == "/api/runs/replay/result")
+            with mock.patch.object(replay, "read_summary", return_value=summary), \
+                    mock.patch.object(replay, "index_native_rows"), \
+                    mock.patch.object(drafts, "read_config", return_value={
+                        "draft": {"revision": "b" * 40}, "config": {}}):
+                server._replay_result(handler, route)
+        handler._error.assert_not_called()
+        code, payload = handler._json.call_args[0]
+        self.assertEqual(code, 200)
+        self.assertEqual(payload["result"]["analysis"], analysis)
+        self.assertIsNone(payload["result"]["analysis_error"])
+        self.assertEqual([(item["draft"], item["revision"], item["stale"])
+                          for item in payload["result"]["comparisons"]],
+                         [("cost-pass", "b" * 40, False)])
 
 
 if __name__ == "__main__":
