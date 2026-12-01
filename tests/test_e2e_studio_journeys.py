@@ -44,10 +44,18 @@ def _selected_tab(title: str) -> str:
 
 class StudioJourneys(support.StudioE2E):
     def tearDown(self):
-        if hasattr(self, "devtools"):
-            self.assert_no_network()
-        self.assert_no_model_calls()
+        # Both seals run even when the first fails, so neither hides the other.
+        failures = []
+        seals = ([self.assert_no_network] if hasattr(self, "devtools") else []) \
+            + [self.assert_no_model_calls]
+        for seal in seals:
+            try:
+                seal()
+            except AssertionError as failure:
+                failures.append(str(failure))
         super().tearDown()
+        if failures:
+            raise AssertionError("\n".join(failures))
 
     def prepare_home(self):
         if self._testMethodName == "test_sources_drill_down_to_a_module_layer":
