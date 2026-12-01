@@ -496,6 +496,8 @@ class SettingsValidationTests(unittest.TestCase):
         self.assertIn("telemetry.headers_file", [error["path"] for error in result["errors"]])
         self.assertEqual(result["preview"]["telemetry.headers_file"], {"configured": True})
         self.assertNotIn(marker, json.dumps(result))
+        # json.dumps escapes the line break, so look for the reference's unique suffix too.
+        self.assertNotIn("not-a-real-secret", json.dumps(result))
 
     def test_available_integration_runs_describe_health_check_without_echoing_failures(self):
         marker = "not-a-real-adapter-secret"
