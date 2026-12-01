@@ -199,6 +199,38 @@ def snapshot(home: Path, *, days: int = 30, now: Optional[dt.datetime] = None) -
     return {"sessions": found, "indexing": bool(pending) or warming(home), "pending": pending}
 
 
+def recent(sessions: Iterable[Mapping[str, Any]], *, days: int,
+           now: Optional[dt.datetime] = None) -> List[Dict[str, Any]]:
+    """Each session trimmed to the calls stamped inside the last `days`, its `calls`, `cost`,
+    `cost_complete`, `over_warn` and `over_limit` recomputed from those calls as `_finish` derives
+    them; a session with no such call is dropped, and so is a call with no readable time.
+
+    `snapshot` picks a transcript by when its file last changed, so one can still hold calls from
+    long before the window; its whole-session totals would count them.
+    """
+    cutoff = _cutoff(days, now)
+    out = []
+    for session in sessions:
+        kept = []
+        for call in session.get("calls") or ():
+            at = periods.parse_ts(call.get("ts"))
+            if at is not None and at >= cutoff:
+                kept.append(call)
+        if not kept:
+            continue
+        contexts = [int(c.get("context_tokens") or 0) for c in kept if not c.get("sidechain")]
+        priced = [c["cost"] for c in kept if c.get("cost") is not None]
+        trimmed = dict(session)
+        trimmed.update({
+            "calls": kept,
+            "cost": round(sum(priced), 6) if priced else None, "cost_complete": len(priced) == len(kept),
+            "over_warn": sum(1 for c in contexts if c > CONTEXT_WARN),
+            "over_limit": sum(1 for c in contexts if c > CONTEXT_LIMIT),
+        })
+        out.append(trimmed)
+    return out
+
+
 def warm(home: Path, *, days: int = 30, now: Optional[dt.datetime] = None) -> bool:
     """Index the window on a daemon thread, one per home at a time; True when one started."""
     name = str(Path(home))
