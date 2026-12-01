@@ -20,6 +20,7 @@ contain, is in docs/compatibility.md.
 import argparse
 import hashlib
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -155,12 +156,15 @@ def run_step(step, root=ROOT):
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
     env.update(step.get("env") or {})
     # A tracked step names the detached servers and process groups it starts, which leave this
-    # step's group; they are killed with it however the step ends.
-    tracker = None
+    # step's group; they are killed with it however the step ends. It gets a scope of its own,
+    # inside the supervisor's directory when there is one, so its cleanup never reaches this
+    # tier (named there for the supervisor) while the supervisor can still kill both.
+    parent = env.get(studio_lifecycle_acceptance.TRACK_ENV)
+    scope = None
     process = None
-    if step.get("track") and not env.get(studio_lifecycle_acceptance.TRACK_ENV):
-        tracker = tempfile.TemporaryDirectory(prefix="studio-processes-")
-        env[studio_lifecycle_acceptance.TRACK_ENV] = tracker.name
+    if step.get("track"):
+        scope = studio_lifecycle_acceptance.scope(parent)
+        env[studio_lifecycle_acceptance.TRACK_ENV] = scope
     try:
         try:
             process = subprocess.Popen([str(item) for item in step["argv"]], cwd=str(root), env=env,
@@ -191,13 +195,11 @@ def run_step(step, root=ROOT):
             return outcome(step, "passed", seconds, "")
         return outcome(step, "failed", seconds, tail((err or "") + (out or ""), process.returncode))
     finally:
-        directory = env.get(studio_lifecycle_acceptance.TRACK_ENV)
-        if step.get("track"):
-            studio_lifecycle_acceptance.kill_tracked(directory)
-        elif directory and process is not None:
-            studio_lifecycle_acceptance.untrack(process.pid, directory)
-        if tracker is not None:
-            tracker.cleanup()
+        if scope is not None:
+            studio_lifecycle_acceptance.kill_tracked(scope)
+            shutil.rmtree(scope, ignore_errors=True)
+        elif parent and process is not None:
+            studio_lifecycle_acceptance.untrack(process.pid, parent)
 
 
 def names_in(names, plan):
