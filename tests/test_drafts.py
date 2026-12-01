@@ -557,8 +557,8 @@ class DraftTests(unittest.TestCase):
         self.assertNotEqual(saved["revision"], created["revision"])
 
     def test_create_failure_removes_worktree_branch_and_private_config(self):
-        secret = b'{"token":"not-a-real-secret-marker"}\n'
-        self.config.write_bytes(secret)
+        private_config = b'{"token":"not-a-real-secret-marker"}\n'
+        self.config.write_bytes(private_config)
         original = drafts._atomic_json
 
         def fail_state(path, value):
@@ -576,7 +576,7 @@ class DraftTests(unittest.TestCase):
         if admin.exists():
             for candidate in admin.rglob("*"):
                 if candidate.is_file():
-                    self.assertNotIn(secret, candidate.read_bytes())
+                    self.assertNotIn(private_config, candidate.read_bytes())
 
     def test_prunable_registered_worktree_does_not_break_valid_draft_lookup(self):
         created = self.create()
