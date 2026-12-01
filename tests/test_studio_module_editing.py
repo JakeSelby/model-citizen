@@ -722,6 +722,55 @@ class ModuleEditingTests(unittest.TestCase):
         self.assertEqual(len(broken), 1)
         self.assertIn("http://[broken", broken[0])
 
+    def test_markdown_code_span_closes_only_on_a_run_of_its_own_length(self):
+        harness = selection._harness_module(ROOT)
+        text = "``a ``` ` [x](missing.md) ``\n"
+        self.assertEqual(list(harness._markdown_links(text)), [])
+        self.assertEqual([d for _n, _s, d in harness._markdown_links("``a `` [x](missing.md)\n")],
+                         ["missing.md"])
+
+    def test_markdown_reference_definition_inside_a_block_quote_resolves(self):
+        harness = selection._harness_module(ROOT)
+        text = "> [guide][ref]\n>\n> [ref]: missing.md\n"
+        self.assertEqual(list(harness._markdown_links(text)), [(1, "missing.md", "missing.md")])
+
+    def test_markdown_scan_continues_past_an_unmatched_opening_bracket(self):
+        harness = selection._harness_module(ROOT)
+        text = "An [ unmatched opener.\n\nThen [guide](missing.md).\n"
+        self.assertEqual(list(harness._markdown_links(text)), [(3, "missing.md", "missing.md")])
+
+    def test_markdown_unterminated_inline_link_is_literal_text(self):
+        harness = selection._harness_module(ROOT)
+        for text in ("[example](missing.md", "[example](<missing.md", "[example](missing.md \"t\""):
+            self.assertEqual(list(harness._markdown_links(text)), [], text)
+        self.assertEqual([d for _n, _s, d in harness._markdown_links("[a](m.md 'title' )")], ["m.md"])
+        for unterminated in ("[a](" * 10000, "[a](<" * 8000, "[a](b (" * 6000, "[" * 40000):
+            started = time.monotonic()
+            self.assertEqual(list(harness._markdown_links(unterminated)), [])
+            self.assertLess(time.monotonic() - started, 2.0)
+
+    def test_a_link_into_a_symlink_loop_is_reported_broken_and_lint_continues(self):
+        harness = selection._harness_module(ROOT)
+        original = Path.resolve
+
+        def resolve(path, *args, **kwargs):
+            # Python 3.9 to 3.12 raise this for a loop; later versions return the path.
+            if path.name == "loop.md":
+                raise RuntimeError("Symlink loop from %r" % str(path))
+            return original(path, *args, **kwargs)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "rules" / "sample.md"
+            source.parent.mkdir()
+            (source.parent / "loop.md").symlink_to(source.parent / "loop.md")
+            source.write_text("[loop](loop.md) and [missing](missing.md).\n", encoding="utf-8")
+            with mock.patch.object(Path, "resolve", resolve):
+                findings = harness.lint_files(root, [source], terms=([], []))
+        broken = [finding for finding in findings if "broken local link" in finding]
+        self.assertEqual(broken, ["rules/sample.md:1: broken local link loop.md",
+                                  "rules/sample.md:1: broken local link missing.md"])
+
     def test_configured_draft_root_uses_the_public_authored_cap_measurement(self):
         harness = selection._harness_module(ROOT)
         with tempfile.TemporaryDirectory() as temporary:

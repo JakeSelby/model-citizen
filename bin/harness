@@ -55,6 +55,7 @@ guidance, and reports drift. Python 3.9+ with a bundled style-preserving TOML pa
 from __future__ import annotations
 
 import argparse
+import bisect
 import contextlib
 import hashlib
 import io
@@ -2825,9 +2826,21 @@ def _markdown_links(text: str) -> Iterable[Tuple[int, str, str]]:
         width = 1
         while cursor + width < len(clean) and clean[cursor + width] == "`":
             width += 1
-        closing = clean.find("`" * width, cursor + width)
+        # Only a run of exactly the opener's length closes it; longer or shorter runs are content.
+        closing = cursor + width
+        while True:
+            closing = clean.find("`", closing)
+            if closing < 0:
+                break
+            run = closing
+            while run < len(clean) and clean[run] == "`":
+                run += 1
+            if run - closing == width:
+                break
+            closing = run
         if closing < 0:
-            break
+            cursor += width
+            continue
         for index in range(cursor, closing + width):
             if masked[index] != "\n":
                 masked[index] = " "
@@ -2839,11 +2852,31 @@ def _markdown_links(text: str) -> Iterable[Tuple[int, str, str]]:
     definition = re.compile(
         r"(?m)^ {0,3}\[([^\]\n]+)\]:[ \t]*(?:\n[ \t]+)?(<(?:\\[\s\S]|[^>\\])+>|(?:\\.|\\$|[^\s\\])+)",
     )
-    for match in definition.finditer(clean):
+    # Definitions are matched on each line's content inside its block quote or list item, and
+    # their ranges mapped back to the original offsets.
+    contained_parts: List[str] = []
+    line_starts: List[Tuple[int, int, int]] = []
+    contained_offset = clean_offset = 0
+    for line in clean.splitlines(keepends=True):
+        content = container_content(line)
+        prefix = len(line) - len(content)
+        line_starts.append((contained_offset, clean_offset, prefix))
+        contained_parts.append(content)
+        contained_offset += len(content)
+        clean_offset += len(line)
+    contained = "".join(contained_parts)
+    contained_starts = [start for start, _clean, _prefix in line_starts]
+
+    def to_clean(position: int) -> int:
+        row = max(bisect.bisect_right(contained_starts, position) - 1, 0)
+        start, original, prefix = line_starts[row]
+        return original + prefix + position - start
+
+    for match in definition.finditer(contained):
         label = " ".join(match.group(1).split()).casefold()
         value = match.group(2)
         definitions.setdefault(label, value[1:-1] if value.startswith("<") else value)
-        definition_ranges.append((match.start(), match.end()))
+        definition_ranges.append((to_clean(match.start()), to_clean(match.end() - 1) + 1))
     masked = list(clean)
     for start, end in definition_ranges:
         for position in range(start, end):
@@ -2859,20 +2892,44 @@ def _markdown_links(text: str) -> Iterable[Tuple[int, str, str]]:
             position -= 1
         return bool(count % 2)
 
+    # One pass pairs every bracket and parenthesis, so the scan stays linear when it skips an
+    # unmatched opener or abandons an unterminated link.
+    bracket_pairs: Dict[int, int] = {}
+    paren_pairs: Dict[int, int] = {}
+    openers: List[int] = []
+    parens: List[int] = []
+    scan = 0
+    while scan < len(clean):
+        if clean[scan] == "\\":
+            scan += 2
+            continue
+        if clean[scan] == "[":
+            openers.append(scan)
+        elif clean[scan] == "]" and openers:
+            bracket_pairs[openers.pop()] = scan
+        elif clean[scan] == "(":
+            parens.append(scan)
+        elif clean[scan] == ")" and parens:
+            paren_pairs[parens.pop()] = scan
+        scan += 1
+    exhausted: Dict[str, int] = {}
+
+    def next_unescaped(char: str, position: int) -> int:
+        """The next unescaped `char` at or after `position`, or the text's length."""
+        if position >= exhausted.get(char, len(clean) + 1):
+            return len(clean)
+        found = position
+        while True:
+            found = clean.find(char, found)
+            if found < 0:
+                exhausted[char] = min(position, exhausted.get(char, position))
+                return len(clean)
+            if not escaped(found):
+                return found
+            found += 1
+
     def close_bracket(opening: int) -> int:
-        depth, position = 1, opening + 1
-        while position < len(clean):
-            if clean[position] == "\\":
-                position += 2
-                continue
-            if clean[position] == "[":
-                depth += 1
-            elif clean[position] == "]":
-                depth -= 1
-                if depth == 0:
-                    return position
-            position += 1
-        return -1
+        return bracket_pairs.get(opening, -1)
 
     index = 0
     while index < len(clean):
@@ -2884,7 +2941,8 @@ def _markdown_links(text: str) -> Iterable[Tuple[int, str, str]]:
             continue
         closing = close_bracket(opening)
         if closing < 0:
-            return
+            index = opening + 1
+            continue
         if opening and clean[opening - 1] == "!":
             position = closing + 1
             if position < len(clean) and clean[position] == "[":
@@ -2918,26 +2976,36 @@ def _markdown_links(text: str) -> Iterable[Tuple[int, str, str]]:
             if position < len(clean) and clean[position] == "<":
                 position += 1
                 start = position
-                while position < len(clean) and (clean[position] != ">" or escaped(position)):
-                    position += 1
+                position = next_unescaped(">", position)
                 destination, end = clean[start:position], position + 1
             else:
-                depth = 0
                 while position < len(clean):
                     char = clean[position]
                     if char == "\\" and position + 1 < len(clean):
                         position += 2
                         continue
                     if char == "(":
-                        depth += 1
-                    elif char == ")":
-                        if depth == 0:
-                            break
-                        depth -= 1
-                    elif char.isspace() and depth == 0:
+                        # A nested pair is skipped whole; an unclosed one runs to the end.
+                        position = paren_pairs.get(position, len(clean) - 1) + 1
+                        continue
+                    if char == ")" or char.isspace():
                         break
                     position += 1
                 destination, end = clean[start:position], position
+            # Only a complete link counts: an optional title, then the closing parenthesis.
+            tail = end
+            while tail < len(clean) and clean[tail].isspace():
+                tail += 1
+            if tail < len(clean) and tail > end and clean[tail] in "\"'(":
+                closer = ")" if clean[tail] == "(" else clean[tail]
+                tail = next_unescaped(closer, tail + 1) + 1
+                while tail < len(clean) and clean[tail].isspace():
+                    tail += 1
+            if end <= len(clean) and tail < len(clean) and clean[tail] == ")":
+                end = tail + 1
+            else:
+                destination = definitions.get(" ".join(label.split()).casefold(), "")
+                end = closing + 1
         else:
             reference = " ".join(label.split()).casefold()
             if position < len(clean) and clean[position] == "[":
@@ -3026,7 +3094,12 @@ def lint_files(root: Path, files: List[Path], terms: Optional[Tuple[List[str], L
                 if "\x00" in local:
                     hits.append(f"{rel}:{n}: broken local link {target}")
                     continue
-                candidate = (path.parent / local).resolve()
+                try:
+                    candidate = (path.parent / local).resolve()
+                except (OSError, RuntimeError):
+                    # Before Python 3.13 a symlink loop raises RuntimeError here.
+                    hits.append(f"{rel}:{n}: broken local link {target}")
+                    continue
                 try:
                     candidate.relative_to(root.resolve())
                 except (OSError, ValueError):
@@ -3347,10 +3420,12 @@ def check_context_cap(root: Path, config: Optional[Dict[str, Any]] = None) -> Li
 
 
 def lint_staged(root: Path) -> List[str]:
-    out = subprocess.run(["git", "-C", str(root), "diff", "--cached", "--name-only", "--diff-filter=ACMR"],
+    # NUL-delimited and unquoted, so a path holding a space or a non-ASCII name stays whole.
+    out = subprocess.run(["git", "-C", str(root), "diff", "--cached", "--name-only", "-z",
+                          "--diff-filter=ACMR"],
                          capture_output=True, text=True, timeout=10)
-    files = [root / f for f in out.stdout.split()
-             if (root / f).is_file()
+    files = [root / f for f in out.stdout.split("\0")
+             if f and (root / f).is_file()
              and not any(f.startswith(prefix) for prefix in LINT_SKIP_PREFIXES)]
     return lint_files(root, files)
 
