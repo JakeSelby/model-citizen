@@ -1,6 +1,7 @@
 """Immutable Studio targets and their isolated built profiles."""
 import hashlib
 import concurrent.futures
+import contextlib
 import json
 import os
 import stat
@@ -326,10 +327,16 @@ except OSError:
         revision = git(REPO, "rev-parse", "HEAD")
         draft = {"name": "experiment", "revision": revision,
                  "actual_revision": revision}
+        # This test reads the draft's profile, not the isolation wrapper, so on Linux it runs the
+        # sync bare as built() does; test_linux_sync_uses_a_network_namespace_or_fails_closed
+        # owns the namespace.
+        bare = (mock.patch.object(targets, "_sync_command",
+                                  return_value=[sys.executable, "bin/harness", "sync"])
+                if sys.platform.startswith("linux") else contextlib.nullcontext())
         with mock.patch.dict(os.environ, {"HOME": str(live)}, clear=False), \
                 mock.patch.object(targets.drafts, "read_config",
                                   return_value={"draft": draft, "config": config}), \
-                mock.patch.object(targets.drafts, "find", return_value=(REPO, {})):
+                mock.patch.object(targets.drafts, "find", return_value=(REPO, {})), bare:
             result = targets.build(REPO, "draft", "experiment", self.root / "draft")
 
         self.assertEqual(tree_image(live), before)
