@@ -31,6 +31,7 @@ import json
 import math
 import re
 import sys
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Dict, Iterable, List, Mapping, Sequence
 
@@ -45,13 +46,31 @@ BUDGETS: Dict[str, float] = {
     "api.library_p95_ms": 100.0,
 }
 UNITS = {"bytes": "bytes", "ms": "ms"}
-ASSET = re.compile(r'(?:src|href)="(?:\./|/)?(assets/[^"]+\.(?:js|css))"')
+ASSET = re.compile(r"(?:\./|/)?(assets/[^\"'<>\s]+\.(?:js|css))")
+
+
+class _AssetReferences(HTMLParser):
+    """The `src` and `href` values naming a built asset, whatever quotes the markup uses."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.found: set = set()
+
+    def handle_starttag(self, tag, attrs) -> None:
+        for name, value in attrs:
+            if name in ("src", "href") and value:
+                match = ASSET.fullmatch(value)
+                if match:
+                    self.found.add(match.group(1))
 
 
 def bundle_sizes(dist: Path) -> Dict[str, int]:
     """Raw and gzip sizes of every script and style asset ``index.html`` loads."""
     index = (dist / "index.html").read_text(encoding="utf-8")
-    assets = sorted(set(ASSET.findall(index)))
+    parser = _AssetReferences()
+    parser.feed(index)
+    parser.close()
+    assets = sorted(parser.found)
     if not any(name.endswith(".js") for name in assets):
         raise ValueError("%s loads no script asset" % (dist / "index.html"))
     sizes = {"bundle.script_gzip_bytes": 0, "bundle.style_gzip_bytes": 0,
