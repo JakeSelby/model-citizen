@@ -618,6 +618,20 @@ class DraftConfigurationOperationTests(unittest.TestCase):
 
 
 class MutationExecutorTests(unittest.TestCase):
+    @staticmethod
+    def admission_spy(executor):
+        """An event set once the executor has queued a call, its admission boundary."""
+        admitted = threading.Event()
+        put = executor._queue.put
+
+        def record(work, *args, **kwargs):
+            put(work, *args, **kwargs)
+            if work is not None:
+                admitted.set()
+
+        executor._queue.put = record
+        return admitted
+
     def test_recovery_capable_read_and_save_routes_share_serial_execution(self):
         executor = MutationExecutor()
         entered = threading.Event()
@@ -632,7 +646,7 @@ class MutationExecutorTests(unittest.TestCase):
         def read(_root, _name):
             order.append("recovery-read-start")
             entered.set()
-            release.wait(1)
+            release.wait()
             order.append("recovery-read-end")
             return read_payload
 
@@ -649,23 +663,30 @@ class MutationExecutorTests(unittest.TestCase):
         save_handler.server.mutations = executor
         save_handler.request_json = {"draft": "test", "base_revision": "a" * 40,
                                      "idempotency_key": "save-1", "changes": {}}
+        threads = []
         with mock.patch.object(settings, "read", side_effect=read), \
                 mock.patch.object(settings, "save", side_effect=saved):
-            first = threading.Thread(target=server._configure_read, args=(
-                read_handler, server.ROUTES.resolve("POST", "/api/configure/read"),
-            ))
-            second = threading.Thread(target=server._configure_save, args=(
-                save_handler, server.ROUTES.resolve("POST", "/api/configure/save"),
-            ))
-            first.start()
-            self.assertTrue(entered.wait(1))
-            second.start()
-            self.assertEqual(order, ["recovery-read-start"])
-            release.set()
-            first.join(1)
-            second.join(1)
+            try:
+                threads.append(threading.Thread(target=server._configure_read, args=(
+                    read_handler, server.ROUTES.resolve("POST", "/api/configure/read"),
+                )))
+                threads[-1].start()
+                self.assertTrue(entered.wait(5))
+                admitted = self.admission_spy(executor)
+                threads.append(threading.Thread(target=server._configure_save, args=(
+                    save_handler, server.ROUTES.resolve("POST", "/api/configure/save"),
+                )))
+                threads[-1].start()
+                # The save has reached the executor while the read is held, and has not run.
+                self.assertTrue(admitted.wait(5))
+                self.assertEqual(order, ["recovery-read-start"])
+            finally:
+                release.set()
+                for thread in threads:
+                    thread.join(5)
+                executor.close()
+            self.assertFalse(any(thread.is_alive() for thread in threads))
         self.assertEqual(order, ["recovery-read-start", "recovery-read-end", "save"])
-        executor.close()
 
     def test_mutations_are_serialized_and_errors_return_to_the_caller(self):
         executor = MutationExecutor()
@@ -676,29 +697,31 @@ class MutationExecutorTests(unittest.TestCase):
         def first():
             order.append("first-start")
             entered.set()
-            release.wait(1)
+            release.wait()
             order.append("first-end")
 
-        first_thread = threading.Thread(target=lambda: executor.call(first))
-        first_thread.start()
-        self.assertTrue(entered.wait(1))
-        second_started = threading.Event()
-
-        def second():
-            second_started.set()
-            executor.call(lambda: order.append("second"))
-
-        second_thread = threading.Thread(target=second)
-        second_thread.start()
-        self.assertTrue(second_started.wait(1))
-        self.assertEqual(order, ["first-start"])
-        release.set()
-        first_thread.join(1)
-        second_thread.join(1)
-        self.assertEqual(order, ["first-start", "first-end", "second"])
-        with self.assertRaisesRegex(ValueError, "injected"):
-            executor.call(lambda: (_ for _ in ()).throw(ValueError("injected")))
-        executor.close()
+        threads = [threading.Thread(target=lambda: executor.call(first))]
+        try:
+            threads[0].start()
+            self.assertTrue(entered.wait(5))
+            admitted = self.admission_spy(executor)
+            threads.append(threading.Thread(
+                target=lambda: executor.call(lambda: order.append("second"))))
+            threads[1].start()
+            # The second call is queued while the first is held, and has not run.
+            self.assertTrue(admitted.wait(5))
+            self.assertEqual(order, ["first-start"])
+        finally:
+            release.set()
+            for thread in threads:
+                thread.join(5)
+        try:
+            self.assertFalse(any(thread.is_alive() for thread in threads))
+            self.assertEqual(order, ["first-start", "first-end", "second"])
+            with self.assertRaisesRegex(ValueError, "injected"):
+                executor.call(lambda: (_ for _ in ()).throw(ValueError("injected")))
+        finally:
+            executor.close()
 
     def test_closed_and_recursive_execution_are_refused(self):
         executor = MutationExecutor()
