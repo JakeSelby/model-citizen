@@ -488,7 +488,8 @@ def rollback(apply_id: str, operations: draft_apply.Operations, draft: str = "",
 def _outcome(status: str, code: str, message: str, public: Mapping[str, Any], **extra: Any) -> Dict[str, Any]:
     result = draft_apply._result(status, code, message, **extra)
     result["applied"] = False
-    result["review"] = dict(public, nothing_changed=status != "rolled-back")
+    # An `unrecorded` rollback restored everything; only its journal row is missing.
+    result["review"] = dict(public, nothing_changed=status not in ("rolled-back", "unrecorded"))
     return result
 
 

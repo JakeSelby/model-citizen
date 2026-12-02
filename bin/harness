@@ -4386,6 +4386,15 @@ def cmd_draft(args: argparse.Namespace) -> int:
         else:
             _draft_review_report(result)
         return 0 if result["can_apply"] else 1
+    if args.action == "recover" and args.complete and args.apply_id \
+            and not studio_apply.unfinished_applies(home()):
+        # A retried `--complete` whose intent a `completed` row already closed changes nothing,
+        # so it answers what was recorded without asking for a confirmation.
+        recorded = studio_apply.recorded_completion(home(), args.apply_id, args.revision)
+        if recorded is not None:
+            say(json.dumps(recorded, sort_keys=True) if args.json
+                else "draft recover: " + recorded["message"])
+            return 0
     if args.action in ("apply", "recover") or (args.action == "rollback" and not args.preview):
         early, reason = _draft_preflight(args, repo)
         if early is not None:
@@ -8387,8 +8396,9 @@ def build_parser() -> argparse.ArgumentParser:
     recover_ending.add_argument("--abandon", action="store_true",
                                 help="close the interrupted apply and keep its writes")
     recover_ending.add_argument("--complete", action="store_true",
-                                help="record an apply or rollback reported unrecorded as finished, "
-                                     "after checking every write it made still holds")
+                                help="record an interrupted apply or rollback whose changes all "
+                                     "landed (one reported unrecorded, say) as finished, after "
+                                     "checking every write it made still holds")
     recover_parser.add_argument("--draft", default="",
                                 help="refuse unless the interrupted apply is of this draft")
     recover_parser.add_argument("--apply-id", default="",

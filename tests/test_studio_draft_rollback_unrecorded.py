@@ -37,6 +37,7 @@ class UnrecordedRollbackTests(unittest.TestCase):
             self.assertEqual((result["status"], result["applied"], result["error_code"]),
                              ("unrecorded", False, "journal-unavailable"), result)
             self.assertIn("(disk full)", result["message"])
+            self.assertIs(result["review"]["nothing_changed"], False, result["review"])
             self.assertIn("citizen draft recover --complete", result["message"])
             self.assertFalse(home.dest.joinpath("rules", "greeting.md").exists())
             self.assertEqual([row["detail"]["outcome"] for row in recorded], ["unrecorded"])
@@ -72,6 +73,14 @@ class UnrecordedRollbackTests(unittest.TestCase):
             self.assertEqual({entry["apply_id"]: entry["status"] for entry in entries},
                              {apply_id: "completed", result["apply_id"]: "completed"})
             self.assertEqual(draft_rollback._in_effect(entries), [])
+            # Retried after it was recorded, it answers that recorded rollback and writes nothing.
+            rows = len(self.journal(home))
+            again = draft_apply.recover(self.operations(home, lambda dry: base.SETTLED),
+                                        complete=True, home=home.path,
+                                        expected_apply_id=result["apply_id"])
+            self.assertEqual((again["status"], again["restored"]), ("rolled-back", True), again)
+            self.assertIn("already recorded", again["message"])
+            self.assertEqual(len(self.journal(home)), rows)
             self.assertEqual(json.loads(rolled_back)["primitive_roots"], [])
 
 

@@ -9,12 +9,15 @@ import contextlib
 import io
 import json
 import os
+import tempfile
 import unittest
+import uuid
 from unittest import mock
 
 import test_studio_draft_apply as base
 from test_harness import harness
 
+from harness_core import reconcile
 from harness_core.studio import apply as draft_apply
 from harness_core.studio import rollback as draft_rollback
 
@@ -47,6 +50,8 @@ class UnrecordedApplyTests(unittest.TestCase):
                                        self._operations(home, lambda dry: SETTLED), home=home.path)
         self.assertEqual((result["status"], result["error_code"]),
                          ("unrecorded", "journal-unavailable"), result)
+        # Every write is live, so the review must not say nothing was applied.
+        self.assertIs(result["review"]["nothing_applied"], False, result["review"])
         return result
 
     def _complete(self, home, intent, record=None, **bound):
@@ -143,6 +148,132 @@ class UnrecordedApplyTests(unittest.TestCase):
             self.assertEqual((done.returncode, completed["status"]), (0, "applied"),
                              completed["message"])
             self.assertEqual(draft_apply.unfinished_applies(home.path), [])
+
+            # Retried after it was recorded, it answers that outcome; unbound, nothing is open.
+            again = home.cli("draft", "recover", "--complete", "--apply-id", result["apply_id"],
+                             "--json")
+            repeated = json.loads(again.stdout)
+            self.assertEqual((again.returncode, repeated["status"]), (0, "applied"), again.stdout)
+            self.assertIn("already recorded", repeated["message"])
+            unbound = home.cli("draft", "recover", "--complete", "--json")
+            self.assertEqual((unbound.returncode, json.loads(unbound.stdout)["error_code"]),
+                             (1, "nothing-to-recover"), unbound.stdout)
+
+
+class CompleteVerificationTests(unittest.TestCase):
+    """`_complete` against journalled intents, with no draft: what it checks and what it runs."""
+
+    def setUp(self):
+        config = json.loads((base.ROOT / "config.example.json").read_text(encoding="utf-8"))
+        config["primitive_roots"] = []
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.home = base.Home(temporary.name, "home", config)
+        self.calls = []
+
+    def _operations(self, sync_outcome=SETTLED):
+        def sync(dry):
+            self.calls.append("sync")
+            return sync_outcome
+
+        def doctor():
+            self.calls.append("doctor")
+            return []
+
+        return draft_apply.Operations(
+            lock=lambda holder: reconcile.lock(self.home.state, holder=holder),
+            config_lock=lambda holder: reconcile.lock(self.home.config.parent, holder=holder),
+            config_set=lambda key, value: None, config_unset=lambda key: None,
+            sync=sync, doctor=doctor, record=lambda row: None)
+
+    def _intent(self, **fields):
+        intent = dict({"apply_id": uuid.uuid4().hex, "draft": "tuning", "revision": "b" * 40,
+                       "phase": "intent", "ts": draft_apply._now(),
+                       "destination": str(self.home.dest),
+                       "config": [{"key": "unset_by_apply", "action": "unset"}],
+                       "files": [{"path": "rules/deleted.md", "action": "delete",
+                                  "applied_sha256": None}]}, **fields)
+        draft_apply._journal(self.home.path, intent)
+        return intent
+
+    def _rows(self):
+        return draft_apply.journal_path(self.home.path).read_text(encoding="utf-8").splitlines()
+
+    def _complete(self, intent, sync_outcome=SETTLED, **options):
+        options.setdefault("complete", True)
+        return draft_apply.recover(self._operations(sync_outcome), home=self.home.path,
+                                   expected_apply_id=intent["apply_id"],
+                                   expected_revision=intent["revision"], **options)
+
+    def test_an_unset_key_and_a_deleted_file_that_stay_gone_complete(self):
+        intent = self._intent()
+        result = self._complete(intent)
+        self.assertEqual((result["status"], result["error_code"]), ("applied", ""), result["message"])
+        self.assertEqual(draft_apply.unfinished_applies(self.home.path), [])
+        self.assertEqual(self.calls, ["sync", "doctor"])
+
+        # A retry bound to it answers the recorded outcome and writes nothing more.
+        rows = self._rows()
+        again = self._complete(intent)
+        self.assertEqual((again["status"], again["apply_id"]), ("applied", intent["apply_id"]))
+        self.assertIn("already recorded", again["message"])
+        self.assertEqual(self._rows(), rows)
+        self.assertEqual(self.calls, ["sync", "doctor"])
+        unbound = draft_apply.recover(self._operations(), complete=True, home=self.home.path)
+        self.assertEqual(unbound["error_code"], "nothing-to-recover", unbound)
+
+    def test_a_key_set_again_or_a_file_recreated_is_refused_without_a_sync(self):
+        live = json.loads(self.home.config.read_text(encoding="utf-8"))
+        live["unset_by_apply"] = "back"
+        self.home.config.write_text(json.dumps(live) + "\n", encoding="utf-8")
+        intent = self._intent()
+        rows = self._rows()
+        result = self._complete(intent)
+        self.assertEqual((result["status"], result["error_code"]),
+                         ("refused", "not-fully-applied"), result)
+        self.assertIn("configuration key unset_by_apply", result["message"])
+        del live["unset_by_apply"]
+        self.home.config.write_text(json.dumps(live) + "\n", encoding="utf-8")
+        recreated = self.home.dest / "rules" / "deleted.md"
+        recreated.parent.mkdir(parents=True, exist_ok=True)
+        recreated.write_text("back\n", encoding="utf-8")
+        result = self._complete(intent)
+        self.assertEqual(result["error_code"], "not-fully-applied", result)
+        self.assertIn("deleted.md", result["message"])
+        self.assertEqual(self._rows(), rows)
+        self.assertEqual(self.calls, [])
+
+    def test_a_rollback_intent_that_does_not_hold_is_refused(self):
+        intent = self._intent(kind="rollback", reverses="c" * 32, files=[], config=[
+            {"key": "primitive_roots", "action": "set", "applied": ["/restored/root"]}])
+        rows = self._rows()
+        result = self._complete(intent)
+        self.assertEqual((result["status"], result["error_code"]),
+                         ("refused", "not-fully-applied"), result)
+        self.assertIn("rollback of draft tuning", result["message"])
+        self.assertEqual(self._rows(), rows)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(len(draft_apply.unfinished_applies(self.home.path)), 1)
+
+    def test_a_sync_failure_leaves_the_intent_open_and_writes_no_row(self):
+        intent = self._intent()
+        rows = self._rows()
+        result = self._complete(intent, sync_outcome={"code": 1, "attention": [], "refused": True})
+        self.assertEqual((result["status"], result["error_code"]), ("failed", "sync-refused"), result)
+        self.assertEqual(self._rows(), rows)
+        self.assertEqual([row["apply_id"] for row in draft_apply.unfinished_applies(self.home.path)],
+                         [intent["apply_id"]])
+        self.assertEqual(self.calls, ["sync"])
+
+    def test_abandon_and_complete_together_are_refused_in_code(self):
+        intent = self._intent()
+        rows = self._rows()
+        result = self._complete(intent, abandon=True)
+        self.assertEqual((result["status"], result["error_code"]),
+                         ("refused", "invalid-request"), result)
+        self.assertEqual(self._rows(), rows)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(len(draft_apply.unfinished_applies(self.home.path)), 1)
 
 
 if __name__ == "__main__":

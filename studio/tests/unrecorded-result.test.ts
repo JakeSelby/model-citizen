@@ -3,7 +3,7 @@ import test from "node:test";
 
 import { changedLive, resultHeadline, type ApplyResult } from "../src/configure/applyModel.ts";
 import {
-  noticeHeadline, noticeTone, restoredChanges, rollbackHeadline, rollbackNotice, type RollbackResult,
+  noticeHeadline, noticeTone, restoredChanges, rollbackHeadline, rollbackLanded, rollbackNotice, type RollbackResult,
 } from "../src/activity/rollbackModel.ts";
 
 const message = "the apply of draft tuning wrote everything and sync and the doctor checks ran, but the apply "
@@ -46,4 +46,11 @@ test("an unrecorded rollback warns, names the command and lists what it restored
   const restored = restoredChanges(notice);
   assert.deepEqual(restored.keys.map((row) => row.key), ["primitive_roots"]);
   assert.deepEqual(restored.files.map((row) => row.path), ["rules/greeting.md"]);
+});
+
+test("an unrecorded rollback landed, so the panel clears its preview and refreshes Activity", () => {
+  assert.equal(rollbackLanded(rollbackResult()), true);
+  assert.equal(rollbackLanded({ ...rollbackResult(), status: "rolled-back" }), true);
+  assert.equal(rollbackLanded({ ...rollbackResult(), status: "refused" }), false);
+  assert.equal(rollbackLanded({ ...rollbackResult(), status: "failed" }), false);
 });

@@ -97,6 +97,11 @@ export function noticeHeadline(notice: RollbackNotice): string {
   return notice.result ? rollbackHeadline(notice.result) : `Rollback did not complete. ${notice.error}`;
 }
 
+/** Whether a rollback restored the live state: rolled back, or `unrecorded` (restored, its journal row missing). */
+export function rollbackLanded(result: RollbackResult): boolean {
+  return result.status === "rolled-back" || result.status === "unrecorded";
+}
+
 export function noticeTone(notice: RollbackNotice): "success" | "warning" | "danger" {
   if (notice.result?.status === "unrecorded") return "warning";
   if (notice.result?.status !== "rolled-back") return "danger";

@@ -1024,7 +1024,8 @@ def _result(status: str, code: str, message: str, planned: Optional[Mapping[str,
     payload = {
         "schema_version": SCHEMA_VERSION, "status": status, "applied": status == "applied",
         "error_code": code, "message": message, "holder": "", "apply_id": "",
-        "review": dict(_public(planned), nothing_applied=status != "applied")
+        # An `unrecorded` apply wrote everything; only its journal row is missing.
+        "review": dict(_public(planned), nothing_applied=status not in ("applied", "unrecorded"))
         if planned is not None else {},
         "doctor": {"status": "skipped", "checks": []}, "restored": False, "log": [],
     }
@@ -1466,6 +1467,35 @@ def _complete(home: Path, intent: Dict[str, Any], operations: Operations, log: L
         "doctor checks ran" % what), apply_id=apply_id, doctor=doctor, log=log[-MAX_LOG_LINES:])
 
 
+def recorded_completion(home: Path, apply_id: str,
+                        revision: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """The outcome a `completed` row already records for `apply_id`, else None.
+
+    A `--complete` whose answer was lost, retried with nothing open, finds its intent closed; it
+    reports what was recorded rather than `nothing-to-recover`. `revision`, when given, must match
+    the row's too. With another intent open, the binding refuses it as `recovery-changed` instead.
+    """
+    path = journal_path(home)
+    if not apply_id or not path.is_file():
+        return None
+    done = None
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and row.get("apply_id") == apply_id and row.get("phase") == "completed":
+            done = row
+    if done is None or (revision is not None and str(done.get("revision") or "") != revision):
+        return None
+    what = interrupted_what(done)
+    if done.get("kind") == "rollback":
+        return _result("rolled-back", "", "the %s was already recorded as finished; nothing was "
+                       "changed" % what, apply_id=apply_id, restored=True)
+    return _result("applied", "", "the %s was already recorded as finished; nothing was changed"
+                   % what, apply_id=apply_id)
+
+
 def recover(operations: Operations, abandon: bool = False, draft: str = "", actor: str = "citizen",
             home: Optional[Path] = None, log: Optional[List[str]] = None,
             expected_apply_id: Optional[str] = None,
@@ -1480,6 +1510,9 @@ def recover(operations: Operations, abandon: bool = False, draft: str = "", acto
     `expected_apply_id` and `expected_revision`, when given, must name the intent open under the
     locks, so a different interrupted apply is never restored on another one's confirmation.
     """
+    if abandon and complete:
+        return _result("refused", "invalid-request",
+                       "abandon and complete are exclusive; choose one. Nothing was changed")
     home = home_dir() if home is None else Path(home)
     log = [] if log is None else log
     holder = "citizen draft recover%s" % (" from Studio" if actor == "studio" else "")
@@ -1492,6 +1525,10 @@ def recover(operations: Operations, abandon: bool = False, draft: str = "", acto
             return _result("refused", "busy", text + "; nothing was changed",
                            holder=text.partition(": ")[2])
         open_intents = unfinished_applies(home)
+        if not open_intents and complete and expected_apply_id:
+            recorded = recorded_completion(home, expected_apply_id, expected_revision)
+            if recorded is not None:
+                return recorded
         if not open_intents:
             return _result("refused", "nothing-to-recover", "no interrupted apply is open")
         intent = open_intents[-1]
