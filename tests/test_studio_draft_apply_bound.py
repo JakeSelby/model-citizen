@@ -146,6 +146,24 @@ class BoundRequestTests(unittest.TestCase):
         self.assertEqual((refused["error_code"], refused["apply_id"]), ("recovery-changed", ""))
         self.assertIn("none is open now", refused["message"])
 
+    def test_an_intent_recorded_without_a_revision_binds_by_an_empty_one(self):
+        unrevised = {"apply_id": "a" * 32, "draft": "tuning"}
+        self.assertIsNone(draft_apply._recovery_changed(unrevised, "a" * 32, "", "changed"))
+        refused = draft_apply._recovery_changed(dict(unrevised, revision="b" * 40), "a" * 32, "",
+                                                "changed")
+        self.assertEqual(refused["error_code"], "recovery-changed")
+        self.assertIsNotNone(draft_apply._recovery_changed(unrevised, None, "b" * 40, "changed"))
+
+    def test_a_revision_mismatch_says_the_revision_changed(self):
+        intent = {"apply_id": "a" * 32, "revision": "b" * 40, "draft": "tuning"}
+        refused = draft_apply._recovery_changed(intent, "a" * 32, "f" * 40, "changed")
+        self.assertIn("revision " + "f" * 40, refused["message"])
+        self.assertIn("it is of revision " + "b" * 40 + " now", refused["message"])
+        self.assertNotIn("no interrupted apply", refused["message"])
+        refused = draft_apply._recovery_changed(intent, None, "f" * 40, "changed")
+        self.assertIn("an interrupted apply of revision " + "f" * 40, refused["message"])
+        self.assertNotIn("no interrupted apply", refused["message"])
+
     def test_the_recover_route_forwards_the_intent_as_flags(self):
         completed = subprocess.CompletedProcess([], 0, stdout='{"status": "x"}\n', stderr="")
         with mock.patch.object(server.subprocess, "run", return_value=completed) as run:
@@ -153,6 +171,11 @@ class BoundRequestTests(unittest.TestCase):
         self.assertEqual(run.call_args[0][0][3:], [
             "draft", "recover", "--draft", "older", "--apply-id=" + "a" * 32,
             "--revision=" + "b" * 40, "--via-studio", "--json", "--abandon"])
+        with mock.patch.object(server.subprocess, "run", return_value=completed) as run:
+            server._run_draft_recover(base.ROOT, "restore", "older", "a" * 32, "")
+        self.assertEqual(run.call_args[0][0][3:], [
+            "draft", "recover", "--draft", "older", "--apply-id=" + "a" * 32, "--revision=",
+            "--via-studio", "--json"])
 
     def test_the_interrupted_offer_carries_the_apply_id_and_revision(self):
         offer = draft_apply._interrupted_offer({"apply_id": "a" * 32, "revision": "b" * 40,

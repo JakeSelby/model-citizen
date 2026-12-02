@@ -4301,7 +4301,7 @@ def _draft_preflight(args: argparse.Namespace,
                                     "no interrupted apply is open"), ""
     intent = open_intents[-1]
     # `--apply-id` and `--revision` are what the person saw in the Studio; bind them, else this.
-    changed = studio_apply._recovery_changed(intent, args.apply_id or None, args.revision or None,
+    changed = studio_apply._recovery_changed(intent, args.apply_id or None, args.revision,
                                              "changed")
     if changed is not None:
         return changed, ""
@@ -4440,7 +4440,7 @@ def cmd_draft(args: argparse.Namespace) -> int:
         return 0 if result["status"] == "rolled-back" else (2 if result["status"] == "failed" else 1)
     if args.action == "recover":
         log = []
-        bound = getattr(args, "bound_intent", None) or (args.apply_id or None, args.revision or None)
+        bound = getattr(args, "bound_intent", None) or (args.apply_id or None, args.revision)
         result = studio_apply.recover(_draft_apply_operations(log), abandon=args.abandon,
                                       draft=args.draft or "",
                                       actor="studio" if args.via_studio else "citizen",
@@ -8384,9 +8384,9 @@ def build_parser() -> argparse.ArgumentParser:
                                 help="refuse unless the interrupted apply is of this draft")
     recover_parser.add_argument("--apply-id", default="",
                                 help="refuse unless the open interrupted apply has this id")
-    recover_parser.add_argument("--revision", default="",
+    recover_parser.add_argument("--revision", default=None,
                                 help="refuse unless the open interrupted apply is of this draft "
-                                     "revision")
+                                     "revision; empty for one recorded without a revision")
     recover_parser.add_argument("--via-studio", action="store_true", help=argparse.SUPPRESS)
     recover_parser.add_argument("--json", action="store_true")
     recover_parser.set_defaults(func=cmd_draft)

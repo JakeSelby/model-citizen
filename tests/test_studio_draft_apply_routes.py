@@ -84,14 +84,22 @@ class DraftApplyRouteTests(StudioSecurityFixture):
                                   dict(VALID["/api/configure/apply"], confirm="something-else"), **trusted)
         self.assertEqual(status, 400)
         self.assertEqual(json.loads(body)["error"], "confirmation_required")
-        # Recover names the interrupted apply the review showed: both fields, both non-empty.
+        # Recover names the interrupted apply the review showed. A page without those fields is
+        # older than the server and is told to reload; an empty apply id is malformed, while an
+        # empty revision names an intent recorded without one.
         recover = VALID["/api/configure/apply/recover"]
         for field in ("apply_id", "revision"):
             with self.subTest(missing=field):
                 trimmed = {key: value for key, value in recover.items() if key != field}
-                self.assertEqual(self._post("/api/configure/apply/recover", trimmed, **trusted)[0], 400)
-                self.assertEqual(self._post("/api/configure/apply/recover", dict(recover, **{field: ""}),
-                                            **trusted)[0], 400)
+                status, body = self._post("/api/configure/apply/recover", trimmed, **trusted)
+                self.assertEqual(status, 400, body)
+                self.assertEqual(json.loads(body)["error"], "reload_required", body)
+                self.assertIn("reload", json.loads(body)["reason"])
+        status, body = self._post("/api/configure/apply/recover", dict(recover, apply_id=""), **trusted)
+        self.assertEqual((status, json.loads(body)["error"]), (400, "invalid_request"), body)
+        status, body = self._post("/api/configure/apply/recover", dict(recover, revision=""), **trusted)
+        self.assertEqual(status, 200, body)
+        self.assertEqual(json.loads(body)["error_code"], "nothing-to-recover", body)
 
     def test_recover_refuses_an_interrupted_apply_other_than_the_one_shown(self):
         presence_support.serve_as_present(self)
@@ -122,6 +130,22 @@ class DraftApplyRouteTests(StudioSecurityFixture):
         self.assertEqual(json.loads(body)["status"], "abandoned", body)
         self.assertEqual([row["apply_id"] for row in draft_apply.unfinished_applies(self.home)],
                          [shown["apply_id"]])
+
+    def test_recover_reaches_an_interrupted_apply_recorded_without_a_revision(self):
+        presence_support.serve_as_present(self)
+        cookie, csrf = self._session()
+        trusted = {"Cookie": cookie, "Origin": self.record["url"].rstrip("/"), "X-Studio-CSRF": csrf}
+        unrevised = {"apply_id": "d" * 32, "draft": "older", "phase": "intent",
+                     "ts": "2026-01-01T00:00:00Z", "config": [], "files": []}
+        draft_apply._journal(self.home, unrevised)
+        offer = draft_apply._interrupted_offer(draft_apply.unfinished_applies(self.home)[-1])
+        self.assertEqual(offer["revision"], "")
+        status, body = self._post("/api/configure/apply/recover", {
+            "action": "abandon", "confirm": "older", "apply_id": offer["apply_id"],
+            "revision": offer["revision"]}, **trusted)
+        self.assertEqual(status, 200, body)
+        self.assertEqual(json.loads(body)["status"], "abandoned", body)
+        self.assertEqual(draft_apply.unfinished_applies(self.home), [])
 
     def test_a_confirmed_studio_apply_runs_the_cli_and_activity_names_the_studio(self):
         presence_support.serve_as_present(self)  # the person who confirmed at the Mac

@@ -988,21 +988,32 @@ def _recovery_changed(intent: Optional[Mapping[str, Any]], expected_apply_id: Op
     """A refusal when the intent open now is not the one the person confirmed, else None.
 
     `expected_apply_id` None binds nothing; "" says the person confirmed with no intent open.
-    `expected_revision`, when given, must equal the open intent's draft revision too.
+    `expected_revision` None binds nothing; otherwise it must equal the open intent's draft
+    revision, "" for an intent recorded without one.
     """
-    if expected_apply_id is None and not expected_revision:
+    if expected_apply_id is None and expected_revision is None:
         return None
     open_id = str(intent.get("apply_id") or "") if intent else ""
-    matches = (expected_apply_id is None or open_id == expected_apply_id) and (
-        not expected_revision or (intent is not None
-                                  and str(intent.get("revision") or "") == expected_revision))
-    if matches:
+    open_revision = str(intent.get("revision") or "") if intent else ""
+    same_id = expected_apply_id is None or open_id == expected_apply_id
+    if same_id and (expected_revision is None
+                    or (intent is not None and open_revision == expected_revision)):
         return None
-    confirmed = ("the interrupted apply %s" % expected_apply_id if expected_apply_id
-                 else "no interrupted apply")
-    now = ("the open one is now the %s (%s, revision %s)"
-           % (interrupted_what(intent), open_id, intent.get("revision")) if intent
-           else "none is open now")
+    shown_revision = "revision %s" % (expected_revision or "(none)")
+    if expected_apply_id:
+        confirmed = "the interrupted apply %s" % expected_apply_id + (
+            " (%s)" % shown_revision if expected_revision is not None else "")
+    elif expected_apply_id is None:
+        confirmed = "an interrupted apply of %s" % shown_revision
+    else:
+        confirmed = "no interrupted apply"
+    if intent is None:
+        now = "none is open now"
+    elif expected_apply_id and same_id:
+        now = "it is of revision %s now" % (open_revision or "(none)")
+    else:
+        now = "the open one is now the %s (%s, revision %s)" % (
+            interrupted_what(intent), open_id, open_revision or "(none)")
     return _result("refused", "recovery-changed", (
         "you confirmed with %s open, but %s; review it again. Nothing was %s"
         % (confirmed, now, doing)), apply_id=open_id)
