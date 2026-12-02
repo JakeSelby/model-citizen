@@ -224,6 +224,17 @@ def mode_changed(item: Mapping[str, Any], live: Optional[bytes], mode: int) -> b
         _digest(live) == item.get("applied_sha256") and mode != wanted
 
 
+def restores_mode(item: Mapping[str, Any], live: Optional[bytes], mode: int) -> bool:
+    """Whether a file back at its prior bytes still carries the mode a journal row applied.
+
+    That is a mode-only write still in effect, so restoring it means putting the prior mode back.
+    A row written before `applied_mode` was recorded never matches.
+    """
+    wanted, prior = item.get("applied_mode"), item.get("prior_mode")
+    return isinstance(wanted, int) and isinstance(prior, int) and live is not None and \
+        _digest(live) == _digest(_decoded(item.get("prior"))) and mode == wanted and mode != prior
+
+
 def _registered_root(repo: Path, worktree: Path, raw_config: Mapping[str, Any]) -> Tuple[bool, List[str]]:
     """Whether the draft registers its own root, and every other in-checkout root it registers."""
     own = False
@@ -1229,11 +1240,14 @@ def _recover(home: Path, intent: Dict[str, Any], operations: Operations, log: Li
         for item in intent.get("files", []):
             target = _contained(dest, item["path"])
             live, mode = _live_file(target, item["path"])
-            prior_digest = _digest(_decoded(item.get("prior")))
-            if _digest(live) not in (prior_digest, item.get("applied_sha256")):
+            if _digest(live) == _digest(_decoded(item.get("prior"))):
+                # Still at its prior bytes: leave it, and any mode set since, alone unless the
+                # apply's own mode is still in effect.
+                if isinstance(item.get("applied_mode"), int) and not restores_mode(item, live, mode):
+                    continue
+            elif _digest(live) != item.get("applied_sha256"):
                 conflicts.append(str(target))
-            elif mode_changed(item, live, mode) and not (
-                    _digest(live) == prior_digest and mode == item.get("prior_mode")):
+            elif mode_changed(item, live, mode):
                 conflicts.append(str(target) + " (its permissions changed since the apply)")
             operations_list.append({"path": item["path"], "prior": _decoded(item.get("prior")),
                                     "prior_mode": item.get("prior_mode")})

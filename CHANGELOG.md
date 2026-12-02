@@ -15,7 +15,9 @@ All notable changes to this project are documented here. The format follows
 - Rollback and `citizen draft recover` no longer restore over a file whose permissions were changed
   after the apply: each apply and rollback journal row now records the mode it wrote as
   `applied_mode`, and a file with the written content but another mode is reported as a conflict.
-  A row recorded before this change restores as before. (#1391)
+  A file still at its prior content keeps a mode set since, while one still at the applied mode
+  gets its prior mode back, so a rollback of a mode-only apply restores the bit. A row recorded
+  before this change restores as before. (#1391)
 
 ## [0.15.0] — 2026-10-12
 

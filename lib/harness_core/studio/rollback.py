@@ -330,7 +330,10 @@ def _restore_plan(home: Path, target: Mapping[str, Any]) -> Dict[str, Any]:
         row = {"path": str(item["path"]), "current": live, "current_mode": mode,
                "prior": prior_bytes, "prior_mode": item.get("prior_mode") or 0o644,
                "restored_sha256": draft_apply._digest(prior_bytes)}
-        if draft_apply._digest(live) == draft_apply._digest(prior_bytes):
+        if draft_apply.restores_mode(item, live, mode):
+            row["action"] = "write"  # a mode-only apply: put the prior mode back
+        elif draft_apply._digest(live) == draft_apply._digest(prior_bytes) and not (
+                draft_apply.mode_changed(item, live, mode) and mode != item.get("prior_mode")):
             row["action"] = "none"
         elif draft_apply.mode_changed(item, live, mode):
             conflicts.append("%s (its permissions changed since the apply)" % target_path)
