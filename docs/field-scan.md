@@ -1,6 +1,6 @@
 # Field scan: what the configuration-compiler field does, and where this harness sits
 
-**Read on 2026-09-21, amended on 2026-09-23 (§4 and §6). Re-check by 2026-12-01.** One person's reading of a fast-moving field on one
+**Read on 2026-09-21, amended on 2026-09-23 (§4 and §6) and on 2026-12-09 (§7). Re-check by 2026-12-01.** One person's reading of a fast-moving field on one
 date. Release cadence among the projects below runs daily to weekly, so treat every "ships" and
 "does not ship" here as a dated observation, not a standing fact. The method, the sources and the
 raw claim ledger are in the research run under
@@ -150,12 +150,16 @@ Stated as narrowly as the evidence allows. Each line names the file that impleme
 
 ## 7. What this deliberately does not do
 
-- No model routing, no API gateway, no agent loop. Claude Code and Codex remain responsible for
-  model access, native permissions and client behaviour.
+- No model routing, no API gateway, and no agent loop of its own. Claude Code and Codex remain
+  responsible for model access, native permissions and client behaviour.
+  [Planned next](../_bmad-output/planning-artifacts/roadmap-2026-11-30.md), after the Studio: a fleet that schedules and governs those clients'
+  sessions. The loop stays theirs.
 - No fifty-two targets. Six runtimes at equal depth is the ceiling this repository is aiming for, and
   only after the measurement loop is closed. Users of every project in this field ask for new
   runtimes more than anything else; that demand is real, and it is rulesync's to serve.
-- No always-on daemon, no hosted service, no team surface. Everything is local files.
+- No hosted service and no team surface. Everything is local files. No always-on daemon today.
+  [Planned next](../_bmad-output/planning-artifacts/roadmap-2026-11-30.md), after the Studio: scheduled and event-triggered agent runs, on your own
+  machine first, with a CI runner in your own account as a second lane.
 - No claim that a rule produced the same behaviour on two runtimes. Nobody in the field has shown
   that, this repository included.
 
