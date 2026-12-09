@@ -159,7 +159,7 @@ Stated as narrowly as the evidence allows. Each line names the file that impleme
   runtimes more than anything else; that demand is real, and it is rulesync's to serve.
 - No hosted service and no team surface. Everything is local files. No always-on daemon today.
   [Planned next](../_bmad-output/planning-artifacts/roadmap-2026-11-30.md), after the Studio: scheduled and event-triggered agent runs, on your own
-  machine first, with a runner you host as a second lane.
+  machine first, with a CI runner in your own account as a second lane.
 - No claim that a rule produced the same behaviour on two runtimes. Nobody in the field has shown
   that, this repository included.
 
