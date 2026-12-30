@@ -694,6 +694,11 @@
       "layer": "hook",
       "what": "validate-plan-card",
       "reason": "acts only on plan files, which no pack task writes"
+    },
+    {
+      "layer": "hook",
+      "what": "worktree-guard",
+      "reason": "guards a developer's shared checkout; a replay's workspace is a throwaway primary clone, where it would deny the task's own edits, so it is not a layer to score"
     }
   ]
 }

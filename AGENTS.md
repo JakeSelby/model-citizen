@@ -46,6 +46,18 @@ blocks the turn while it is red, and releases after eight consecutive blocks. It
 once this checkout is trusted: accept Claude Code's folder dialog or run `bin/harness trust .`;
 a worktree of a trusted checkout is trusted with it.
 
+## Worktree guard
+
+```text
+_bmad-output/planning-artifacts/**/*.md
+_bmad-output/implementation-artifacts/**/*.md
+_bmad-output/implementation-artifacts/sprint-status.yaml
+_bmad-output/issue-map.json
+```
+
+The `worktree-guard` hook denies repeat edits in the shared checkout except to these planning files
+and `.agent-harness/`, which it always exempts.
+
 ## Issues, milestones and releases
 
 - **Every issue carries one `type::*` label**, and the `v<next>` milestone when it is meant for the

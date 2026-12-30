@@ -44,7 +44,7 @@ Sync keeps a journal of what it changed and refuses to overwrite what it does no
 - [Same policy on both](docs/runtime-controls.md): A Claude Code spawn and a Codex spawn resolve to the same delegation policy.
 - [Declared integrations](docs/bmad.md): A planning framework declares itself in one descriptor. bin/citizen integration check|apply installs its overrides, and the spawn hook confines its review layers.
 - [Honest compatibility](docs/compatibility.md): The catalog says which clients are qualified and where the gaps are: two runtimes today, and the headline does not claim more.
-- [Worktrees and workspaces](docs/workspaces.md): Each agent works in its own worktree and claims the paths it writes. Your .code-workspace files decide which repositories a session sees, instructions included.
+- [Worktrees and workspaces](docs/workspaces.md): Each agent claims the paths it writes in its own worktree, and a hook denies repeat edits in the primary checkout. .code-workspace files set which repositories it sees.
 
 ### See and steer what your agents spend
 

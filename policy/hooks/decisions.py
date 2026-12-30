@@ -72,6 +72,7 @@ POINT_MODULES = {
     "workflow-launch": None,
     "integration-descriptor": "hooks/tier-agent-spawns",
     "intent-overlap": "hooks/intent-overlap",
+    "worktree-guard": "hooks/worktree-guard",
     "steer-polling": "hooks/steer-polling",
     "session-caps": "hooks/session-caps",
     # `citizen intent merge` records a landing from the command line; no hook makes it.

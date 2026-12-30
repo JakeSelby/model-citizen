@@ -150,6 +150,7 @@ and each id is a unit of the `hooks` switch kind in the [selection document](pre
 | `usage-log` | SessionEnd |
 | `validate-plan-card` | PostToolUse on a plan file |
 | `workspace-session` | SessionStart, from its own entry: the workspace's other folders and their instructions ([workspaces](workspaces.md#the-session-start-hook)) |
+| `worktree-guard` | PreToolUse on Edit, Write, MultiEdit and NotebookEdit: an edit in a repository's primary checkout ([worktree guard](#worktree-guard)) |
 
 `bin/citizen config set hooks.<id> off` switches one off, and it applies from the next event with no
 sync: the dispatcher resolves the selection at each event and neither loads nor runs a module
@@ -171,6 +172,42 @@ unacknowledged `off` keeps running, and so does every hook when the selection wi
 Codex's adapter dispatches through the same `lifecycle.py` and reads the same id map. There is no
 Codex-only id; an id whose event Codex does not raise, such as `usage-feed`, simply never runs
 there. `bin/citizen catalog` lists each id with kind `hooks`, its source and whether it is core.
+
+## Worktree guard
+
+`worktree-guard` is on in every git repository. A session's first edit in a repository's primary
+checkout warns and names `citizen worktree create`; every later edit there in that session, on any
+path, is denied. Subagents share their parent's session, so they share its one warning. Linked
+worktrees, submodules, ignored files, files outside a repository and a repository with no commit yet
+are never affected. Neither is anything under `.agent-harness/` at the repository root, where plans,
+handoffs, progress and task files belong.
+
+A repository opts out, or keeps some paths editable in the primary checkout, with a fenced block
+under a `## Worktree guard` heading in its `AGENTS.md`, or in its `CLAUDE.md` when it has no
+`AGENTS.md`. To opt out, the block is one line:
+
+```text
+off
+```
+
+Otherwise each line is a path relative to the repository root: a file, a directory and everything
+in it, or a glob, where `*` also crosses directories. Lines that start with `#` are comments.
+
+```text
+docs/planning/
+plans/**/*.md
+```
+
+The block is read from the primary checkout as it is on disk. `bin/citizen config set
+hooks.worktree-guard off` switches the hook off for you in every repository.
+
+- **Shell writes are not covered.** Like `intent-overlap`, the hook sees the four edit tools only; a
+  redirect or `sed -i` in the primary checkout passes it.
+- **It fails open.** When git, the instructions file or the hook itself cannot be read, the edit
+  goes ahead with no decision.
+- **A disposable clone is a primary checkout too**, so an automated run that edits one needs the
+  hook off or the repository opted out.
+- **Codex is not covered**, because it raises no event before a file edit.
 
 ## What each hook logs
 
@@ -200,6 +237,7 @@ answer and the fields below are what each point adds, and what its evaluation re
 - **`stop-gate`**: `blocked`, `released` or `skipped`, with the gate's result as an outcome row
   and, when `telemetry.completion_claim` is on, the claim.
 - **`intent-overlap`**: `warn` or `deny` on an edit to a path a live sibling claims.
+- **`worktree-guard`**: `warn` or `deny` on an edit in a primary checkout, with `path` and `checkout`.
 - **`neutralize-tool-output`**: every match: `warn`, or `excluded` for output read from the
   harness's own files, with `tool` and `patterns`. The input is the tool's name.
 - **`validate-plan-card`**: `pass` or `fail` per plan file, with `problems`, `card_lines` and

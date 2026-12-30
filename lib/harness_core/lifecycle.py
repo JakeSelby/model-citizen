@@ -1390,6 +1390,8 @@ def _dispatch(runtime, payload):
         # A live sibling's claim on the path: policy/hooks/intent-overlap.py.
         if tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
             results.append(invoke("intent-overlap", event))
+            # An edit in a primary checkout rather than a worktree: policy/hooks/worktree-guard.py.
+            results.append(invoke("worktree-guard", event))
         if tool == "Bash":
             grading, readonly = enabled("grade-bash"), enabled("allow-readonly-bash")
             # `grade-bash.py` is loaded only while its id is on; the read-only allow reads the

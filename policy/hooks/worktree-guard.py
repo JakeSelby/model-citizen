@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""PreToolUse policy: keep a session's edits out of a repository's primary checkout.
+
+Answers for Edit, Write, MultiEdit and NotebookEdit through the lifecycle coordinator, in every git
+repository. The first guarded edit of a session in a checkout warns and every later one, on any
+path, is denied: what is checked is the session's place, not one file. A session with no id only
+ever warns, because its repeats cannot be told from another session's first edit.
+
+A repository changes that in a fenced block under the `## Worktree guard` heading of its agent
+instructions, in the file and by the reader `stop-gate.py` uses for its gate. The line `off` opts
+the repository out. Every other line is a path that stays editable in the primary checkout,
+relative to the repository root and matched the way a write-intent claim is (`matches` in
+`lib/harness_core/intents.py`); `#` starts a comment.
+
+Linked worktrees, submodules, ignored files and files outside a repository are never affected, nor is
+the root `.agent-harness/`, where plans, handoffs and task files are written by design, nor a
+repository with no commit, which cannot have a worktree yet. The target is judged by its real path, so a link into a primary checkout is an edit to that checkout.
+Shell-mediated writes are not covered.
+
+Silent, and never failing the edit, when git, the instructions or anything here cannot be read.
+
+Test: echo '{"tool_name":"Edit","session_id":"s","cwd":"'"$PWD"'","tool_input":{"file_path":"'"$PWD"'/README.md"}}' | python3 worktree-guard.py
+"""
+import importlib.util
+import json
+import os
+import re
+import shlex
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+INTENTS = HERE.parents[1] / "lib" / "harness_core" / "intents.py"
+POINT = "worktree-guard"
+HEADING = "## Worktree guard"
+OPT_OUT = "off"
+ARTEFACTS = ".agent-harness/"
+# The session's counter lives in the intent ledger's per-checkout hit file, whose other keys are
+# repository-relative paths; no such path starts with a slash.
+COUNTER = "/" + POINT
+
+
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, str(path))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def target(event):
+    """The real path the edit writes, or None."""
+    inputs = event.get("tool_input") or {}
+    path = inputs.get("file_path") or inputs.get("notebook_path") or inputs.get("path")
+    if not isinstance(path, str) or not path:
+        return None
+    return (Path(event.get("cwd") or os.getcwd()) / path).resolve()
+
+
+def primary_checkout(path, intents):
+    """The root of the primary checkout holding `path`, or None anywhere else."""
+    where = intents._existing(path)
+    out = intents._git(where, "rev-parse", "--show-toplevel", "--git-dir", "--git-common-dir",
+                       "--show-superproject-working-tree")
+    lines = (out or "").splitlines()
+    if len(lines) != 3:  # no work tree here, or a fourth line naming a submodule's parent
+        return None
+    root, own, common = ((where / line).resolve() for line in lines)
+    return root if own == common else None
+
+
+def declaration(root, gate):
+    """`(instructions file name, declared lines)`. Raises OSError when the file cannot be read,
+    since what it declares is then unknown."""
+    path = gate.gate_file(root)
+    if path is None:
+        return gate.GATE_FILES[0], []
+    with open(str(path), "rb"):
+        pass
+    return path.name, gate.gate_commands(root, HEADING)
+
+
+def judge(event, intents, gate, env=None):
+    """The PreToolUse output for one edit, or None when the guard has nothing to say."""
+    if event.get("tool_name") not in intents.EDIT_TOOLS:
+        return None
+    path = target(event)
+    root = primary_checkout(path, intents) if path is not None else None
+    rel = intents.relative(path, root) if root is not None else None
+    if rel is None or intents.matches(ARTEFACTS, rel):
+        return None
+    name, lines = declaration(root, gate)
+    if OPT_OUT in lines or any(intents.matches(re.sub(r"^\.?/+", "", line), rel) for line in lines):
+        return None
+    # `git worktree add` needs a commit, so without one there is no way to comply.
+    if intents._run_git(root, "rev-parse", "--verify", "--quiet", "HEAD")[0] != 0:
+        return None
+    # 0 is ignored and 1 is not; anything else is git failing, which must not block an edit.
+    if intents._run_git(root, "check-ignore", "-q", "--", str(path))[0] != 1:
+        return None
+    session = str(event.get("session_id") or "")
+    count = intents.hit(session, str(root), COUNTER, env) if session else 1
+    answer = intents.answer_for(count, "deny")
+    intents.log(POINT, answer, str(event.get("tool_name")) + " " + rel, session,
+                os.environ.get("HARNESS_RUNTIME", ""), {"path": rel, "checkout": str(root)})
+    what = "`" + rel + "` is in the primary checkout of " + str(root) + ", not a worktree"
+    how = "`citizen worktree create <task> " + shlex.quote(str(root)) + "`"
+    opt_out = (" The repository's owner can opt it out with a fenced block under `" + HEADING
+               + "` in its " + name + ": the line `" + OPT_OUT + "`, or the paths that stay "
+               "editable here.")
+    if answer == "deny":
+        return {"hookSpecificOutput": {
+            "hookEventName": "PreToolUse", "permissionDecision": "deny",
+            "permissionDecisionReason": "worktree-guard: " + what + ", and this session was "
+            "already warned about it. Do not write it here: run " + how + " and make the edit in "
+            "the worktree it prints." + opt_out}}
+    return {"systemMessage": "worktree-guard: " + what + "." + opt_out,
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "additionalContext": "worktree-guard warning: " + what + ". This session's next "
+                "edit in this checkout is denied. Run " + how + " and work in the worktree it "
+                "prints." + opt_out}}
+
+
+def main():
+    try:
+        event = json.loads(sys.stdin.read() or "{}")
+        if not isinstance(event, dict):
+            return
+        result = judge(event, load("harness_intents", INTENTS),
+                       load("harness_stop_gate", HERE / "stop-gate.py"))
+    except Exception:
+        return
+    if result:
+        print(json.dumps(result))
+
+
+if __name__ == "__main__":
+    main()
