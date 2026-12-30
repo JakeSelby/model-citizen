@@ -6,6 +6,7 @@ import subprocess
 import time
 import unittest
 
+import draft_support
 import test_studio_browser as browser_support
 import test_studio_configure_browser as configure_support
 
@@ -94,7 +95,8 @@ class StudioKitBrowserTests(browser_support.DraftLoading, unittest.TestCase):
 
         stopped = subprocess.run(
             [browser_support.sys.executable, str(browser_support.CLI), "studio", "stop", "--json"],
-            env=self.env, capture_output=True, text=True, timeout=5)
+            env=self.env, capture_output=True, text=True,
+            timeout=draft_support.STUDIO_STOP_HANG_GUARD_SECONDS)
         self.assertEqual(stopped.returncode, 0, stopped.stderr)
         launched = subprocess.run(
             [browser_support.sys.executable, str(browser_support.CLI), "studio", "--detach",

@@ -336,7 +336,8 @@ class StudioE2E(unittest.TestCase):
 
     def _stop_studio(self):
         """Stop the fixture Studio; an instance already gone is fine, a failed stop is not."""
-        done = self.cli("studio", "stop", "--json", timeout=15)
+        done = self.cli("studio", "stop", "--json",
+                        timeout=draft_support.STUDIO_STOP_HANG_GUARD_SECONDS)
         if done.returncode == 0:
             return
         try:

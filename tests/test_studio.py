@@ -29,6 +29,7 @@ REPO = Path(__file__).resolve().parent.parent
 CLI = REPO / "bin" / "harness"
 sys.path.insert(0, str(REPO / "lib"))
 
+import draft_support  # noqa: E402
 from harness_core import workers  # noqa: E402
 from harness_core.studio import current, state_root  # noqa: E402
 from harness_core.studio import lifecycle as studio_lifecycle  # noqa: E402
@@ -63,7 +64,8 @@ class StudioFixture(unittest.TestCase):
 
     def tearDown(self):
         subprocess.run([sys.executable, str(CLI), "studio", "stop", "--json"],
-                       env=self.env, capture_output=True, text=True, timeout=5)
+                       env=self.env, capture_output=True, text=True,
+                       timeout=draft_support.STUDIO_STOP_HANG_GUARD_SECONDS)
         self.tmp.cleanup()
 
     def cli(self, *args, timeout=45):
@@ -706,7 +708,8 @@ print("clean")
         for phase in ("state", "ready"):
             with self.subTest(phase=phase):
                 done = subprocess.run([sys.executable, "-c", script, phase], env=self.env,
-                                      capture_output=True, text=True, timeout=5)
+                                      capture_output=True, text=True,
+                                      timeout=draft_support.STUDIO_STOP_HANG_GUARD_SECONDS)
                 self.assertEqual(done.returncode, 0, done.stderr)
                 self.assertEqual(done.stdout, "clean\n")
                 self.assertEqual(done.stderr, "")
@@ -740,7 +743,7 @@ print("clean")
 """.format(library=str(REPO / "lib"), root=str(root),
            static=str(REPO / "studio" / "dist"))
         done = subprocess.run([sys.executable, "-c", script], env=self.env, capture_output=True,
-                              text=True, timeout=5)
+                              text=True, timeout=draft_support.STUDIO_STOP_HANG_GUARD_SECONDS)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(done.stdout, "clean\n")
         self.assertEqual(done.stderr, "")

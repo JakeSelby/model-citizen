@@ -10050,6 +10050,19 @@
       "provenance": "authored"
     },
     {
+      "bmad_id": "AH-C122",
+      "github_number": 1394,
+      "github_url": "https://github.com/JakeSelby/model-citizen/issues/1394",
+      "title": "Timing tests hold on a loaded machine",
+      "type": "chore",
+      "native_type": "Task",
+      "artifact_path": "_bmad-output/implementation-artifacts/AH-C122.md",
+      "parent_bmad_id": null,
+      "parent_github_number": null,
+      "lifecycle": "active",
+      "provenance": "authored"
+    },
+    {
       "bmad_id": "AH-C123",
       "github_number": 1406,
       "github_url": "https://github.com/JakeSelby/model-citizen/issues/1406",
