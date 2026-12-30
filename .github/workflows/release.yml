@@ -31,7 +31,7 @@ jobs:
       - name: Verify source gates
         run: |
           python3 bin/harness lint
-          python3 -m unittest discover -s tests
+          python3 scripts/run_tests.py
           python3 bin/harness generate --check
       - name: Publish verified release
         env:
