@@ -37,10 +37,11 @@ def load_runner():
 
 runner = load_runner()
 
-# What a time-limit assertion looks like in this suite: a CPU clock, or a comparison of elapsed
-# wall time against a bound.
+# What a time-limit assertion looks like in this suite: a CPU clock, a comparison of elapsed wall
+# time against a bound, or a high-resolution clock read that a later comparison judges.
 TIMING = re.compile(r"process_time|thread_time|assertLess(?:Equal)?\((?:time\.(?:monotonic|"
-                    r"perf_counter|time)\(\) -|elapsed|took|duration|seconds)")
+                    r"perf_counter|time)\(\) -|(?:self\.)?(?:elapsed|took|duration|seconds))"
+                    r"|(?s:perf_counter\(\).*?assertLess)")
 
 
 class SchedulingTests(unittest.TestCase):

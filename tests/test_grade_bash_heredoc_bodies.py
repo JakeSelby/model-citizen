@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# test-lane: serial (wall-clock limit)
 """Here-document bodies that a shell runs, graded as the commands they hold.
 
 A body is data only while nothing runs it. The shell runs the `$(…)` and backtick substitutions
