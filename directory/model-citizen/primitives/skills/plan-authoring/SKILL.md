@@ -162,7 +162,8 @@ reviewer replies to. Three shapes, and nothing improvised.
    so they must be readable where they type. Under the `decision-page` decisions stance, seed
    each decision as an item on the decision page instead (the `decision-page` skill), make the
    second line of the message say how many are waiting with the page's link, and leave this
-   section out: the card keeps them for reading, the page takes the answers.
+   section out: the card keeps them for reading, the page takes the answers. Where the runtime
+   cannot publish the page, keep this section and say in one line that the page is unavailable.
 4. **A workspace-relative markdown link** to the plan file, with a note on how to preview it.
 5. **The closing line**, only where there is no plan mode, exactly: *Reply **build** to
    proceed, or keep refining.* Under plan mode the message ends at the link.
@@ -190,8 +191,9 @@ revision round, since the reviewer is reading a changed file, not the one they o
 **Revision round, after feedback.** Much shorter — the reviewer already knows the plan:
 
 1. **One line naming what changed**, matching the card's **Changed this round** line.
-2. **Only the decisions still open**, renumbered from 1 — or, under `decision-page`, the page's
-   link and how many items are still open there.
+2. **Only the decisions still open**, renumbered from 1. Under `decision-page`, replace each
+   changed decision's item with one under a new id, so an answer to the old wording is never
+   applied, then give the page's link and how many are still open. With no page, use the blocks.
 3. **The link, and the closing line only where there is no plan mode.**
 
 Never re-post At a glance on a revision. If the scope moved enough to need re-reading, say so in

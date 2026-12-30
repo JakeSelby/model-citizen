@@ -16,8 +16,9 @@ carries the same why, the same recommendation and the same honest alternatives.
 ## Where it runs
 
 It needs an artifact tool that publishes a page with a database, and a data tool that reads and
-writes that database as the user. On Claude Code those are `Artifact` (with the `db`
-capability) and `ArtifactData`. **Where either is missing, ask in a numbered block, as the
+writes that database as the user. On Claude Code those are either `Artifact` (with the `db`
+capability) and `ArtifactData`, or an artifacts MCP server's publish, `declare_capabilities` and
+`db_*` tools, whichever the session has. **Where either is missing, ask in a numbered block, as the
 `numbered-block` variant does, and say in the reply that the page is unavailable here.** Never
 build a substitute on a public host or a local server.
 
@@ -48,7 +49,11 @@ a new decision is a data write, never a republish.
 Write items after the page is published, to `content/<doc id>` as `{"items": [ ... ]}`. The page
 reads every document in `content`, sorted by id, and shows their items in order. Use one
 document per batch (`content/2026-11-17-plan`, say) so a new batch never rewrites an old one.
-Update an item in place by rewriting its document.
+Rewrite its document to fix a typo, flip a secret's `status` or set `applied`.
+
+**A changed question is a new item.** When a decision's question or options change, replace the
+item with one under a new `id` (`borders` becomes `borders-2`). The answer saved to the old wording
+then belongs to no item, so the page asks again and the apply step never sees it.
 
 | Field | Required | Meaning |
 | --- | --- | --- |
@@ -85,8 +90,8 @@ Answers arrive at `answers/<item id>` as `{"choice": [option ids], "text": "..."
 
 1. **Wait for the word.** Read answers when the user says "apply", or asks you to act on what
    they picked. A saved click is not an instruction until they say so.
-2. **Read every answer** in `answers`, and match each to its item in `content`. Skip items
-   already `applied`.
+2. **Read every answer** in `answers`, and match each to its item in `content`. Ignore an answer
+   whose item is gone, and skip items already `applied`.
 3. **Quote what you are applying,** item by item: the title, the option label or the user's
    text, and what you will do with it. An item answered only by an option is applied as the
    option says; one with text is applied as the text says.

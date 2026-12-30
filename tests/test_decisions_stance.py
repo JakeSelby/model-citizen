@@ -144,10 +144,26 @@ class DecisionPageSkillTests(unittest.TestCase):
     def test_the_template_reads_and_writes_the_documented_paths(self):
         self.assertIn("db.collection('content')", self.template)
         self.assertIn("db.collection('answers')", self.template)
-        self.assertIn("db.doc('answers/'+id).set({choice:", self.template)
+        self.assertIn("db.doc('answers/'+id).set(data)", self.template)
+        self.assertIn("var data={choice:(answers[id]||[]).slice(),text:notes[id]||'',at:", self.template)
 
     def test_the_template_never_renders_store_data_as_markup(self):
         self.assertNotIn("innerHTML", self.template)
+
+    def test_no_answer_is_written_before_the_saved_answers_load(self):
+        self.assertIn("function ready(){return contentLoaded&&answersLoaded}", self.template)
+        self.assertIn("function save(id){ if(!db||!ready()) return;", self.template)
+        self.assertNotIn("var ready", self.template)
+
+    def test_store_updates_go_through_the_deferred_refresh(self):
+        """A direct render() from a snapshot would drop typing that has not been saved."""
+        listeners = self.template.split("db.collection('content')", 1)[1]
+        self.assertEqual(listeners.count("refresh() },fail)"), 2)
+        self.assertNotIn("render()", listeners.split("  start();", 1)[0])
+
+    def test_a_changed_question_retires_its_saved_answer(self):
+        self.assertIn("**A changed question is a new item.**", self.skill)
+        self.assertIn("Ignore an answer whose item is gone", flat(self.skill))
 
     def test_a_secret_item_has_no_input(self):
         body = self.template.split("function secretCard", 1)[1].split("function choiceCard", 1)[0]
@@ -162,8 +178,13 @@ class PlanAnsweringPathTests(unittest.TestCase):
                       "them in chat by number (\"1 A, 2 your rec\"); under `decision-page` they "
                       "stay numbered here for reading and are answered on the decision page.", text)
 
+    def test_a_plan_keeps_its_numbered_blocks_where_no_page_can_be_published(self):
+        text = flat(PLAN_SKILL.read_text())
+        self.assertIn("Where the runtime cannot publish the page, keep this section", text)
+        self.assertIn("With no page, use the blocks.", text)
+
     def test_the_review_card_stance_links_the_page_under_the_variant(self):
-        self.assertIn("decisions verbatim or linked", flat(REVIEW_CARD.read_text()))
+        self.assertIn("decisions verbatim (`decision-page`: linked)", flat(REVIEW_CARD.read_text()))
         self.assertIn("A Review Card keeps its decisions numbered; its message links the page.",
                       flat((DECISIONS / "decision-page.md").read_text()))
 

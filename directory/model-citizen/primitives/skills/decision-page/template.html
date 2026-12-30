@@ -80,10 +80,19 @@ body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset
 <script>
 (function(){
   var ALL='__all__';
-  var items=[], answers={}, notes={}, lane=ALL, db=null, loaded=false;
+  // `answers` and `notes` mirror the store. `drafts` is typing not saved yet and always wins on screen.
+  var items=[], answers={}, notes={}, drafts={}, remote={}, inflight={}, queue={};
+  var lane=ALL, db=null, contentLoaded=false, answersLoaded=false, pressing=false, dirty=false;
   var $=function(id){return document.getElementById(id)};
   function el(tag,cls,text){var e=document.createElement(tag); if(cls)e.className=cls; if(text!=null)e.textContent=text; return e}
+  function ready(){return contentLoaded&&answersLoaded}
   function typing(){var a=document.activeElement; return a&&a.tagName==='TEXTAREA'}
+  // A store update never rebuilds the cards under a focused textarea or a half-finished click.
+  function refresh(){ if(typing()||pressing){ dirty=true; return } dirty=false; render() }
+  function flush(){ if(dirty) refresh() }
+  document.addEventListener('pointerdown',function(){pressing=true},true);
+  ['pointerup','pointercancel'].forEach(function(n){document.addEventListener(n,function(){setTimeout(function(){pressing=false; flush()},0)},true)});
+  document.addEventListener('focusout',function(){setTimeout(flush,0)});
   try{ var saved=localStorage.getItem('decisions-lane'); if(saved) lane=saved }catch(e){}
 
   function isSecret(i){return i.kind==='secret'}
@@ -104,10 +113,17 @@ body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset
     var c=counts(ALL); $('meter').style.width=(c[1]?Math.round(100*c[0]/c[1]):0)+'%';
   }
 
-  function save(id){ if(!db) return; $('status').textContent='Saving…';
-    db.doc('answers/'+id).set({choice:answers[id]||[],text:notes[id]||'',at:new Date().toISOString()}).then(
-      function(){ $('status').textContent='Saved' },
-      function(e){ $('status').textContent='Could not save ('+(e&&e.code||'error')+'). Your click is not stored; try again.' }) }
+  function adopt(id){ var r=remote[id]||{}; answers[id]=r.choice||[]; notes[id]=r.text||'' }
+
+  // Writes to one answer run in order; until they settle, a snapshot does not replace that answer.
+  function save(id){ if(!db||!ready()) return; $('status').textContent='Saving…';
+    var data={choice:(answers[id]||[]).slice(),text:notes[id]||'',at:new Date().toISOString()};
+    inflight[id]=(inflight[id]||0)+1;
+    queue[id]=(queue[id]||Promise.resolve()).then(function(){return db.doc('answers/'+id).set(data)}).then(
+      function(){ inflight[id]--; remote[id]=data; $('status').textContent='Saved' },
+      function(e){ inflight[id]--;
+        if(!inflight[id]){ if(data.text&&drafts[id]==null) drafts[id]=data.text; adopt(id); refresh() }
+        $('status').textContent='Could not save ('+(e&&e.code||'error')+'). That answer is not stored; try again.' }) }
 
   function choose(item,optId){
     var a=(answers[item.id]||[]).slice();
@@ -133,19 +149,23 @@ body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset
       b.appendChild(l); if(o.note) b.appendChild(el('span','note',o.note));
       b.onclick=function(){choose(it,o.id)}; opts.appendChild(b) });
     card.appendChild(opts);
-    var own=el('div','own'); var ta=el('textarea',(notes[it.id]&&notes[it.id].trim())?'filled':''); ta.id='w-'+it.id; ta.rows=2; ta.value=notes[it.id]||'';
+    var own=el('div','own'); var ta=el('textarea'); ta.id='w-'+it.id; ta.rows=2; ta.value=drafts[it.id]!=null?drafts[it.id]:(notes[it.id]||'');
+    var mark=function(){ta.className=ta.value.trim()?'filled':''}; mark();
     var lb=el('label',null,'Your own answer, or changes to the option you picked (optional). It overrides the options.'); lb.setAttribute('for',ta.id);
-    ta.onchange=function(){ notes[it.id]=ta.value; save(it.id); render() };
+    ta.oninput=function(){ drafts[it.id]=ta.value; mark() };
+    ta.onblur=function(){ if(drafts[it.id]==null) return; var text=drafts[it.id]; delete drafts[it.id];
+      if(text===(notes[it.id]||'')) return; notes[it.id]=text; save(it.id); dirty=true };
     var ed=el('button','btn','Edit the wording of my pick'); ed.type='button';
     ed.onclick=function(){ var sel=(it.opts||[]).filter(function(o){return (answers[it.id]||[]).indexOf(o.id)>=0}).map(function(o){return o.label+(o.note?' '+o.note:'')});
       if(!sel.length){ $('status').textContent='Pick an option first, or just write your own answer.'; ta.focus(); return }
-      if(!ta.value.trim()) ta.value=sel.join('; '); ta.focus() };
+      if(!ta.value.trim()){ ta.value=drafts[it.id]=sel.join('; '); mark() } ta.focus() };
     own.appendChild(lb); own.appendChild(ta); own.appendChild(ed); card.appendChild(own);
   }
 
   function renderItems(){
     var v=$('view'); v.textContent=''; var li=laneItems(lane);
-    if(!li.length){ v.appendChild(el('p','empty', loaded?'Nothing is waiting on you.':'Loading…')); return }
+    if(!ready()){ v.appendChild(el('p','empty','Loading…')); return }
+    if(!li.length){ v.appendChild(el('p','empty','Nothing is waiting on you.')); return }
     var list=el('div','list');
     li.forEach(function(it){
       var card=el('section','card'+(it.applied?' applied':answered(it)?'':' open'));
@@ -164,6 +184,7 @@ body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset
   function render(){ renderLanes(); renderItems() }
 
   $('acceptRecs').onclick=function(){
+    if(!ready()) return;
     var n=0; laneItems(lane).forEach(function(it){ if(isSecret(it)||it.applied||answered(it)) return;
       var r=(it.opts||[]).filter(function(o){return o.rec})[0]; if(!r) return;
       answers[it.id]=[r.id]; save(it.id); n++ });
@@ -172,19 +193,21 @@ body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset
 
   function start(){
     render();
-    var timer=setTimeout(function(){ if(!loaded) $('status').textContent='The store did not answer. Check you are signed in, then reopen this page.' },10000);
-    var ready=window.claude&&window.claude.use?window.claude.use('db'):Promise.resolve(null);
-    ready.then(function(d){
+    var timer=setTimeout(function(){ if(!ready()) $('status').textContent='The store did not answer. Check you are signed in, then reopen this page.' },10000);
+    var store=window.claude&&window.claude.use?window.claude.use('db'):Promise.resolve(null);
+    store.then(function(d){
       if(!d){ clearTimeout(timer); $('status').textContent='This page needs you signed in to load and save.'; return }
       db=d;
       var fail=function(e){ clearTimeout(timer); $('status').textContent='Could not load ('+(e&&e.code||'error')+').' };
-      db.collection('content').onSnapshot(function(s){ clearTimeout(timer); loaded=true; var all=[];
+      var arrived=function(){ if(ready()) clearTimeout(timer) };
+      db.collection('content').onSnapshot(function(s){ var first=!contentLoaded; contentLoaded=true; arrived(); var all=[];
         s.docs.slice().sort(function(a,b){return a.id<b.id?-1:1}).forEach(function(doc){ var x=doc.data()||{};
           if(Array.isArray(x.items)) all=all.concat(x.items.filter(function(i){return i&&typeof i.id==='string'&&typeof i.title==='string'})) });
-        items=all; $('status').textContent= items.length? 'Selections save as you click.' : 'Nothing is waiting on you.'; render() },fail);
-      db.collection('answers').limit(1000).onSnapshot(function(s){ if(typing()) return; var a={},t={};
-        s.docs.forEach(function(doc){var x=doc.data()||{}; if(Array.isArray(x.choice)) a[doc.id]=x.choice; if(typeof x.text==='string') t[doc.id]=x.text});
-        answers=a; notes=t; render() },fail);
+        items=all; if(first) $('status').textContent= items.length? 'Selections save as you click.' : 'Nothing is waiting on you.'; refresh() },fail);
+      db.collection('answers').limit(1000).onSnapshot(function(s){ answersLoaded=true; arrived(); remote={};
+        s.docs.forEach(function(doc){var x=doc.data()||{}; remote[doc.id]={choice:Array.isArray(x.choice)?x.choice:[],text:typeof x.text==='string'?x.text:''}});
+        Object.keys(answers).concat(Object.keys(notes),Object.keys(remote)).forEach(function(id){ if(!inflight[id]) adopt(id) });
+        refresh() },fail);
     });
   }
   start();
