@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: MIT
-# test-lane: serial (real-checkout working tree)
 """Review a draft and apply it through the governed path: checks, the sync lock, core refusals,
 and an applied state equal to running the commands the review shows."""
 from __future__ import annotations

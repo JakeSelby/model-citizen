@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: MIT
-# test-lane: serial (headless Chrome)
 """The rendered accessibility checks run in CI with Chrome required, not skipped when it is missing."""
 from __future__ import annotations
 

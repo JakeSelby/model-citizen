@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: MIT
-# test-lane: serial (real-checkout working tree)
 """Draft selection editing parity, refusal and transport tests."""
 from __future__ import annotations
 

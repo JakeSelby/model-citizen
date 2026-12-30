@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-# test-lane: serial (wall-clock limit, Studio stop limit)
+# test-lane: serial (wall-clock limit)
 """Studio server state, lifecycle and public CLI acceptance tests."""
 from __future__ import annotations
 

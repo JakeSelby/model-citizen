@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: MIT
-# test-lane: serial (headless Chrome)
 """The Studio's six main flows, end to end in headless Chrome, against a fixture home (AH-S316).
 
 Each test drives the shipped bundle through the served Studio of a fixture checkout, as a user

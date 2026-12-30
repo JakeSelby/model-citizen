@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: MIT
-# test-lane: serial (headless Chrome, Studio stop limit)
 """Rendered Studio shell behavior in a real browser."""
 from __future__ import annotations
 

@@ -1,4 +1,3 @@
-# test-lane: serial (real-checkout working tree)
 """No test may leave a ``draft/*`` branch in the shared repository."""
 from __future__ import annotations
 

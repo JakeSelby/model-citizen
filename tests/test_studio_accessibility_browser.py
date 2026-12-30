@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: MIT
-# test-lane: serial (headless Chrome, real-checkout working tree)
 """WCAG 2.2 AA checks on every rendered Studio route, at phone and desktop width, in both themes.
 
 The rule set is ``studio_a11y_checks.js``: hand-written, because axe-core is MPL-2.0 and the

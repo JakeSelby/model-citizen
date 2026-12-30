@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: MIT
-# test-lane: serial (Studio stop limit)
 """Home: the five attention sources, the digest, the five-item cap and `GET /api/home` (AH-S380, #1332).
 
 Every home here is temporary and every reading synthetic. Rule health and the overview run engine

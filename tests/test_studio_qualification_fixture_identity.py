@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: MIT
-# test-lane: serial (headless Chrome)
 """The module editor browser fixture commits with its own Git identity on identity-less hosts."""
 from __future__ import annotations
 

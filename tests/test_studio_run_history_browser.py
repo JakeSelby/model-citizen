@@ -1,4 +1,4 @@
-# test-lane: serial (wall-clock limit, headless Chrome)
+# test-lane: serial (wall-clock limit)
 """Run history remains usable at both supported phone widths."""
 import time
 import subprocess

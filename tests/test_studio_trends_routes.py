@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: MIT
-# test-lane: serial (Studio stop limit)
 """The trends route refuses anonymous, cross-site and malformed requests (AH-S309, #992)."""
 import json
 import sys

@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: MIT
-# test-lane: serial (headless Chrome)
 """The Studio guide's screenshots, captured from the end-to-end run (AH-S317, #1001).
 
 :class:`StudioScreenshots` seeds a fixture home with synthetic sessions, usage, hook decisions and

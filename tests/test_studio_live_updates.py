@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-# test-lane: serial (CPU share, wall-clock limit, Studio stop limit)
+# test-lane: serial (CPU share, wall-clock limit)
 """Deterministic coverage for Studio change watching and SSE delivery."""
 from __future__ import annotations
 

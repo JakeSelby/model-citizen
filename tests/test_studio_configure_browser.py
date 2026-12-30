@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: MIT
-# test-lane: serial (headless Chrome, real-checkout working tree)
 """Rendered Configure autosave behavior in a real browser."""
 from __future__ import annotations
 

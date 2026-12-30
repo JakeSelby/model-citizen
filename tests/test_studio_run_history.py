@@ -1,4 +1,3 @@
-# test-lane: serial (Studio stop limit)
 """Canonical reruns, bounded evidence and authenticated history transport."""
 import hashlib
 import json

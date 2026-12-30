@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: MIT
-# test-lane: serial (Studio stop limit)
 """The module authoring routes refuse anonymous, cross-origin and malformed requests."""
 from __future__ import annotations
 

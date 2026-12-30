@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: MIT
-# test-lane: serial (Studio stop limit)
 """The Workflows surface: Workflow-tool runs, agents per run and cost (AH-S374, #1326)."""
 import datetime as dt
 import json

@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: MIT
-# test-lane: serial (real-checkout working tree)
 """A Studio spend or apply needs a person at the Mac, proved out of band.
 
 Two layers. The command grader asks about every paid start and every apply in each permission

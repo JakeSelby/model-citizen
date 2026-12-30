@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: MIT
-# test-lane: serial (Studio stop limit)
 """Baseline: start from what you have (AH-S382, #1334). The reader and recorder, the baseline
 boundary source in periods, and the two routes.
 Run: python3 -m unittest discover -s tests -p test_studio_baseline.py"""

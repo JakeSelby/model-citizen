@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: MIT
-# test-lane: serial (real-checkout working tree)
 """The guided first run: its state comes from its draft and the apply journal, abandoning it changes
 nothing live, the commands it shows reproduce its choices, and an apply finishes it."""
 from __future__ import annotations

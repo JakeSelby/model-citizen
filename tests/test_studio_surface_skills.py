@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: MIT
-# test-lane: serial (Studio stop limit)
 """The Skills surface: sessions that loaded and invoked each skill, per period (AH-S378, #1330).
 
 Every transcript is synthetic, written into a temporary home with the transcript index's own

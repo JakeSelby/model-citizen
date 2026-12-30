@@ -1,4 +1,3 @@
-# test-lane: serial (Studio stop limit)
 """Test a draft against its base and keep a verdict per checkpoint (AH-S308, #991).
 
 A draft test is one live replay whose target 1 is the draft's base commit and target 2 its

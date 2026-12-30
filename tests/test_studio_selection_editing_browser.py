@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: MIT
-# test-lane: serial (headless Chrome, real-checkout working tree)
 """Rendered draft selection refusal, acknowledgement and checkpoint behavior."""
 from __future__ import annotations
 

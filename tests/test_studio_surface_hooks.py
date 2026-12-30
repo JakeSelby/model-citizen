@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: MIT
-# test-lane: serial (Studio stop limit)
 """The Hooks surface: decisions grouped by hook, with liveness (AH-S372, #1324)."""
 import datetime as dt
 import json

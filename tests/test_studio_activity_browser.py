@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: MIT
-# test-lane: serial (headless Chrome)
 """Rendered Activity keeps evidence safe, pageable and phone-width usable."""
 import unittest
 from unittest import mock

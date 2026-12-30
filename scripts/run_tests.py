@@ -3,13 +3,18 @@
 """Run the unit suite one test file per process, in parallel, with a serial lane.
 
 Every ``tests/test*.py`` runs as ``python -m unittest discover -s tests -p <file>`` does, in a
-process of its own. Files run across a pool of workers; a file that must not share the machine
-runs in the serial lane instead, alone, after the pool has drained. A file joins that lane by
-saying so in a line of its own, with the reason:
+process of its own. Files run across a pool of workers; a file that measures time, by a CPU share
+or a wall-clock limit, runs in the serial lane instead, after the pool has drained and alone
+unless `--serial-jobs` widens the lane. A file joins that lane by saying so in a line of its own,
+with the reason:
 
-    # test-lane: serial (asserts a wall-clock limit)
+    # test-lane: serial (wall-clock limit)
 
 so a new timing test declares itself and no list lives here.
+
+Each lane runs its longest file first, so none is left running alone at the end. The seconds come
+from `durations.tsv` in the tests folder, which only `--record-durations` writes. Only their order
+matters, so figures from a loaded machine serve; a file it does not list counts as the median.
 
 Nothing may be lost on the way: a file that reports no tests, exits without a result or outlives
 its time limit fails the run, and the final line carries the sum of every file's test count to
@@ -21,8 +26,10 @@ whole output only for a file that failed, and the failing files again at the end
     python3 scripts/run_tests.py tests/test_a.py tests/test_b.py
     python3 scripts/run_tests.py --list          # the lanes, running nothing
     python3 scripts/run_tests.py --timings t.tsv # each file's seconds, slowest first
+    python3 scripts/run_tests.py --record-durations  # update the order's figures from this run
 
-Exit status: 0 when every file passed, 1 when any failed, 2 for a bad marker or argument.
+Exit status: 0 when every file passed, 1 when any failed, 2 for a bad marker, durations file or
+argument.
 """
 from __future__ import annotations
 
@@ -32,6 +39,7 @@ import fnmatch
 import os
 import re
 import signal
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -47,6 +55,12 @@ SERIAL = re.compile(r"^ serial \((?P<reason>[^()]*\S[^()]*)\)$")
 RAN = re.compile(r"^Ran (\d+) tests? in ", re.MULTILINE)
 SKIPPED = re.compile(r"^(?:OK|FAILED) \(.*?skipped=(\d+)", re.MULTILINE)
 FILE_TIMEOUT = 1800.0  # a hang guard for one file, not a budget: the slowest takes minutes
+DURATIONS = "durations.tsv"  # beside the tests, under a name discovery does not match
+DURATIONS_HEADER = """\
+# Seconds each test file took, read by scripts/run_tests.py to start the longest first.
+# Only the order means anything: the figures come from runs at different loads.
+# Written by: python3 scripts/run_tests.py --record-durations
+"""
 # A serial `discover` imports every test module before the first test runs, so each file ran
 # with the suite's home isolation loaded whether or not it imported it. A process per file keeps
 # that by loading the module first, where the tests folder has one.
@@ -58,6 +72,10 @@ BOOT = ("import sys, unittest; sys.path.insert(0, sys.argv[1]); %s"
 
 class MarkerError(ValueError):
     """A lane marker that names no known lane or gives no reason."""
+
+
+class DurationsError(ValueError):
+    """A line of the durations file that is not a file name and its seconds."""
 
 
 class Outcome(NamedTuple):
@@ -95,10 +113,44 @@ def serial_reason(text: str, name: str = "") -> Optional[str]:
     return match.group("reason").strip()
 
 
+def read_durations(tests_dir: Path) -> Dict[str, float]:
+    """The recorded seconds of each file, empty where the folder records none."""
+    path = tests_dir / DURATIONS
+    if not path.is_file():
+        return {}
+    known = {}  # type: Dict[str, float]
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if not line or line.startswith("#"):
+            continue
+        match = re.match(r"^(\S+)\t(\d+(?:\.\d+)?)$", line)
+        if match is None or match.group(1) in known:
+            raise DurationsError("%s line %d: expected one 'file<TAB>seconds' line per file, got %r"
+                                 % (path.name, number, line))
+        known[match.group(1)] = float(match.group(2))
+    return known
+
+
+def record_durations(tests_dir: Path, outcomes: Iterable[Outcome]) -> None:
+    """Update the seconds of the files that passed; keep the rest, less any file since removed."""
+    known = read_durations(tests_dir)
+    known.update((outcome.name, outcome.seconds) for outcome in outcomes if outcome.passed)
+    present = set(discover(tests_dir))
+    (tests_dir / DURATIONS).write_text(DURATIONS_HEADER + "".join(
+        "%s\t%.1f\n" % (name, known[name]) for name in sorted(known) if name in present),
+        encoding="utf-8")
+
+
+def longest_first(names: Iterable[str], known: Dict[str, float]) -> List[str]:
+    """Longest first, ties by name. A file with no record counts as the median one: guessed long
+    it would displace a file known to be, guessed short it could be left running at the end."""
+    default = statistics.median(known.values()) if known else 0.0
+    return sorted(names, key=lambda name: (-known.get(name, default), name))
+
+
 def plan(tests_dir: Path, names: Iterable[str]) -> Tuple[List[str], Dict[str, str]]:
-    """The files for the pool, and the serial files with their reasons."""
+    """The files for the pool, and the serial files with their reasons, each in running order."""
     pooled, serial = [], {}  # type: Tuple[List[str], Dict[str, str]]
-    for name in names:
+    for name in longest_first(names, read_durations(tests_dir)):
         reason = serial_reason((tests_dir / name).read_text(encoding="utf-8"), name)
         if reason is None:
             pooled.append(name)
@@ -173,7 +225,7 @@ def _line(outcome: Outcome) -> str:
 
 
 def run(tests_dir: Path, names: Sequence[str], jobs: int, timeout: float,
-        out=None) -> List[Outcome]:
+        out=None, serial_jobs: int = 1) -> List[Outcome]:
     """Run the pool, then the serial lane, printing each file as it finishes."""
     out = sys.stdout if out is None else out
     pooled, serial = plan(tests_dir, names)
@@ -194,29 +246,32 @@ def run(tests_dir: Path, names: Sequence[str], jobs: int, timeout: float,
             out.flush()
         return outcome
 
-    pool = concurrent.futures.ThreadPoolExecutor(max_workers=max(1, jobs))
-    try:
-        futures = [pool.submit(one, name, "pool") for name in pooled]
-        outcomes.extend(future.result() for future in futures)
-        for name in serial:  # only now: the pool has drained, so each of these has the machine
-            outcomes.append(one(name, "serial"))
-    except BaseException:  # an interrupt: leave no test process, server or browser behind
-        halted.set()
-        for process in list(running):
-            _stop(process)
-        raise
-    finally:
-        pool.shutdown(wait=True)
+    # One lane after the other: the pool has drained before the first serial file starts.
+    for lane, files, width in (("pool", pooled, jobs), ("serial", list(serial), serial_jobs)):
+        executor = concurrent.futures.ThreadPoolExecutor(max_workers=max(1, width))
+        try:
+            futures = [executor.submit(one, name, lane) for name in files]
+            outcomes.extend(future.result() for future in futures)
+        except BaseException:  # an interrupt: leave no test process, server or browser behind
+            halted.set()
+            for process in list(running):
+                _stop(process)
+            raise
+        finally:
+            executor.shutdown(wait=True)
     return [outcome for outcome in outcomes if outcome is not None]
 
 
-def summary(outcomes: Sequence[Outcome], jobs: int, seconds: float, tests_dir: Path) -> str:
+def summary(outcomes: Sequence[Outcome], jobs: int, seconds: float, tests_dir: Path,
+            serial_jobs: int = 1) -> str:
     failed = [outcome for outcome in outcomes if not outcome.passed]
     serial = sum(1 for outcome in outcomes if outcome.lane == "serial")
-    lines = ["", "Ran %d tests (%d skipped) in %d files in %dm%02ds: %d in a pool of %d, %d serial"
+    lines = ["", "Ran %d tests (%d skipped) in %d files in %dm%02ds: %d in a pool of %d, "
+             "%d serial, %d at a time"
              % (sum(outcome.tests for outcome in outcomes),
                 sum(outcome.skipped for outcome in outcomes), len(outcomes),
-                seconds // 60, seconds % 60, len(outcomes) - serial, jobs, serial)]
+                seconds // 60, seconds % 60, len(outcomes) - serial, jobs, serial,
+                serial_jobs)]
     if failed:
         try:
             shown = tests_dir.relative_to(Path.cwd())
@@ -236,12 +291,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("files", nargs="*", help="test files to run; default: every one")
     parser.add_argument("--jobs", "-j", type=int, default=default_jobs(),
                         help="pool size (default: three quarters of the cores, %(default)s here)")
+    parser.add_argument("--serial-jobs", type=int, default=1, metavar="N",
+                        help="serial files to run at a time once the pool has drained "
+                             "(default: %(default)s)")
     parser.add_argument("--tests-dir", default=str(ROOT / "tests"))
     parser.add_argument("--timeout", type=float, default=FILE_TIMEOUT,
                         help="seconds one file may run before it is stopped and failed")
     parser.add_argument("--list", action="store_true", help="print each file's lane and stop")
     parser.add_argument("--timings", metavar="FILE",
                         help="write each file's lane, seconds, tests and result, slowest first")
+    parser.add_argument("--record-durations", action="store_true",
+                        help="update the tests folder's %s with the files that passed, for the "
+                             "order of later runs" % DURATIONS)
     args = parser.parse_args(argv)
     tests_dir = Path(args.tests_dir).resolve()
     known = discover(tests_dir)
@@ -253,12 +314,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print("not a test file in %s, or named twice: %s"
                   % (tests_dir, ", ".join(strangers or names)), file=sys.stderr)
             return 2
-    if args.jobs < 1:
-        print("--jobs must be at least 1", file=sys.stderr)
+    if args.jobs < 1 or args.serial_jobs < 1:
+        print("--jobs and --serial-jobs must be at least 1", file=sys.stderr)
         return 2
     try:
         pooled, serial = plan(tests_dir, names)
-    except MarkerError as error:
+    except (MarkerError, DurationsError) as error:
         print(str(error), file=sys.stderr)
         return 2
     if args.list:
@@ -269,11 +330,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0
     started = time.monotonic()
     try:
-        outcomes = run(tests_dir, names, args.jobs, args.timeout)
+        outcomes = run(tests_dir, names, args.jobs, args.timeout,
+                       serial_jobs=args.serial_jobs)
     except KeyboardInterrupt:
         print("\ninterrupted", file=sys.stderr)
         return 1
-    print(summary(outcomes, args.jobs, time.monotonic() - started, tests_dir))
+    print(summary(outcomes, args.jobs, time.monotonic() - started, tests_dir,
+                  args.serial_jobs))
+    if args.record_durations:
+        record_durations(tests_dir, outcomes)
     if args.timings:
         Path(args.timings).write_text("file\tlane\tseconds\ttests\tskipped\tresult\n" + "".join(
             "%s\t%s\t%.1f\t%d\t%d\t%s\n" % (outcome.name, outcome.lane, outcome.seconds,

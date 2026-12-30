@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: MIT
-# test-lane: serial (real-checkout working tree)
 """A sibling run's temporary check checkout never disturbs this run's apply checks."""
 from __future__ import annotations
 

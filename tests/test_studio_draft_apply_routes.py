@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: MIT
-# test-lane: serial (Studio stop limit, real-checkout working tree)
 """The review and apply routes refuse anonymous, cross-origin, malformed and unconfirmed requests,
 and a confirmed Studio apply runs the CLI and lands in Activity."""
 from __future__ import annotations

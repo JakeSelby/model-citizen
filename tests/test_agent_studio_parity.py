@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: MIT
-# test-lane: serial (real-checkout working tree)
 """Each Studio domain route and the `citizen` command it shows answer alike on one fixture: a
 disposable home with one real draft. Where the route answers, the command prints an object with
 the same keys that the route's response schema accepts; where the route refuses, the command

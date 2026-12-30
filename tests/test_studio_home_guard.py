@@ -154,6 +154,19 @@ class StudioHomeGuardTests(unittest.TestCase):
         self.assertEqual(self.recorded(), [])
         self.assertEqual(run.call_count, 1)
 
+    def test_an_unregistered_path_beside_a_new_tree_is_still_recorded(self):
+        with self.synthetic_home() as (home, checkout, tree):
+            fresh = os.path.join(home, "worktrees", "fresh")
+            stranger = os.path.join(home, "worktrees", "stranger")
+            for folder in (fresh, stranger):
+                os.makedirs(folder)
+            listing = "".join("worktree %s\n\n" % item for item in (checkout, tree, fresh))
+            listed = mock.Mock(stdout=listing, returncode=0)
+            with mock.patch.object(isolation.subprocess, "run", return_value=listed):
+                os.path.isdir(fresh)
+                os.path.isdir(stranger)
+        self.assertEqual(set(self.paths()), {stranger})
+
     def test_a_path_that_misses_again_inside_the_interval_runs_git_once(self):
         with self.synthetic_home() as (home, checkout, tree):
             probe = os.path.join(home, ".studio-guard-probe")

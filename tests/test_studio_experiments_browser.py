@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: MIT
-# test-lane: serial (headless Chrome)
 """The free-suite launcher stays usable at desktop and phone widths."""
 import unittest
 

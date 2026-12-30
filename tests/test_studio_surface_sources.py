@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: MIT
-# test-lane: serial (Studio stop limit)
 """The Sources page's surface: one row per source per harness-version period (AH-S375, #1327)."""
 import datetime as dt
 import json

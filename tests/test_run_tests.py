@@ -3,8 +3,8 @@
 
 `scripts/run_tests.py` runs each test file in a process of its own. These checks hold it to
 that: every file is scheduled exactly once, a file that asserts a time limit has declared the
-serial lane, the serial lane starts only after the pool has drained, and a file that fails,
-crashes, hangs or runs nothing fails the run.
+serial lane, the serial lane starts only after the pool has drained, each lane starts its longest
+file first, and a file that fails, crashes, hangs or runs nothing fails the run.
 
 Run: python3 -m unittest discover -s tests -p test_run_tests.py
 """
@@ -70,6 +70,58 @@ class SchedulingTests(unittest.TestCase):
                 undeclared.append(path.name)
         self.assertEqual(undeclared, [], "add '%s' under the file's header" % (
             MARKER % "asserts a wall-clock limit"))
+
+
+class OrderTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.tests = Path(folder.name)
+
+    def record(self, text):
+        (self.tests / runner.DURATIONS).write_text(text, encoding="utf-8")
+
+    def test_longest_first_ties_by_name_whatever_order_they_came_in(self):
+        known = {"test_a.py": 1.0, "test_b.py": 30.0, "test_c.py": 9.5, "test_d.py": 9.5}
+        for names in (sorted(known), sorted(known, reverse=True)):
+            self.assertEqual(runner.longest_first(names, known),
+                             ["test_b.py", "test_c.py", "test_d.py", "test_a.py"])
+
+    def test_an_unrecorded_file_counts_as_the_median_and_keeps_name_order(self):
+        # A mean would be pulled above test_mid.py by the one slow file.
+        known = {"test_slow.py": 300.0, "test_mid.py": 4.0, "test_quick.py": 1.0}
+        self.assertEqual(
+            runner.longest_first(["test_quick.py", "test_new_b.py", "test_mid.py", "test_new_a.py",
+                                  "test_slow.py"], known),
+            ["test_slow.py", "test_mid.py", "test_new_a.py", "test_new_b.py", "test_quick.py"])
+
+    def test_with_nothing_recorded_the_order_is_by_name(self):
+        self.assertEqual(runner.read_durations(self.tests), {})
+        self.assertEqual(runner.longest_first(["test_b.py", "test_a.py"], {}),
+                         ["test_a.py", "test_b.py"])
+
+    def test_each_lane_is_planned_longest_first(self):
+        for name in ("test_a.py", "test_b.py", "test_y.py", "test_z.py"):
+            marker = MARKER % "why" + "\n" if name > "test_m" else ""
+            (self.tests / name).write_text(marker + "import os\n", encoding="utf-8")
+        self.record("# header\ntest_a.py\t1.0\ntest_b.py\t2.0\ntest_y.py\t3\ntest_z.py\t4.5\n")
+        pooled, serial = runner.plan(self.tests, runner.discover(self.tests))
+        self.assertEqual((pooled, list(serial)),
+                         (["test_b.py", "test_a.py"], ["test_z.py", "test_y.py"]))
+
+    def test_a_malformed_or_repeated_line_stops_the_run_and_is_named(self):
+        (self.tests / "test_a.py").write_text("import os\n", encoding="utf-8")
+        for line in ("<<<<<<< HEAD", "test_a.py", "test_b.py\tnan", "test_b.py\t-1",
+                     "test_a.py\t2.0"):
+            self.record("test_a.py\t1.0\n%s\n" % line)
+            with self.subTest(line=line), \
+                    mock.patch.object(sys, "stderr", io.StringIO()) as stderr:
+                self.assertEqual(runner.main(["--tests-dir", str(self.tests)]), 2)
+                self.assertIn("%s line 2" % runner.DURATIONS, stderr.getvalue())
+
+    def test_the_committed_durations_file_reads(self):
+        # Not that it lists every file: a new one needs no entry, it takes the default.
+        self.assertGreater(len(runner.read_durations(TESTS)), 0)
 
 
 class MarkerTests(unittest.TestCase):
@@ -204,9 +256,10 @@ class RunTests(unittest.TestCase):
         (self.tests / name).write_text(template % values if "%(" in template else template,
                                        encoding="utf-8")
 
-    def run_all(self, jobs=4, timeout=120.0):
+    def run_all(self, jobs=4, timeout=120.0, serial_jobs=1):
         out = io.StringIO()
-        outcomes = runner.run(self.tests, runner.discover(self.tests), jobs, timeout, out=out)
+        outcomes = runner.run(self.tests, runner.discover(self.tests), jobs, timeout, out=out,
+                              serial_jobs=serial_jobs)
         return {outcome.name: outcome for outcome in outcomes}, out.getvalue()
 
     def events(self):
@@ -229,6 +282,59 @@ class RunTests(unittest.TestCase):
         # Nothing starts between a serial file's start and its end.
         self.assertEqual(events[events.index("start test_y.py") + 1], "end test_y.py")
         self.assertEqual(events[events.index("start test_z.py") + 1], "end test_z.py")
+
+    def test_a_wider_serial_lane_runs_files_at_once_still_after_the_pool(self):
+        self.write("test_a.py", PAIRED, partner="test_b.py")
+        self.write("test_b.py", PAIRED, partner="test_a.py")
+        marker = MARKER % "needs the machine"
+        self.write("test_y.py", marker + PAIRED, partner="test_z.py")
+        self.write("test_z.py", marker + PAIRED, partner="test_y.py")
+        outcomes, _printed = self.run_all(serial_jobs=2)
+        self.assertEqual({name: (outcome.passed, outcome.lane)
+                          for name, outcome in outcomes.items()},
+                         {"test_a.py": (True, "pool"), "test_b.py": (True, "pool"),
+                          "test_y.py": (True, "serial"), "test_z.py": (True, "serial")})
+        events = self.events()
+        self.assertGreater(min(events.index("start test_y.py"), events.index("start test_z.py")),
+                           max(events.index("end test_a.py"), events.index("end test_b.py")))
+
+    def test_files_start_longest_first(self):
+        for name in ("test_a.py", "test_b.py", "test_c.py"):
+            self.write(name, PASSING)
+        (self.tests / runner.DURATIONS).write_text(
+            "test_a.py\t2.0\ntest_b.py\t1.0\ntest_c.py\t3.0\n", encoding="utf-8")
+        self.run_all(jobs=1)
+        self.assertEqual([event for event in self.events() if event],
+                         ["ran test_c.py", "ran test_a.py", "ran test_b.py"])
+
+    def test_durations_are_written_only_when_asked_and_only_for_files_that_passed(self):
+        self.write("test_ok.py", PASSING)
+        self.write("test_fails.py", FAILING)
+        self.write("test_other.py", PASSING)
+        record = self.tests / runner.DURATIONS
+        before = "".join("%s\t%s\n" % row for row in (
+            ("test_fails.py", "500.0"), ("test_gone.py", "9.0"), ("test_ok.py", "600.0"),
+            ("test_other.py", "7.0")))
+        record.write_text(before, encoding="utf-8")
+        command = ["--tests-dir", str(self.tests), "test_ok.py", "test_fails.py"]
+        with mock.patch.object(sys, "stdout", io.StringIO()):
+            self.assertEqual(runner.main(command), 1)
+            self.assertEqual(record.read_text(encoding="utf-8"), before)
+            self.assertEqual(runner.main(command + ["--record-durations"]), 1)
+        text = record.read_text(encoding="utf-8")
+        self.assertTrue(text.startswith(runner.DURATIONS_HEADER))
+        rows = text[len(runner.DURATIONS_HEADER):].splitlines()
+        self.assertEqual([row.split("\t")[0] for row in rows],
+                         ["test_fails.py", "test_ok.py", "test_other.py"])
+        recorded = runner.read_durations(self.tests)
+        self.assertEqual((recorded["test_fails.py"], recorded["test_other.py"]), (500.0, 7.0))
+        self.assertLess(recorded["test_ok.py"], 600.0)
+
+    def test_a_run_without_the_flag_creates_no_durations_file(self):
+        self.write("test_ok.py", PASSING)
+        with mock.patch.object(sys, "stdout", io.StringIO()):
+            self.assertEqual(runner.main(["--tests-dir", str(self.tests)]), 0)
+        self.assertFalse((self.tests / runner.DURATIONS).exists())
 
     def test_each_kind_of_bad_file_fails_and_good_ones_are_counted(self):
         self.write("test_ok.py", PASSING)
@@ -268,11 +374,12 @@ class RunTests(unittest.TestCase):
         self.write("test_alone.py", ALONE, marker=MARKER % "needs the machine")
         self.write("test_fails.py", FAILING)
         with mock.patch.object(sys, "stdout", io.StringIO()) as stdout:
-            status = runner.main(["--tests-dir", str(self.tests), "--jobs", "2"])
+            status = runner.main(["--tests-dir", str(self.tests), "--jobs", "2",
+                                  "--serial-jobs", "3"])
         printed = stdout.getvalue()
         self.assertEqual(status, 1)
         self.assertRegex(printed, r"Ran 4 tests \(0 skipped\) in 3 files in \d+m\d\ds: "
-                                  r"2 in a pool of 2, 1 serial")
+                                  r"2 in a pool of 2, 1 serial, 3 at a time\n")
         self.assertIn("FAILED: 1 file\n  test_fails.py (exit 1)\n", printed)
         self.assertRegex(printed, r"Rerun them: python3 scripts/run_tests.py \S*test_fails\.py\n")
 
@@ -287,6 +394,7 @@ class RunTests(unittest.TestCase):
         self.assertTrue(stdout.getvalue().rstrip().endswith("OK"))
         with mock.patch.object(sys, "stderr", io.StringIO()):
             self.assertEqual(runner.main(["--tests-dir", str(self.tests), "test_absent.py"]), 2)
+            self.assertEqual(runner.main(["--tests-dir", str(self.tests), "--serial-jobs", "0"]), 2)
 
     def test_list_prints_the_lanes_and_runs_nothing(self):
         self.write("test_ok.py", PASSING)

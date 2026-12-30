@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-# test-lane: serial (wall-clock limit, Studio stop limit)
+# test-lane: serial (wall-clock limit)
 """The Studio's spend report is `citizen usage --json`, unchanged, for every grouping it shows."""
 from __future__ import annotations
 

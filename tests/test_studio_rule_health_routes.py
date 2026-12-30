@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: MIT
-# test-lane: serial (Studio stop limit)
 """The rule-health routes refuse anonymous, cross-site and malformed requests (AH-S310, #994)."""
 import json
 import sys

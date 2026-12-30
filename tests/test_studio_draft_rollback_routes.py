@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: MIT
-# test-lane: serial (Studio stop limit)
 """The rollback preview and rollback routes refuse anonymous, cross-origin, malformed and
 unconfirmed requests, name their CLI equivalents, and run the CLI for the rollback itself."""
 from __future__ import annotations

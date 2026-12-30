@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: MIT
-# test-lane: serial (headless Chrome)
 """The Studio's performance budgets (AH-S316): the judging logic, and the live measurements.
 
 The budgets and how each is judged are in ``scripts/studio_budgets.py``. The live tests here
