@@ -1,3 +1,4 @@
+# test-lane: serial (Studio stop limit)
 """Free Studio suites stay discoverable, allowlisted and command-equivalent."""
 from __future__ import annotations
 

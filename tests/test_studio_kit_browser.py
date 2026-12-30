@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# test-lane: serial (headless Chrome, Studio stop limit)
 """Keyboard, theme, clipboard, and contrast checks for the shared Studio kit."""
 import json
 import subprocess

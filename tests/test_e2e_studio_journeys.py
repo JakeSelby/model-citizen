@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# test-lane: serial (headless Chrome)
 """The Studio's user journeys, end to end in headless Chrome, against a fixture home.
 
 Where ``test_e2e_studio_flows`` proves each page works, each test here follows one journey a

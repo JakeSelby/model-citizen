@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# test-lane: serial (real-checkout working tree)
 """New modules from templates and forks of core modules, in a draft's personal root."""
 from __future__ import annotations
 

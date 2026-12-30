@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# test-lane: serial (Studio stop limit)
 """The Evals page's readers and routes (AH-S381, #1333).
 
 Run: python3 -m unittest discover -s tests -p test_studio_evals.py"""

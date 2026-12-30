@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# test-lane: serial (Studio stop limit, real-checkout working tree)
 """Studio's launcher-only HTTP and filesystem boundary."""
 from __future__ import annotations
 

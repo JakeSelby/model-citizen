@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# test-lane: serial (Studio stop limit)
 """The routines routes: shape, session, CSRF, bad input, and presence for install and remove
 (AH-S383, #1335). No test reaches the real `launchctl`: the served Studio runs in a temporary
 home, which `routines` refuses to load an agent for, and the in-process tests pass a fake."""

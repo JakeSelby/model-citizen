@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# test-lane: serial (CPU share)
 """Unit tests for the grade-bash PreToolUse hook.
 
 The safety property under test: a command grades 3 only when something it does cannot be

@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# test-lane: serial (Studio stop limit)
 """Routines on Home (AH-S383, #1335): Home is an attention queue, so a failed or an overdue routine
 is an item with its one action and a healthy routine is none, both in the queue and in what
 `GET /api/home` answers (`home.report`) and serves.

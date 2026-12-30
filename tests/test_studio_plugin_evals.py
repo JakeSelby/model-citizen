@@ -1,3 +1,4 @@
+# test-lane: serial (Studio stop limit)
 """`claude plugin eval` aggregate results imported into the Studio run store."""
 import copy
 import http.client

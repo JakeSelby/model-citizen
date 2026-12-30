@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# test-lane: serial (headless Chrome)
 """The installed-system summary on Baseline, and the open-and-wait helpers other Studio browser
 suites borrow."""
 import json

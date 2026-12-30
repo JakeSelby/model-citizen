@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# test-lane: serial (Studio stop limit, real-checkout working tree)
 """The Changes inbox routes: the draft list, draft create and the apply journal's history."""
 import importlib.machinery
 import importlib.util

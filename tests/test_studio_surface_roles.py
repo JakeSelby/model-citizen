@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# test-lane: serial (Studio stop limit)
 """The Roles surface: spawns, tier, effort, cost, budget and tier rewrites per role (AH-S374, #1326)."""
 import datetime as dt
 import json

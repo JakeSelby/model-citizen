@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# test-lane: serial (Studio stop limit, real-checkout working tree)
 """Agents run the Studio loop from `citizen`: every domain route names a command that parses and
 prints JSON, the commands answer as the routes do, and a headless loop applies what the Studio
 applies. Run: python3 -m unittest discover -s tests -p test_agent_studio_loop.py"""

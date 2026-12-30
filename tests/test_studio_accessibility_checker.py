@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# test-lane: serial (headless Chrome)
 """Edge cases of the hand-written WCAG checker (`studio_a11y_checks.js`) that a looser reading
 of the rules let through: each plant below passed before its fix.
 Run: STUDIO_E2E=1 python3 -m unittest discover -s tests -p test_studio_accessibility_checker.py"""

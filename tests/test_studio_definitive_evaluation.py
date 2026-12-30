@@ -1,3 +1,4 @@
+# test-lane: serial (wall-clock limit)
 """The definitive evaluation in the Studio (AH-S345): strata, config arms and long-session rows in
 the run store, the layer scorecard and judge on run detail, and pack sets in the replay form. The
 definitive launch behind its registered budget is in `test_studio_definitive_launch.py`.

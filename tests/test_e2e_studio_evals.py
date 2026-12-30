@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# test-lane: serial (headless Chrome)
 """The Evals page end to end in headless Chrome: its tabs, the free local suites, the run history
 and a run's page, Compare, the paid launch forms up to every refusal that stops a paid run before
 it starts, Trends, and Before and after, each with data and with none.

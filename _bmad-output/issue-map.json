@@ -5,7 +5,7 @@
   "generated_at": "2026-09-22",
   "next_ids": {
     "bug": 193,
-    "chore": 117,
+    "chore": 124,
     "decision": 15,
     "epic": 30,
     "spike": 22,
@@ -10044,6 +10044,19 @@
       "type": "chore",
       "native_type": "Task",
       "artifact_path": "_bmad-output/implementation-artifacts/AH-C116.md",
+      "parent_bmad_id": null,
+      "parent_github_number": null,
+      "lifecycle": "active",
+      "provenance": "authored"
+    },
+    {
+      "bmad_id": "AH-C123",
+      "github_number": 1406,
+      "github_url": "https://github.com/JakeSelby/model-citizen/issues/1406",
+      "title": "Run the Gate's test files in parallel with a serial lane for timing tests",
+      "type": "chore",
+      "native_type": "Task",
+      "artifact_path": "_bmad-output/implementation-artifacts/AH-C123.md",
       "parent_bmad_id": null,
       "parent_github_number": null,
       "lifecycle": "active",

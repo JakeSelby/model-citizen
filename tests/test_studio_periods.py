@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# test-lane: serial (wall-clock limit, Studio stop limit)
 """Setting periods for the Harness pages, and their route (AH-S369, #1321)."""
 import base64
 import datetime as dt

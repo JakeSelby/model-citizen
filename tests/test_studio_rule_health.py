@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# test-lane: serial (real-checkout working tree)
 """Rule health shows each rule as the engines report it (AH-S310, #994).
 
 The statuses are `citizen usage --rules`'s own; hit figures, precision, cost and effect come from

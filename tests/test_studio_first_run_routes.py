@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# test-lane: serial (Studio stop limit, real-checkout working tree)
 """The first-run routes refuse anonymous, cross-origin and malformed requests, and starting the run
 creates its draft through the CLI once, however often it is asked."""
 from __future__ import annotations

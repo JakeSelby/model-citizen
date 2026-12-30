@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# test-lane: serial (Studio stop limit)
 """The Rules surface of the Harness periods route (AH-S371, #1323)."""
 import base64
 import datetime as dt

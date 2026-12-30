@@ -22,7 +22,7 @@ repository, on their first file read; every other session and tool must read it.
 python3 bin/harness lint
 python3 scripts/bmad_issue_sync.py sprint-status --check
 python3 scripts/bmad_issue_sync.py audit
-python3 -m unittest discover -s tests
+python3 scripts/run_tests.py
 ```
 
 This block is the gate run before every push. The full suite takes longer than a Stop hook may

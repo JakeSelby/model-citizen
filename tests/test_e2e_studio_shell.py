@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# test-lane: serial (headless Chrome)
 """The Studio's shell, end to end in headless Chrome: its session boundary, its navigation, and
 the Home, Sessions, Routines and Baseline pages, each with its negative paths.
 

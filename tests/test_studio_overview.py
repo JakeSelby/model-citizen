@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# test-lane: serial (Studio stop limit)
 """The Studio Overview is a read-only view over the CLI's existing queries."""
 from __future__ import annotations
 

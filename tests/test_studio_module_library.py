@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# test-lane: serial (wall-clock limit)
 """Studio module-library inventory, provenance, projections, and performance."""
 from __future__ import annotations
 

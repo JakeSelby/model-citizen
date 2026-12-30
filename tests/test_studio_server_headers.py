@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# test-lane: serial (Studio stop limit)
 """Non-ASCII authentication headers are refused with a status, never by a dropped connection."""
 import json
 import sys

@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# test-lane: serial (wall-clock limit, real-checkout working tree)
 """Draft module editing identity, preview, conflict, and parity behavior."""
 from __future__ import annotations
 

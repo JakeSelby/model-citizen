@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# test-lane: serial (headless Chrome)
 """The rendered Configure page mounts "Test this draft" for a loaded draft (AH-S308, #991)."""
 from __future__ import annotations
 

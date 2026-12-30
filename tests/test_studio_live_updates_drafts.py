@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# test-lane: serial (headless Chrome)
 """A draft made, saved or discarded outside the Studio raises the topic the Changes inbox reads.
 
 docs/studio.md promises pages refresh within two seconds of a change made from the CLI; a draft

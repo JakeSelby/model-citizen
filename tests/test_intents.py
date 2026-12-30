@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# test-lane: serial (wall-clock limit)
 """Unit tests for the write-intent ledger and the overlap check in front of Edit and Write.
 
 Every test runs under a temporary HOME with its own git repository and sibling worktrees, so no

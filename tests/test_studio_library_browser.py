@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# test-lane: serial (headless Chrome)
 """Module disclosures keep the inventory compact and keyboard accessible."""
 import unittest
 

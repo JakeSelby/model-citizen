@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# test-lane: serial (wall-clock limit)
 """Home never waits on a slow read: `GET /api/home` answers from the cache and warms the rest (#1332).
 
 Every home here is temporary; the slow reads are probes that block on an event the test holds.

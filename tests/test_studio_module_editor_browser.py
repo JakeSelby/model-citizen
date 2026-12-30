@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# test-lane: serial (headless Chrome, real-checkout working tree)
 """Hosted-browser module editor lint, keyboard, and narrow-layout coverage."""
 from __future__ import annotations
 

@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# test-lane: serial (wall-clock limit)
 """The credential probe reports an unauthenticatable environment as an error, and does it at once.
 
 The failure it exists to catch is a container whose only login is an interactive session: the

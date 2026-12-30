@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# test-lane: serial (wall-clock limit)
 """The Studio qualification's time bounds, process cleanup, browser choice and records hold."""
 import importlib.util
 import io

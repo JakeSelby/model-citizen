@@ -1,3 +1,4 @@
+# test-lane: serial (Studio stop limit)
 """Two finished replay targets compared with the engine's paired intervals (AH-S307, #990).
 
 Each side is a target of a finished replay that went through `replay.execute`; the comparison

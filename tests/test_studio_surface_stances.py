@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# test-lane: serial (Studio stop limit)
 """The Stances page's surface: one row per stance per variant period (AH-S373, #1325)."""
 import datetime as dt
 import json

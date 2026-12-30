@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# test-lane: serial (real-checkout working tree)
 """Roll back an applied draft from its apply journal: byte-for-byte restores, refusals that name
 the later apply or edit in the way, a rollback that is itself journalled and reversible, and an
 Activity entry linked to the apply it reversed."""

@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# test-lane: serial (headless Chrome)
 """The operational look as rendered: shell geometry, compact Home rows and no boxed sections."""
 from __future__ import annotations
 

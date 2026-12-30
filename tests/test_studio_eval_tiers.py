@@ -1,3 +1,4 @@
+# test-lane: serial (Studio stop limit)
 """The evaluation tiers and unit evals run from the Studio (AH-S305).
 
 The engines' output reaches the route unchanged: the unit eval's analysis equals

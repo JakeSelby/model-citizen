@@ -1,3 +1,4 @@
+# test-lane: serial (Studio stop limit)
 """Pre-register a draft test so it can say whether the change helped (AH-S346, #1211).
 
 A registration is written before the run from the engine's pre-registration template, committed to

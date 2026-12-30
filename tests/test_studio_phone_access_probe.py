@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# test-lane: serial (Studio stop limit)
 """How the Studio's loopback boundary treats the request shapes of phone-access transports.
 
 A byte tunnel such as an SSH local forward delivers the browser's own Host and Origin headers

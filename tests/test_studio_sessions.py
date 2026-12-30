@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# test-lane: serial (Studio stop limit)
 """The Sessions page's routes: cost per turn, context per call against the 160k and 400k lines,
 reset events and sessions by cost, read from the transcript index (AH-S377, #1329).
 

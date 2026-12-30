@@ -1,3 +1,4 @@
+# test-lane: serial (wall-clock limit)
 """Run-history indexing, paging and commit-scoped flaky classification."""
 import json
 import sqlite3

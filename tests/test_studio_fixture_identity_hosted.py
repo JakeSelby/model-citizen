@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# test-lane: serial (headless Chrome, real-checkout working tree)
 """The real module editor fixture seeds its draft on a host with no Git identity at all."""
 import os
 import subprocess

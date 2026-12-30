@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# test-lane: serial (headless Chrome)
 """The Harness pages and Changes, end to end in headless Chrome: every setting control, every way
 an edit reaches a draft or is dropped, and every refusal a person meets on the way to an apply and
 its rollback.
