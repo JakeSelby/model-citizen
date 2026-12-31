@@ -229,7 +229,8 @@ class StudioBrowserTests(unittest.TestCase):
                         GIT_COMMITTER_EMAIL=GIT_EMAIL)
         self.addCleanup(self._stop_studio)
         launched = subprocess.run(
-            [sys.executable, str(CLI), "studio", "--detach", "--no-open", "--json"],
+            # `studio_cli`: a class that serves a checkout of its own names its CLI there.
+            [sys.executable, str(getattr(self, "studio_cli", CLI)), "studio", "--detach", "--no-open", "--json"],
             env=self.env, capture_output=True, text=True, timeout=45)
         self.assertEqual(launched.returncode, 0, launched.stderr)
         self.started = json.loads(launched.stdout)

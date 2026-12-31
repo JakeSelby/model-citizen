@@ -8,9 +8,11 @@ DevTools, so ``:focus-visible`` styles apply as they do for a keyboard user.
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from pathlib import Path
@@ -217,8 +219,7 @@ SETTLED = ("(() => { const busy = document.querySelector('[aria-busy=true], .man
            " const heading = document.querySelector('main h1');"
            " return !busy && heading !== null && !heading.dataset.a11yStale && stable; })()")
 # Counts the page's reads in flight. SETTLED cannot see one that refreshes data already on the page,
-# and its answer can still enable or disable a control: the draft picker lists the drafts of the
-# shared repository, which other test processes add and discard.
+# and its answer can still enable or disable a control, as the draft list does the draft picker.
 TRACK_READS = """
 (() => {
   const original = globalThis.fetch.bind(globalThis);
@@ -229,9 +230,8 @@ TRACK_READS = """
   };
 })();
 """
-# One draft, always listed. The Studio under test lists the drafts of the shared repository and reads
-# them again as another test process makes or discards one, so mid-walk the picker could lose its
-# last draft and be disabled after it was marked as a control Tab must reach.
+# One draft, always listed: the picker is disabled with none, and a walk must reach it. The checkout
+# these tests serve is their own (`setUpClass`), so its real list holds only what a test made.
 ONE_DRAFT = """
 (() => {
   const original = globalThis.fetch.bind(globalThis);
@@ -363,6 +363,24 @@ class StudioAccessibilityBrowserTests(unittest.TestCase):
     _stop_browser = browser_support.StudioBrowserTests._stop_browser
     _stop_studio = browser_support.StudioBrowserTests._stop_studio
 
+    @classmethod
+    def setUpClass(cls):
+        """Serve a clone of this checkout's commit, as the end-to-end flows do.
+
+        Every page that lists drafts (the Changes inbox, the draft picker) reads the repository
+        the Studio is served from. In the shared one, other test processes make and discard
+        drafts, so a row could leave the page under a keyboard walk and take the focus with it.
+        The clone's refs hold only the drafts these tests make. Uncommitted edits are not in it.
+        """
+        super().setUpClass()
+        if browser_support._chrome() is None and not e2e_support.opted_in():
+            return  # every test skips in setUp: no clone to pay for
+        temporary = tempfile.TemporaryDirectory(prefix="studio-a11y-")
+        cls.addClassCleanup(temporary.cleanup)
+        cls.checkout = e2e_support.clone_checkout(
+            Path(os.path.realpath(temporary.name)) / "checkout")
+        cls.studio_cli = cls.checkout / "bin" / "harness"
+
     def setUp(self):
         # The studio-e2e job opts in: there a missing Chrome fails instead of skipping.
         if e2e_support.opted_in():
@@ -371,7 +389,7 @@ class StudioAccessibilityBrowserTests(unittest.TestCase):
         self.env["HARNESS_WORKTREE_ROOT"] = str(Path(self.temporary.name) / "worktrees")
         config_path = self.home / ".config" / "agent-harness" / "config.json"
         config_path.parent.mkdir(parents=True)
-        config_path.write_bytes((browser_support.REPO / "config.example.json").read_bytes())
+        config_path.write_bytes((self.checkout / "config.example.json").read_bytes())
         self.devtools.call("Page.enable")
         self.devtools.call("Page.addScriptToEvaluateOnNewDocument", {"source": TRACK_READS})
 
@@ -887,7 +905,8 @@ class StudioAccessibilityBrowserTests(unittest.TestCase):
         # The suite's isolation sets HARNESS_QUIET, which silences --json; this call reads it.
         loud = {key: value for key, value in self.env.items() if key != "HARNESS_QUIET"}
         created = draft_support.create_draft(self, draft, loud, timeout=30,
-                                             stop=self._stop_studio)
+                                             stop=self._stop_studio, repo=self.checkout,
+                                             cli=self.studio_cli)
         self.assertEqual(created.returncode, 0, created.stderr or created.stdout)
         described = json.loads(created.stdout)
         revision = described.get("revision") or described.get("draft", {}).get("revision")
