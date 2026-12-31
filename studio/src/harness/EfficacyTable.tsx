@@ -77,8 +77,8 @@ export function EfficacyTable({ caption, rows, columns, itemHeading = "Item" }: 
                 {measuring
                   ? <Stack gap="xs" align="flex-start">
                     <Badge className="harness-badge" color="blue" variant="dot" tt="none">{measuringText(row)}</Badge>
-                    <Anchor component={Link} to={row.evals_href ?? DEFAULT_EVALS_HREF} size="sm"
-                      aria-label={`Before and after in Evals: ${row.item_label}`}>Before and after in Evals</Anchor>
+                    {(index === 0 || role) && <Anchor component={Link} to={row.evals_href ?? DEFAULT_EVALS_HREF} size="sm"
+                      aria-label={`Before and after in Evals: ${row.item_label}`}>Before and after in Evals</Anchor>}
                   </Stack>
                   : <Badge className="harness-badge" color="gray" variant="dot" tt="none">{statusText(row)}</Badge>}
               </Table.Td>}

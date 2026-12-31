@@ -1,9 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import type { PeriodRow, SettingRow } from "../src/harness/model.ts";
+import { createElement as h } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { MantineProvider } from "@mantine/core";
+import { MemoryRouter } from "react-router-dom";
+
+import { EfficacyTable } from "../src/harness/EfficacyTable.tsx";
+import { groupRows, periodRole, type PeriodRow, type SettingRow } from "../src/harness/model.ts";
 import { ruleSettingRows } from "../src/pages/harness/rulesModel.ts";
 import { withSwitchDates } from "../src/pages/harness/skillsModel.ts";
+import { settingRowsFromPeriods } from "../src/pages/harness/sourcesModel.ts";
 import type { RuleHealth } from "../src/reports/rules/model.ts";
 import type { SelectionReport } from "../src/selection/model.ts";
 
@@ -44,4 +51,22 @@ test("a baseline that keeps a skill's setting is not when the skill last changed
   assert.deepEqual([moved.last_changed, moved.last_change_note], [SWITCHED, "Switched to Off"]);
   assert.equal(kept, skills[1], "a skill only a baseline touched keeps its row");
   assert.equal(back.last_changed, SWITCHED);
+});
+
+test("a baseline under the same harness version is not when a source last changed", () => {
+  const rows = settingRowsFromPeriods([
+    row("core", "0.14.2", START, SWITCHED), row("core", "0.15.0", SWITCHED, BASELINE), row("core", "0.15.0", BASELINE, null),
+    row("personal", "0.15.0", START, BASELINE), row("personal", "0.15.0", BASELINE, null),
+  ]);
+  assert.deepEqual(rows.map((item) => [item.item_id, item.last_changed, item.last_change_note]),
+    [["core", SWITCHED, "harness 0.15.0 · measured"], ["personal", null, undefined]]);
+});
+
+test("Efficacy calls periods before and after only when the setting changed between them", () => {
+  const roles = Object.fromEntries(groupRows(PERIODS).map((group) =>
+    [group.item_id, group.rows.map((_row, index) => periodRole(group.rows, index))]));
+  assert.deepEqual(roles, { moved: [null, null, null], kept: [null, null], back: [null, "Before", "After"] });
+  const html = renderToStaticMarkup(h(MantineProvider, {}, h(MemoryRouter, {},
+    h(EfficacyTable, { caption: "Rules", rows: PERIODS, columns: [] }))));
+  assert.equal((html.match(/Before and after in Evals<\/a>/g) ?? []).length, 1, "only the switched item links a comparison");
 });

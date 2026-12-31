@@ -160,10 +160,15 @@ export function lastSwitch(rows: PeriodRow[]): PeriodRow | undefined {
     .filter((row, index, sorted) => index > 0 && row.setting_label !== sorted[index - 1].setting_label).at(-1);
 }
 
-/** "Before" for a period followed by a measuring one, "After" for the measuring one, else none. */
+/**
+ * "After" for a measuring period that began with a switch, "Before" for the one it replaced, else
+ * none: a baseline that keeps the setting has nothing to compare.
+ */
 export function periodRole(rows: PeriodRow[], index: number): "Before" | "After" | null {
-  if (rows[index].status === "measuring") return rows.length > 1 ? "After" : null;
-  return rows[index + 1]?.status === "measuring" ? "Before" : null;
+  const switched = (at: number) => at > 0 && rows[at]?.status === "measuring"
+    && rows[at].setting_label !== rows[at - 1].setting_label;
+  if (switched(index)) return "After";
+  return switched(index + 1) ? "Before" : null;
 }
 
 export function efficacySummary(rows: PeriodRow[]): string {
