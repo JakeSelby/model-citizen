@@ -1,9 +1,11 @@
 """A paid confirmation can bind the built target's content, and `start` refuses a different one."""
+import concurrent.futures
 import json
 import os
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -111,6 +113,68 @@ class ConfirmationTargetTests(unittest.TestCase):
         self.assertIsNotNone(self.confirmation(supervisor, token))
         service.content = "previewed\n"
         self.assertEqual(self.start(supervisor, token)["status"], "queued")
+
+    def test_a_stalled_identity_check_does_not_hold_the_supervisor_lock(self):
+        service = GitTargetService()
+        supervisor = self.supervisor(service)
+        token = self.preview(
+            supervisor, target_identity=self.previewed_identity(service))["confirmation_token"]
+        original = runs.built_target_identity
+        entered, release, listed = threading.Event(), threading.Event(), threading.Event()
+
+        def stalled(prepared):
+            entered.set()
+            if not release.wait(timeout=30):
+                raise AssertionError("the test did not release the held identity check")
+            return original(prepared)
+
+        # The run store belongs to the thread that opened it, so each thread has a supervisor.
+        def start():
+            own = runs.RunSupervisor(self.root / "studio", self.catalog, 1, target_service=service)
+            try:
+                return self.start(own, token)
+            finally:
+                own.close()
+
+        def observe():
+            own = runs.RunSupervisor(self.root / "studio", self.catalog, 1, target_service=service)
+            try:
+                own.list()
+                listed.set()
+            finally:
+                own.close()
+
+        with mock.patch.object(runs, "built_target_identity", side_effect=stalled), \
+                concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            try:
+                starting = pool.submit(start)
+                self.assertTrue(entered.wait(timeout=20))
+                observing = pool.submit(observe)
+                self.assertTrue(listed.wait(timeout=10),
+                                "another caller waited for the lock behind the identity check")
+            finally:
+                release.set()
+            observing.result(timeout=20)
+            self.assertEqual(starting.result(timeout=20)["status"], "queued")
+
+    def test_a_confirmation_bound_while_the_target_builds_is_refused(self):
+        service = GitTargetService()
+        supervisor = self.supervisor(service)
+        token = self.preview(supervisor)["confirmation_token"]
+        path = supervisor.state_root / "confirmations" / supervisor._confirmation_name(token)
+        original = service.build
+
+        def binding_build(*args):
+            built = original(*args)
+            value = json.loads(path.read_text(encoding="utf-8"))
+            value["target_identity"] = {"tree": "a" * 40, "config_digest": "a" * 64}
+            path.write_text(json.dumps(value), encoding="utf-8")
+            return built
+
+        with mock.patch.object(service, "build", side_effect=binding_build), \
+                self.assertRaisesRegex(runs.RunError, "target changed since the preview"):
+            self.start(supervisor, token)
+        self.assertEqual(supervisor.list(), [])
 
     def test_a_confirmation_without_a_target_identity_keeps_its_shape_and_behaviour(self):
         supervisor = self.supervisor(FixtureTargetService())

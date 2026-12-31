@@ -1426,6 +1426,7 @@ class RunSupervisor:
         reserved = False
         spend_plan = None
         request_digest = None
+        target_bound = False
         try:
             with self.lock():
                 self._recover_locked()
@@ -1437,7 +1438,8 @@ class RunSupervisor:
                             suite.suite_id, suite.version, parameters, target_kind, target_ref,
                             cases, spend_plan)
                         request_digest = spend_guard.confirmation_digest(request)
-                        self._check_confirmation_locked(confirmed, request_digest)
+                        _name, pending = self._load_confirmation_locked(confirmed, request_digest)
+                        target_bound = pending.get("target_identity") is not None
                         # The estimate made now, under the lock, against a caller's ceiling (a
                         # registered whole-run budget): checked at start, not only at preview.
                         spend_guard.check_ceiling(spend_plan, estimate_ceiling_usd)
@@ -1454,21 +1456,24 @@ class RunSupervisor:
                 prepared = self.target_service.build(target_kind, target_ref, target_directory)
             except targets.TargetError as exc:
                 raise RunError(str(exc)) from exc
+            expected_source = str(target_directory / "source")
+            expected_profile = str(target_directory / "profile")
+            if (not isinstance(prepared, dict)
+                    or prepared.get("source_path") != expected_source
+                    or prepared.get("profile_path") != expected_profile):
+                raise RunError("target service returned paths outside the reserved run target")
+            # Git runs before the lock, so a stalled one holds up no other run. The build is this
+            # run's own detached clone, so its identity cannot change before the comparison below.
+            built_identity = built_target_identity(prepared) if target_bound else None
             with self.lock():
                 self._recover_locked()
                 reservation = self._read_preparation_locked(run_id)
-                expected_source = str(target_directory / "source")
-                expected_profile = str(target_directory / "profile")
-                if (not isinstance(prepared, dict)
-                        or prepared.get("source_path") != expected_source
-                        or prepared.get("profile_path") != expected_profile):
-                    raise RunError("target service returned paths outside the reserved run target")
                 if request_digest is not None:
                     _name, pending = self._load_confirmation_locked(confirmed, request_digest)
                     # The preview built its own copy; a branch that moved or a worktree edited
                     # since then builds different content under the same request digest.
                     bound = pending.get("target_identity")
-                    if bound is not None and built_target_identity(prepared) != bound:
+                    if bound is not None and built_identity != bound:
                         raise RunError("target changed since the preview; preview again")
                 target = {
                     "kind": target_kind,

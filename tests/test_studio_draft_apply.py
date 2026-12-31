@@ -699,6 +699,25 @@ class DraftApplyTests(unittest.TestCase):
             self.assertNotIn("greeting", restored.get("rules", {}))
             self.assertNotIn("rules/greeting.md", _tree(home.dest))
 
+    def test_a_draft_reviews_when_the_checkout_root_and_the_destination_are_both_registered(self):
+        with self.checkout_root_draft("apply-both") as (name, initial, home, _base, checkout_root):
+            revision = self._add_switched_rule(name, initial["revision"])
+            both = [str(checkout_root), str(home.dest)]
+            live = dict(self.initial, primitive_roots=both)
+            home.config.write_text(json.dumps(live, indent=2) + "\n", encoding="utf-8")
+            home.dest.mkdir(parents=True)
+
+            review = self._review(home, name)
+            self.assertTrue(review["can_apply"], review["refusals"])
+            # The destination is registered already, so only the switch is written.
+            self.assertEqual([row["key"] for row in review["config"]], ["rules.greeting"])
+
+            code, result = self._apply(home, name, revision)
+            self.assertEqual((code, result["status"]), (0, "applied"), result["message"])
+            applied = json.loads(home.config.read_text(encoding="utf-8"))
+            self.assertEqual(applied["primitive_roots"], both)
+            self.assertEqual(applied["rules"]["greeting"], "on")
+
     def test_a_registered_checkout_root_holding_files_is_refused(self):
         with self.checkout_root_draft("apply-occupied") as (name, initial, home, _base, checkout_root):
             revision = self._add_switched_rule(name, initial["revision"])

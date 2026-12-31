@@ -533,6 +533,14 @@ def _check_environment(home: Path) -> Dict[str, str]:
     return environment
 
 
+def _with_root_at(roots: Any, live_dest: Path, dest: Path) -> Any:
+    """`primitive_roots` with the live destination, however it is spelled, replaced by `dest`."""
+    if not isinstance(roots, list):
+        return roots
+    return [str(dest) if isinstance(value, str) and _real(value) == _real(live_dest) else value
+            for value in roots]
+
+
 def _simulate(repo: Path, worktree: Path, base: Mapping[str, Any], draft: Mapping[str, Any],
               live_bytes: Optional[bytes], live_dest: Path,
               root_operations: List[Dict[str, Any]]) -> Tuple[List[str], List[Dict[str, str]]]:
@@ -540,20 +548,29 @@ def _simulate(repo: Path, worktree: Path, base: Mapping[str, Any], draft: Mappin
 
     The installed CLI writes each key, retrying a refused one after every success, and the result
     must hold the draft's value for every key it changes. The order found is the one apply runs.
+    The changes are chosen against the live destination, as the plan chooses them, and only then
+    pointed at the copy, which already holds the files the plan writes.
     """
+    live = _read_json_bytes(live_bytes)
+    changes, _refusals = _config_changes(repo, worktree, base, draft, live, live_dest,
+                                         _writes_root(root_operations))
     with tempfile.TemporaryDirectory(prefix="studio-apply-") as temporary:
         home = Path(temporary)
         path = config_file(home)
         path.parent.mkdir(parents=True)
-        if live_bytes is not None:
-            path.write_bytes(live_bytes)
         dest = destination(home)
+        if live_bytes is not None:
+            roots = live.get("primitive_roots")
+            copied = _with_root_at(roots, live_dest, dest)
+            path.write_bytes(live_bytes if copied == roots else
+                             json.dumps(dict(live, primitive_roots=copied)).encode("utf-8"))
         if live_dest.is_dir():
             shutil.copytree(str(live_dest), str(dest), symlinks=True)
         _write_root(dest, root_operations, [])
-        changes, _refusals = _config_changes(repo, worktree, base, draft,
-                                             _read_json_bytes(live_bytes), dest,
-                                             _writes_root(root_operations))
+        for row in changes:
+            if row["key"] == "primitive_roots" and row["action"] == "set":
+                row["after"] = _with_root_at(row["after"], live_dest, dest)
+                row["value"] = _value_text(row["after"])
         pending = sorted((item for item in changes if item["action"] in ("set", "unset")),
                          key=_priority)
         environment = _check_environment(home)

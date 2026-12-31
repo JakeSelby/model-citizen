@@ -3,6 +3,7 @@
 the draft itself edits `primitive_roots`, matching by real path, and an unlistable folder."""
 from __future__ import annotations
 
+import json
 import os
 import sys
 import tempfile
@@ -81,6 +82,20 @@ class RegisteredRootPlanningTests(unittest.TestCase):
                 _changes, refusals = self._changes(roots, draft, dict(roots))
                 self.assertEqual([item["code"] for item in refusals], ["root-in-checkout"])
                 self.assertIn("could not be listed (Permission denied)", refusals[0]["message"])
+
+    def test_simulation_finds_a_planned_variant_when_the_destination_is_already_registered(self):
+        text = (ROOT / "primitives" / "stances" / "voice" / "concise.md").read_bytes()
+        operations = [{"path": "stances/voice/brisk.md", "draft_path": OWN + "/stances/voice/brisk.md",
+                       "action": "write", "content": text, "prior": None, "prior_mode": 0,
+                       "executable": False}]
+        config = json.loads((ROOT / "config.example.json").read_text(encoding="utf-8"))
+        base = dict(config, primitive_roots=[str(ROOT / OWN)])
+        draft = dict(base, stances=dict(base["stances"], voice="brisk"))
+        live = dict(base, primitive_roots=[str(ROOT / OWN), str(self.dest)])
+        order, refusals = draft_apply._simulate(ROOT, self.worktree, base, draft,
+                                                json.dumps(live).encode("utf-8"), self.dest, operations)
+        self.assertEqual((order, refusals), (["stances.voice"], []))
+        self.assertEqual(list(self.dest.iterdir()), [])
 
 
 if __name__ == "__main__":
