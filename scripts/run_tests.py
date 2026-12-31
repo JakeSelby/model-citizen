@@ -27,12 +27,13 @@ fixture of its own, or in a module with one, is never divided: its tests may sha
 fixture made. `--whole-files` turns this off.
 
 `--clone` runs a clone of the checkout's HEAD commit in place of the checkout itself: in a new
-temporary folder, removed again however the run ends. The suite's cost then does not depend on
-what else the machine holds, since a product lookup pays for every working tree registered in the
-repository it runs in and a clone has one, and what is tested is the commit, exactly what a push
-sends. It refuses to start when tracked files differ from HEAD, because the result would not
-describe the files on disk; an untracked test file is not in the commit and is named as not run.
-Results and the rerun command name the caller's paths.
+temporary folder, removed again when the run ends, fails or is stopped. The suite's cost then does
+not depend on what else the machine holds, since a product lookup pays for every working tree
+registered in the repository it runs in and a clone has one, and what is tested is the commit,
+exactly what a push sends. It refuses to start when tracked files differ from HEAD, because the
+result would not describe the files on disk; an untracked or ignored test file is not in the
+commit and is named as not run, before the run and again in its summary. Results and the rerun
+command name the caller's paths.
 
 Nothing may be lost on the way: a file that reports no tests, exits without a result or outlives
 its time limit fails the run, a part that runs any number of tests but its own fails it too, and
@@ -48,8 +49,8 @@ and the failing files again at the end as one command.
     python3 scripts/run_tests.py --timings t.tsv # each job's seconds, slowest first
     python3 scripts/run_tests.py --record-durations  # update the order's figures from this run
 
-Exit status: 0 when every job passed, 1 when any failed, 2 for a bad marker, durations file or
-argument, or a checkout `--clone` will not run.
+Exit status: 0 when every job passed, 1 when any failed or no test file ran, 2 for a bad marker,
+durations file or argument, or a checkout `--clone` will not run.
 """
 from __future__ import annotations
 
@@ -58,6 +59,7 @@ import concurrent.futures
 import fnmatch
 import os
 import re
+import shlex
 import shutil
 import signal
 import statistics
@@ -139,6 +141,10 @@ class DurationsError(ValueError):
 
 class CloneError(ValueError):
     """A checkout `--clone` will not run: not one, or its tracked files differ from HEAD."""
+
+
+class Stopped(Exception):
+    """The run was stopped before this job's process could start."""
 
 
 class Listed(NamedTuple):
@@ -279,17 +285,26 @@ def _child(tests_dir: Path, boot: str, arguments: Sequence[str]) -> List[str]:
 
 HOST_IDENTITY = ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME",
                  "GIT_COMMITTER_EMAIL", "EMAIL")
+# What Git sets for a hook, and what points any git command at one repository whatever folder it
+# is run in: left in place, a fixture's commit would land in the repository the hook belongs to.
+GIT_PLACE = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+             "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_PREFIX", "GIT_NAMESPACE")
+
+
+def _without(names: Sequence[str]) -> Dict[str, str]:
+    return {key: value for key, value in os.environ.items() if key not in names}
 
 
 def _environment() -> Dict[str, str]:
-    """What a test process inherits: this process's environment, without a Git identity.
+    """What a test process inherits: this process's environment, without a Git identity or the
+    variables that place Git in one repository.
 
     A hosted runner has none, and a developer's machine has two: the variables above, and the one
     Git makes up from the login and host name. A test that commits with either passes here and
     fails there, so neither is handed on: the variables are dropped and `user.useConfigOnly`
     forbids the made-up one. A fixture that commits supplies an identity of its own.
     """
-    env = {key: value for key, value in os.environ.items() if key not in HOST_IDENTITY}
+    env = _without(HOST_IDENTITY + GIT_PLACE)
     try:
         count = max(0, int(env.get("GIT_CONFIG_COUNT", "0")))
     except ValueError:
@@ -390,8 +405,9 @@ def schedule(tests_dir: Path, names: Iterable[str], shard: bool = True,
 
 
 def _git(folder: Path, *arguments: str) -> "subprocess.CompletedProcess[str]":
-    return subprocess.run(["git", "-C", str(folder)] + list(arguments), stdin=subprocess.DEVNULL,
-                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+    return subprocess.run(["git", "-C", str(folder)] + list(arguments), env=_without(GIT_PLACE),
+                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, universal_newlines=True)
 
 
 def checkout_of(tests_dir: Path) -> Path:
@@ -410,9 +426,13 @@ def checkout_of(tests_dir: Path) -> Path:
 
 
 def untracked_tests(root: Path, tests_dir: Path) -> List[str]:
-    """Test files on disk that the HEAD commit does not hold, so a clone of it cannot run them."""
-    listed = _git(root, "ls-files", "--others", "--exclude-standard", "--", str(tests_dir))
-    return sorted(Path(line).name for line in listed.stdout.splitlines()
+    """Test files on disk that the HEAD commit does not hold, so a clone of it cannot run them:
+    the ignored ones too, which a listing with the standard excludes would leave out."""
+    listed = _git(root, "ls-files", "-z", "--others", "--", str(tests_dir))
+    if listed.returncode != 0:
+        raise CloneError("could not list the untracked files of %s: %s"
+                         % (root, listed.stderr.strip()))
+    return sorted(Path(line).name for line in listed.stdout.split("\0")
                   if fnmatch.fnmatchcase(Path(line).name, PATTERN)
                   and (root / line).parent == tests_dir)
 
@@ -440,20 +460,62 @@ def clone_head(root: Path) -> Path:
 
 
 def remove_clone(clone: Path) -> None:
-    """Remove a clone and the temporary folder made for it, read-only files included."""
-    def writable(function, path, _error):
-        os.chmod(path, 0o700)
-        function(path)
-    shutil.rmtree(str(clone.parent), onerror=writable)
+    """Remove a clone and the temporary folder made for it. A failure is only a warning: raised
+    from the end of a run, it would replace the run's own result."""
+    folder = str(clone.parent)
+    try:
+        try:
+            shutil.rmtree(folder)
+        except OSError:
+            # A test may have left a folder read-only, which keeps what it holds from being removed.
+            os.chmod(folder, 0o700)
+            for parent, names, _files in os.walk(folder):
+                for path in (os.path.join(parent, name) for name in names):
+                    if not os.path.islink(path):
+                        os.chmod(path, 0o700)  # before the walk goes down into it
+            shutil.rmtree(folder)
+    except OSError as error:
+        print("warning: could not remove the temporary clone %s: %s" % (folder, error),
+              file=sys.stderr)
 
 
 def _stop(process: "subprocess.Popen[bytes]") -> None:
-    """End the job's whole process group: a test may have left a server or a browser."""
+    """End the job's whole process group, whether or not the job itself has ended: a test may
+    have left a server or a browser."""
     try:
         os.killpg(process.pid, signal.SIGKILL)
     except (OSError, AttributeError):
         process.kill()
     process.wait()
+
+
+class Running:
+    """The test processes alive now. One lock covers starting one and stopping them all, so an
+    interrupt cannot miss a process that was just being started."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._alive = set()  # type: set
+        self.stopped = False
+
+    def start(self, command: Sequence[str], **options) -> "subprocess.Popen[bytes]":
+        with self._lock:
+            if self.stopped:
+                raise Stopped()
+            process = subprocess.Popen(command, **options)
+            self._alive.add(process)
+            return process
+
+    def end(self, process: "subprocess.Popen[bytes]") -> None:
+        _stop(process)
+        with self._lock:
+            self._alive.discard(process)
+
+    def stop(self) -> None:
+        with self._lock:
+            self.stopped = True
+            for process in self._alive:
+                _stop(process)
 
 
 def judge(name: str, lane: str, code: Optional[int], output: str, seconds: float,
@@ -481,7 +543,8 @@ def judge(name: str, lane: str, code: Optional[int], output: str, seconds: float
 
 
 def run_file(tests_dir: Path, name: str, lane: str, timeout: float,
-             running: Optional[set] = None, job: Optional[Job] = None) -> Outcome:
+             running: Optional[Running] = None, job: Optional[Job] = None) -> Outcome:
+    running = Running() if running is None else running
     if job is not None and job.only:
         command = _child(tests_dir, PART_BOOT, [job.file] + [item.test for item in job.only])
     else:
@@ -489,19 +552,15 @@ def run_file(tests_dir: Path, name: str, lane: str, timeout: float,
     started = time.monotonic()
     # A file, not a pipe: a chatty test must not block on a reader, and nothing is held in memory.
     with tempfile.TemporaryFile() as log:
-        process = subprocess.Popen(command, cwd=str(tests_dir.parent), env=_environment(),
-                                   stdin=subprocess.DEVNULL,
-                                   stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-        if running is not None:
-            running.add(process)
+        process = running.start(command, cwd=str(tests_dir.parent), env=_environment(),
+                                stdin=subprocess.DEVNULL,
+                                stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
         try:
             code = process.wait(timeout=timeout)  # type: Optional[int]
         except subprocess.TimeoutExpired:
-            _stop(process)
             code = None
-        finally:
-            if running is not None:
-                running.discard(process)
+        finally:  # a file that passed too: what it left running would share the serial lane
+            running.end(process)
         log.seek(0)
         output = log.read().decode("utf-8", "replace")
     if job is None or not job.only:
@@ -532,8 +591,7 @@ def run(tests_dir: Path, names: Sequence[str], jobs: int, timeout: float,
     heavy_jobs = default_heavy_jobs(jobs) if heavy_jobs is None else heavy_jobs
     pooled, serial = schedule(tests_dir, names, shard, width=jobs)
     printing = threading.Lock()
-    halted = threading.Event()
-    running = set()  # type: set
+    running = Running()
     outcomes = []  # type: List[Outcome]
 
     def drain(lane_jobs: List[Job], width: int, heavy_width: int) -> List[Outcome]:
@@ -545,7 +603,7 @@ def run(tests_dir: Path, names: Sequence[str], jobs: int, timeout: float,
         def take() -> Optional[Job]:
             """The longest job that may start now; a heavy one waits for a heavy place."""
             with turn:
-                while waiting and not halted.is_set():
+                while waiting and not running.stopped:
                     for index, job in enumerate(waiting):
                         if not job.heavy or heavy_now[0] < heavy_width:
                             heavy_now[0] += job.heavy
@@ -568,6 +626,8 @@ def run(tests_dir: Path, names: Sequence[str], jobs: int, timeout: float,
                             print("----- end of %s -----" % outcome.name, file=out)
                         out.flush()
                     done[job.name] = outcome
+                except Stopped:
+                    return
                 finally:
                     with turn:
                         heavy_now[0] -= job.heavy
@@ -578,11 +638,9 @@ def run(tests_dir: Path, names: Sequence[str], jobs: int, timeout: float,
             for future in [executor.submit(work) for _ in range(max(1, width))]:
                 future.result()
         except BaseException:  # an interrupt: leave no test process, server or browser behind
-            halted.set()
+            running.stop()
             with turn:
                 turn.notify_all()
-            for process in list(running):
-                _stop(process)
             raise
         finally:
             executor.shutdown(wait=True)
@@ -598,15 +656,17 @@ def run(tests_dir: Path, names: Sequence[str], jobs: int, timeout: float,
 
 
 def jobs_under_load(jobs: int, busy: Optional[int]) -> int:
-    """The pool for a machine with `busy` cores already taken: one worker fewer for each, never
+    """The pool for a machine with about `busy` cores taken: one worker fewer for each, never
     under two. Work that is already running takes its cores whatever this does, and a full pool
     beside it starves the tests into their own time limits."""
     return jobs if busy is None else max(min(jobs, 2), jobs - busy)
 
 
 def busy_cores() -> Optional[int]:
-    """Processes running or waiting for a core right now, the middle of three looks, or None where
-    `ps` cannot say. Not the load average: that still shows a run that ended a minute ago."""
+    """About how many cores other work holds: the processes running or waiting for one right now,
+    the middle of three looks, at most every core there is, or None where `ps` cannot say. A
+    process counts once however many threads it runs, so a build of many threads reads low. Not
+    the load average: that still shows a run that ended a minute ago."""
     looks = []
     for _ in range(3):
         try:
@@ -620,12 +680,12 @@ def busy_cores() -> Optional[int]:
         looks.append(max(0, sum(1 for state in listed.stdout.split()
                                 if state.startswith("R")) - 1))
         time.sleep(0.1)
-    return sorted(looks)[1]
+    return min(sorted(looks)[1], os.cpu_count() or 1)
 
 
 def summary(outcomes: Sequence[Outcome], jobs: int, seconds: float, tests_dir: Path,
             serial_jobs: int = 1, heavy_jobs: Optional[int] = None, clone: bool = False,
-            busy: Optional[Tuple[int, int]] = None) -> str:
+            busy: Optional[Tuple[int, int]] = None, uncommitted: Sequence[str] = ()) -> str:
     heavy_jobs = default_heavy_jobs(jobs) if heavy_jobs is None else heavy_jobs
     failed = [outcome for outcome in outcomes if not outcome.passed]
     files = {outcome.file or outcome.name for outcome in outcomes}
@@ -644,7 +704,13 @@ def summary(outcomes: Sequence[Outcome], jobs: int, seconds: float, tests_dir: P
     if split:
         lines.append("%d of the files ran in %d parts"
                      % (len({outcome.file for outcome in split}), len(split)))
-    if failed:
+    if uncommitted:
+        lines.append("Not run, since the commit does not hold them: %d test file%s (%s)"
+                     % (len(uncommitted), "" if len(uncommitted) == 1 else "s",
+                        ", ".join(uncommitted)))
+    if not outcomes:
+        lines.append("FAILED: no test file ran in %s" % tests_dir)
+    elif failed:
         try:
             shown = tests_dir.relative_to(Path.cwd())
         except ValueError:
@@ -654,8 +720,11 @@ def summary(outcomes: Sequence[Outcome], jobs: int, seconds: float, tests_dir: P
                      "FAILED: %d file%s" % (len(failed), "" if len(failed) == 1 else "s"))
         lines.extend("  %s (%s)" % (outcome.name, outcome.why) for outcome in failed)
         again = sorted({outcome.file or outcome.name for outcome in failed})
-        lines.append("Rerun them: python3 scripts/run_tests.py %s%s" % (
-            "--clone " if clone else "", " ".join(str(shown / name) for name in again)))
+        elsewhere = tests_dir != (ROOT / "tests").resolve()
+        lines.append("Rerun them: python3 scripts/run_tests.py %s%s%s" % (
+            "--clone " if clone else "",
+            "--tests-dir %s " % shlex.quote(str(shown)) if elsewhere else "",
+            " ".join(shlex.quote(str(shown / name)) for name in again)))
     else:
         lines.append("OK")
     return "\n".join(lines)
@@ -665,8 +734,27 @@ def _main_thread() -> bool:
     return threading.current_thread() is threading.main_thread()
 
 
+# A stop request, and the terminal closing: the tests have sessions of their own, so neither would
+# reach them. Windows has no SIGHUP.
+STOPS = tuple(getattr(signal, name) for name in ("SIGTERM", "SIGHUP") if hasattr(signal, name))
+
+
 def _interrupt(_signal: int, _frame: object) -> None:
+    # Once is enough: a closing terminal can send two, and the second would cut the cleanup short.
+    for number in STOPS:
+        signal.signal(number, signal.SIG_IGN)
     raise KeyboardInterrupt
+
+
+def _catch_stops() -> Dict[int, object]:
+    """Make each of STOPS an interrupt and return the handlers replaced. A SIGHUP already ignored
+    stays so: that is how `nohup` asks a run to outlive its terminal."""
+    replaced = {}  # type: Dict[int, object]
+    for number in STOPS:
+        if number != signal.SIGTERM and signal.getsignal(number) is signal.SIG_IGN:
+            continue
+        replaced[number] = signal.signal(number, _interrupt)
+    return replaced
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
@@ -701,6 +789,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     known = discover(tests_dir)
     names = known
     if args.files:
+        elsewhere = [item for item in args.files if os.path.dirname(item)
+                     and Path(os.path.dirname(item)).resolve() != tests_dir]
+        if elsewhere:
+            print("not in the tests folder in use, %s: %s\n--tests-dir runs another folder's files"
+                  % (tests_dir, ", ".join(elsewhere)), file=sys.stderr)
+            return 2
         names = [Path(item).name for item in args.files]
         strangers = [name for name in names if name not in known]
         if strangers or len(set(names)) != len(names):
@@ -734,7 +828,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
               % (lowered, args.jobs, before), flush=True)
     started = time.monotonic()
     # A stop request ends the run as an interrupt does: no test process and no clone left behind.
-    previous = signal.signal(signal.SIGTERM, _interrupt) if _main_thread() else None
+    previous = _catch_stops() if _main_thread() else {}
+    absent = []  # type: List[str]
     try:
         if args.clone:
             root = checkout_of(tests_dir)
@@ -760,20 +855,22 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     finally:
         if clone is not None:
             remove_clone(clone)
-        if previous is not None:
-            signal.signal(signal.SIGTERM, previous)
+        for number, handler in previous.items():
+            if handler is not None:
+                signal.signal(number, handler)
     after = busy_cores()
     print(summary(outcomes, args.jobs, time.monotonic() - started, tests_dir,
                   args.serial_jobs, heavy_jobs, clone=args.clone,
-                  busy=None if before is None or after is None else (before, after)))
-    if args.record_durations:
+                  busy=None if before is None or after is None else (before, after),
+                  uncommitted=[] if args.files else absent))
+    if args.record_durations and outcomes:
         record_durations(tests_dir, outcomes)
     if args.timings:
         Path(args.timings).write_text("file\tlane\tseconds\ttests\tskipped\tresult\n" + "".join(
             "%s\t%s\t%.1f\t%d\t%d\t%s\n" % (outcome.name, outcome.lane, outcome.seconds,
                                              outcome.tests, outcome.skipped, outcome.why or "ok")
             for outcome in sorted(outcomes, key=lambda item: -item.seconds)), encoding="utf-8")
-    return 0 if all(outcome.passed for outcome in outcomes) else 1
+    return 0 if outcomes and all(outcome.passed for outcome in outcomes) else 1
 
 
 if __name__ == "__main__":

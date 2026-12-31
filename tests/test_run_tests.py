@@ -15,10 +15,12 @@ import inspect
 import io
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -329,6 +331,15 @@ class T(unittest.TestCase):
             trace.write("child %%d\\n" %% child.pid)
         time.sleep(300)
 """
+LEAVING = """
+import os, subprocess, sys, unittest
+class T(unittest.TestCase):
+    def test_leaves_a_server(self):
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        child.returncode = 0  # no warning that it still runs
+        with open(os.environ[%(env)r], "a") as trace:
+            trace.write("child %%d\\n" %% child.pid)
+"""
 
 
 class RunTests(unittest.TestCase):
@@ -549,16 +560,87 @@ class RunTests(unittest.TestCase):
         self.write("test_hangs.py", HANGING)
         outcomes, _printed = self.run_all(timeout=8.0)
         self.assertEqual(outcomes["test_hangs.py"].why, "timed out")
+        self.assert_child_ended()
+
+    def assert_child_ended(self, seconds=30):
         child = int([event for event in self.events() if event.startswith("child ")][0].split()[1])
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + seconds
         while True:
             try:
                 os.kill(child, 0)
             except ProcessLookupError:
                 break
             if time.monotonic() > deadline:
-                self.fail("the hung file's child process %d was left running" % child)
+                os.kill(child, signal.SIGKILL)
+                self.fail("the file's child process %d was left running" % child)
             time.sleep(0.05)
+
+    def test_what_a_file_that_passed_left_running_is_ended_with_it(self):
+        self.write("test_leaves.py", LEAVING)
+        outcomes, printed = self.run_all()
+        self.assertEqual(outcomes["test_leaves.py"].why, "", printed)
+        self.assert_child_ended(seconds=5)
+
+    def test_an_interrupt_ends_a_process_that_was_only_being_started(self):
+        self.write("test_hangs.py", HANGING)
+        real, main_thread = subprocess.Popen, threading.main_thread().ident
+
+        def slow_start(*arguments, **options):
+            # The interrupt lands, and the run has time to act on it, before the process exists.
+            time.sleep(0.2)
+            signal.pthread_kill(main_thread, signal.SIGINT)
+            time.sleep(0.5)
+            return real(*arguments, **options)
+
+        out = io.StringIO()
+        previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+        try:
+            with mock.patch.object(runner.subprocess, "Popen", side_effect=slow_start), \
+                    self.assertRaises(KeyboardInterrupt):
+                runner.run(self.tests, ["test_hangs.py"], 1, 8.0, out=out)
+        finally:
+            signal.signal(signal.SIGINT, previous)
+        # Ended by the interrupt; missed by it, the process would have run to its time limit.
+        self.assertIn("exited -9 without a result", out.getvalue())
+
+    def test_nothing_starts_once_the_run_is_stopped(self):
+        running = runner.Running()
+        running.stop()
+        with mock.patch.object(runner.subprocess, "Popen") as started, \
+                self.assertRaises(runner.Stopped):
+            running.start(["true"])
+        started.assert_not_called()
+
+    def test_a_run_of_no_test_file_fails_and_a_list_of_none_does_not(self):
+        with mock.patch.object(sys, "stdout", io.StringIO()) as stdout:
+            self.assertEqual(runner.main(["--tests-dir", str(self.tests), "--record-durations"]), 1)
+            self.assertIn("FAILED: no test file ran in", stdout.getvalue())
+            self.assertNotIn("\nOK", stdout.getvalue())
+            self.assertEqual(runner.main(["--tests-dir", str(self.tests), "--list"]), 0)
+        self.assertFalse((self.tests / runner.DURATIONS).exists())
+
+    def test_a_path_in_another_folder_is_refused_not_taken_for_a_file_here(self):
+        self.write("test_ok.py", PASSING)
+        other = self.tests.parent / "other" / "tests"
+        other.mkdir(parents=True)
+        (other / "test_ok.py").write_text(FAILING, encoding="utf-8")
+        command = ["--tests-dir", str(self.tests)]
+        with mock.patch.object(sys, "stdout", io.StringIO()), \
+                mock.patch.object(sys, "stderr", io.StringIO()) as stderr:
+            self.assertEqual(runner.main(command + [str(other / "test_ok.py")]), 2)
+            self.assertIn(str(other / "test_ok.py"), stderr.getvalue())
+            self.assertEqual(self.events(), [""])
+            # A bare name is a file of the folder in use, and so is any path that leads there.
+            self.assertEqual(runner.main(command + ["test_ok.py"]), 0)
+            self.assertEqual(runner.main(
+                command + [str(other / ".." / ".." / "tests" / "test_ok.py")]), 0)
+
+    def test_the_rerun_command_names_the_folder_only_when_it_is_not_the_default(self):
+        failed = [runner.Outcome("test_a.py", "pool", False, 1, 0, 0.0, "exit 1", "")]
+        away = runner.summary(failed, 1, 0.0, Path("/some where/tests"))
+        self.assertIn("run_tests.py --tests-dir '/some where/tests' '/some where/tests/test_a.py'",
+                      away)
+        self.assertNotIn("--tests-dir", runner.summary(failed, 1, 0.0, TESTS))
 
     def test_the_command_line_sums_the_tests_names_the_failures_and_exits_one(self):
         self.write("test_ok.py", PASSING)
@@ -576,7 +658,8 @@ class RunTests(unittest.TestCase):
         if runner.busy_cores() is not None:
             self.assertRegex(printed, r"\nOther work held \d+ of \d+ cores at the start and \d+ "
                                       r"at the end\n")
-        self.assertRegex(printed, r"Rerun them: python3 scripts/run_tests.py \S*test_fails\.py\n")
+        self.assertRegex(printed, r"Rerun them: python3 scripts/run_tests.py --tests-dir \S+ "
+                                  r"\S*test_fails\.py\n")
 
     def test_named_files_alone_run_and_a_green_run_exits_zero(self):
         self.write("test_ok.py", PASSING)
@@ -618,6 +701,16 @@ class T(unittest.TestCase):
     def test_raises(self):
         helper()
 """
+# Leaves a folder nothing can be removed from, in the checkout it runs in.
+LOCKING = """
+import os, unittest
+class T(unittest.TestCase):
+    def test_locks(self):
+        os.makedirs("locked/inner")
+        open("locked/inner/file", "w").close()
+        os.chmod("locked/inner", 0o500)
+        os.chmod("locked", 0o500)
+"""
 WAITING = """
 import os, time, unittest
 class T(unittest.TestCase):
@@ -642,6 +735,12 @@ class LoadTests(unittest.TestCase):
             self.assertEqual(runner.busy_cores(), 2)
         with mock.patch.object(runner.subprocess, "run", side_effect=OSError("no ps")):
             self.assertIsNone(runner.busy_cores())
+
+    def test_the_load_is_never_more_than_the_cores_there_are(self):
+        listing = subprocess.CompletedProcess([], 0, stdout="R\n" * 24)
+        with mock.patch.object(runner.subprocess, "run", return_value=listing), \
+                mock.patch.object(runner.os, "cpu_count", return_value=8):
+            self.assertEqual(runner.busy_cores(), 8)
 
     def test_the_pool_gives_up_a_worker_for_each_core_the_load_holds(self):
         self.assertEqual(runner.jobs_under_load(14, 0), 14)
@@ -707,6 +806,33 @@ class IdentityTests(unittest.TestCase):
             env = runner._environment()
         self.assertEqual((env["GIT_CONFIG_COUNT"], env["GIT_CONFIG_KEY_0"], env["GIT_CONFIG_KEY_1"],
                           env["GIT_CONFIG_VALUE_1"]), ("2", "core.abbrev", "user.useConfigOnly", "true"))
+
+
+    def test_what_a_git_hook_sets_does_not_reach_a_test(self):
+        for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+                     "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_PREFIX",
+                     "GIT_NAMESPACE"):
+            with self.subTest(name=name), mock.patch.dict(os.environ, {name: "/elsewhere"}):
+                self.assertNotIn(name, runner._environment())
+
+
+class StopTests(unittest.TestCase):
+    def setUp(self):
+        for number in runner.STOPS:
+            self.addCleanup(signal.signal, number, signal.getsignal(number))
+
+    def test_a_second_stop_request_does_not_cut_the_cleanup_short(self):
+        for number in runner.STOPS:
+            signal.signal(number, signal.SIG_DFL)
+        self.assertEqual(set(runner._catch_stops()), {signal.SIGTERM, signal.SIGHUP})
+        with self.assertRaises(KeyboardInterrupt):
+            signal.getsignal(signal.SIGHUP)(signal.SIGHUP, None)
+        self.assertEqual({signal.getsignal(number) for number in runner.STOPS}, {signal.SIG_IGN})
+
+    def test_a_run_told_to_outlive_its_terminal_still_does(self):
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)
+        self.assertEqual(set(runner._catch_stops()), {signal.SIGTERM})
+        self.assertIs(signal.getsignal(signal.SIGHUP), signal.SIG_IGN)
 
 
 class CloneTests(unittest.TestCase):
@@ -795,9 +921,68 @@ class CloneTests(unittest.TestCase):
         self.assertEqual(status, 0, printed)
         self.assertIn("not run, untracked and so not in the commit: test_new.py", printed)
         self.assertIn("Ran 1 tests (0 skipped) in 1 files", printed)
+        self.assertIn("\nNot run, since the commit does not hold them: 1 test file (test_new.py)\nOK",
+                      printed[printed.index("Ran 1 tests"):])
         status, _printed, errors = self.main(str(self.tests / "test_new.py"))
         self.assertEqual(status, 2)
         self.assertIn("test_new.py", errors)
+
+    def test_an_ignored_test_file_is_named_as_not_run_like_any_uncommitted_one(self):
+        self.write("test_where.py", WHERE)
+        (self.repo / ".gitignore").write_text("test_local*.py\n", encoding="utf-8")
+        self.commit()
+        self.write("test_local.py", FAILING)
+        self.write("test_local_\u00e9.py", FAILING)
+        status, printed, _errors = self.main()
+        self.assertEqual(status, 0, printed)
+        self.assertRegex(printed, r"\nNot run, .*: 2 test files \(test_local\.py, test_local_.+\.py\)")
+
+    def test_a_commit_that_holds_no_test_file_is_not_a_pass(self):
+        (self.repo / "README").write_text("text\n", encoding="utf-8")
+        self.commit()
+        self.write("test_new.py", WHERE)
+        status, printed, _errors = self.main()
+        self.assertEqual(status, 1, printed)
+        self.assertIn("1 test file (test_new.py)\nFAILED: no test file ran in", printed)
+
+    def test_a_hooks_git_variables_do_not_move_the_clone_to_another_repository(self):
+        self.write("test_where.py", WHERE)
+        self.commit()
+        with mock.patch.dict(os.environ, {"GIT_DIR": str(self.repo.parent / "none"),
+                                          "GIT_INDEX_FILE": str(self.repo.parent / "index")}):
+            status, printed, errors = self.main()
+        self.assertEqual(status, 0, printed + errors)
+        self.assertEqual(len(self.traced("cwd")), 1)
+
+    def cloning(self):
+        """A `clone_head` that also notes each clone, and the list it notes them in."""
+        made, real = [], runner.clone_head
+
+        def clone_head(root):
+            made.append(real(root))
+            return made[-1]
+        return made, mock.patch.object(runner, "clone_head", side_effect=clone_head)
+
+    def test_a_folder_a_test_left_read_only_does_not_keep_the_clone(self):
+        self.write("test_locks.py", LOCKING)
+        self.commit()
+        made, noted = self.cloning()
+        with noted:
+            status, printed, errors = self.main()
+        self.assertEqual((status, errors), (0, ""), printed)
+        self.assertFalse(made[0].parent.exists())
+
+    def test_a_clone_that_cannot_be_removed_is_a_warning_beside_the_result(self):
+        self.write("test_where.py", WHERE)
+        self.commit()
+        made, noted = self.cloning()
+        with noted, mock.patch.object(runner.shutil, "rmtree", side_effect=OSError("held")):
+            status, printed, errors = self.main()
+        self.addCleanup(shutil.rmtree, str(made[0].parent))
+        self.assertEqual(status, 0, printed)
+        self.assertIn("Ran 1 tests (0 skipped) in 1 files", printed)
+        self.assertIn("warning: could not remove the temporary clone %s: held" % made[0].parent,
+                      errors)
 
     def test_a_failure_shows_the_callers_paths_and_the_rerun_keeps_the_mode(self):
         self.write("test_where.py", WHERE)
@@ -809,7 +994,7 @@ class CloneTests(unittest.TestCase):
         self.assertIn('File "%s", line 4, in helper' % (self.tests / "test_raises.py"), printed)
         self.assertNotIn(str(ran_in.parent), printed)
         self.assertRegex(printed, r"Rerun them: python3 scripts/run_tests.py --clone "
-                                  r"\S*test_raises\.py\n")
+                                  r"--tests-dir \S+ \S*test_raises\.py\n")
         # The one named file reruns in the same mode.
         status, printed, _errors = self.main(str(self.tests / "test_where.py"))
         self.assertEqual(status, 0, printed)
@@ -833,16 +1018,9 @@ class CloneTests(unittest.TestCase):
     def test_the_clone_is_removed_when_the_run_is_interrupted_or_breaks(self):
         self.write("test_where.py", WHERE)
         self.commit()
-        made = []
-        real = runner.clone_head
-
-        def cloning(root):
-            made.append(real(root))
-            return made[-1]
-
+        made, noted = self.cloning()
         for error in (KeyboardInterrupt, RuntimeError("the run broke")):
-            with self.subTest(error=error), \
-                    mock.patch.object(runner, "clone_head", side_effect=cloning), \
+            with self.subTest(error=error), noted, \
                     mock.patch.object(runner, "run", side_effect=error):
                 if error is KeyboardInterrupt:
                     self.assertEqual(self.main()[0], 1)
@@ -853,11 +1031,19 @@ class CloneTests(unittest.TestCase):
                 self.assertFalse(made[-1].parent.exists())
 
     def test_a_stop_request_ends_the_tests_and_removes_the_clone(self):
+        self.assert_ended_by(signal.SIGTERM)
+
+    def test_a_closed_terminal_ends_the_tests_and_removes_the_clone(self):
+        self.assert_ended_by(signal.SIGHUP)
+
+    def assert_ended_by(self, number):
         self.write("test_waits.py", WAITING)
         self.commit()
         process = subprocess.Popen(
             [sys.executable, str(REPO / "scripts" / "run_tests.py"), "--tests-dir",
-             str(self.tests), "--clone"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+             str(self.tests), "--clone"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            # This suite may itself run under `nohup`, which a child would inherit.
+            preexec_fn=lambda: signal.signal(signal.SIGHUP, signal.SIG_DFL))
         self.addCleanup(process.stdout.close)
         self.addCleanup(process.kill)
         deadline = time.monotonic() + 60
@@ -868,11 +1054,20 @@ class CloneTests(unittest.TestCase):
             time.sleep(0.05)
         ran_in, child = Path(self.traced("cwd")[0]), int(self.traced("pid")[0])
         self.assertTrue(ran_in.is_dir())
-        process.send_signal(signal.SIGTERM)
+        # Whatever the signal does, the waiting test does not outlive this one.
+        self.addCleanup(self.end_group, child)
+        process.send_signal(number)
         self.assertEqual(process.wait(timeout=60), 1)
         self.assertFalse(ran_in.parent.exists())
         with self.assertRaises(ProcessLookupError):
             os.kill(child, 0)
+
+    @staticmethod
+    def end_group(leader):
+        try:
+            os.killpg(leader, signal.SIGKILL)
+        except OSError:
+            pass
 
 
 if __name__ == "__main__":
