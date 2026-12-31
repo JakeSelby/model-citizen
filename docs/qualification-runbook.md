@@ -244,7 +244,8 @@ under any client version or commit: the cap belongs to the log. A turn that left
 no readable spend, because its result was unreadable or the round was killed, counts at the limit
 it was launched with: `--max-budget-usd`, or what was left of the cap when that was less. An
 unreadable result's row says so with `spend_basis: "cap"`. If that leaves less than one more
-`--max-budget-usd` under `--spend-cap`, the resume is refused and names the assumed amount. A resume
+`--max-budget-usd` under `--spend-cap`, a resume that still has a case to run is refused and names
+the assumed amount; one whose selected cases all have a verdict returns those verdicts. A resume
 under a cap also needs a new `--progress` log in two cases: the log holds a routing declaration
 without the `turns_logged` mark, as every one from an older version or a run without a cap does, or
 it holds an attempt of unknown cost with no recorded limit, which the refusal names. A log with rows
