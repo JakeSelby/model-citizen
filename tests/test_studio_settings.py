@@ -562,6 +562,7 @@ class SettingsValidationTests(unittest.TestCase):
 
 class SettingsSaveReplayTests(unittest.TestCase):
     def test_save_retried_after_a_later_save_replays_instead_of_conflicting(self):
+        draft_support.lend_identity(self)
         name = draft_support.draft_name("settings-replay-")
         with tempfile.TemporaryDirectory() as temporary:
             home = Path(temporary) / "home"
