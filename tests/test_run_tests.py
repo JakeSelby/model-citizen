@@ -667,6 +667,41 @@ class LoadTests(unittest.TestCase):
                 self.assertIn("in a pool of %d with" % (2 if lowered else cores), printed)
 
 
+class IdentityTests(unittest.TestCase):
+    """A test process is handed no Git identity, as on a hosted runner."""
+
+    def test_a_test_sees_neither_the_hosts_identity_nor_one_git_makes_up(self):
+        probe = (
+            "import os, subprocess, unittest\n\n\nclass T(unittest.TestCase):\n"
+            "    def test_a(self):\n"
+            "        self.assertEqual([name for name in %r if name in os.environ], [])\n"
+            "        asked = subprocess.run(['git', 'var', 'GIT_AUTHOR_IDENT'],\n"
+            "                               capture_output=True, text=True)\n"
+            "        self.assertNotEqual(asked.returncode, 0, asked.stdout)\n"
+            "        named = dict(os.environ, GIT_AUTHOR_NAME='F', GIT_AUTHOR_EMAIL='f@f')\n"
+            "        asked = subprocess.run(['git', 'var', 'GIT_AUTHOR_IDENT'], env=named,\n"
+            "                               capture_output=True, text=True)\n"
+            "        self.assertIn('F <f@f>', asked.stdout)\n" % (runner.HOST_IDENTITY,))
+        with tempfile.TemporaryDirectory() as directory:
+            tests = Path(directory) / "tests"
+            tests.mkdir()
+            (tests / "test_probe.py").write_text(probe)
+            host = {name: "host@host" for name in runner.HOST_IDENTITY}
+            host.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="core.abbrev",
+                        GIT_CONFIG_VALUE_0="12")
+            with mock.patch.dict(os.environ, host), \
+                    mock.patch.object(sys, "stdout", io.StringIO()) as stdout:
+                status = runner.main(["--tests-dir", str(tests), "--jobs", "1"])
+            self.assertEqual(status, 0, stdout.getvalue())
+
+    def test_settings_already_passed_to_git_are_kept(self):
+        with mock.patch.dict(os.environ, {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.abbrev",
+                                          "GIT_CONFIG_VALUE_0": "12"}):
+            env = runner._environment()
+        self.assertEqual((env["GIT_CONFIG_COUNT"], env["GIT_CONFIG_KEY_0"], env["GIT_CONFIG_KEY_1"],
+                          env["GIT_CONFIG_VALUE_1"]), ("2", "core.abbrev", "user.useConfigOnly", "true"))
+
+
 class CloneTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()

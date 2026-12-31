@@ -276,10 +276,29 @@ def _child(tests_dir: Path, boot: str, arguments: Sequence[str]) -> List[str]:
     return [sys.executable, "-c", boot % preload, str(tests_dir)] + list(arguments)
 
 
+HOST_IDENTITY = ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME",
+                 "GIT_COMMITTER_EMAIL", "EMAIL")
+
+
 def _environment() -> Dict[str, str]:
-    # Tests copy source folders and scan the checkout; many processes renaming bytecode files
-    # into place underneath them is the one thing a serial run never did.
-    return dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+    """What a test process inherits: this process's environment, without a Git identity.
+
+    A hosted runner has none, and a developer's machine has two: the variables above, and the one
+    Git makes up from the login and host name. A test that commits with either passes here and
+    fails there, so neither is handed on: the variables are dropped and `user.useConfigOnly`
+    forbids the made-up one. A fixture that commits supplies an identity of its own.
+    """
+    env = {key: value for key, value in os.environ.items() if key not in HOST_IDENTITY}
+    try:
+        count = max(0, int(env.get("GIT_CONFIG_COUNT", "0")))
+    except ValueError:
+        count = 0
+    env.update({"GIT_CONFIG_KEY_%d" % count: "user.useConfigOnly",
+                "GIT_CONFIG_VALUE_%d" % count: "true", "GIT_CONFIG_COUNT": str(count + 1),
+                # Tests copy source folders and scan the checkout; many processes renaming
+                # bytecode files into place underneath them is the one thing a serial run never did.
+                "PYTHONDONTWRITEBYTECODE": "1"})
+    return env
 
 
 def list_tests(tests_dir: Path, name: str, timeout: float = 300.0) -> Optional[List[Listed]]:
