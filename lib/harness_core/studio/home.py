@@ -12,7 +12,10 @@ for `READ_TTL` seconds. `report(home)`, which `citizen home --json` prints, star
 read at once and waits for the slowest. `report(home, wait=False)`, which `GET /api/home` answers,
 never waits: like `transcripts.snapshot`, it answers from what is cached, an expired value
 included, and warms the rest on background threads; a source with nothing cached yet is
-"pending" in the queue, and drift's block says so. A read that raises is not kept: a waiting
+"pending" in the queue, and drift's block says so. A read may name the files its answer depends
+on: once one of them changes, the cached value is about an earlier state and is never answered
+again, so a sync or an apply reads as pending and then current. Reads still replacing an expired
+value are named in `refreshing`, so the page asks again. A read that raises is not kept: a waiting
 caller sees it raised again, and a non-waiting one sees that error for `ERROR_TTL` seconds before
 the next warm, so the queue reports "error" instead of checking forever.
 """
@@ -24,9 +27,9 @@ import statistics
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-from . import attention, transcripts
+from . import attention, periods, transcripts
 
 SCHEMA_VERSION = 1
 CLI_COMMAND = ("citizen", "home", "--json")
@@ -37,7 +40,10 @@ BASIS = ("An observational reading of your own session transcripts on this machi
          "not evidence of any effect.")
 
 _READS: Dict[str, Callable[[Path], Any]] = {}
+_DEPENDS: Dict[str, Callable[[Path], Sequence[Path]]] = {}
 _CACHE: Dict[Tuple[str, str], Tuple[float, Any]] = {}
+# The state each cached value was read under: the stamps of the files its read depends on.
+_STAMPS: Dict[Tuple[str, str], Tuple[Any, ...]] = {}
 _KEY_LOCKS: Dict[Tuple[str, str], threading.Lock] = {}
 _ERRORS: Dict[Tuple[str, str], Tuple[float, BaseException]] = {}
 _WARMING: Dict[Tuple[str, str], threading.Thread] = {}
@@ -49,9 +55,20 @@ _FAILED: contextvars.ContextVar[Optional[Dict[str, BaseException]]] = contextvar
     "studio_home_failed", default=None)
 
 
-def register_read(name: str, compute: Callable[[Path], Any]) -> None:
-    """Register a slow read `compute(home)` that `read(name, home)` reuses for `READ_TTL`."""
+def register_read(name: str, compute: Callable[[Path], Any],
+                  depends: Optional[Callable[[Path], Sequence[Path]]] = None) -> None:
+    """Register a slow read `compute(home)` that `read(name, home)` reuses for `READ_TTL`, or
+    until one of the files `depends(home)` names changes."""
     _READS[name] = compute
+    if depends is None:
+        _DEPENDS.pop(name, None)
+    else:
+        _DEPENDS[name] = depends
+
+
+def _state(name: str, home: Path) -> Tuple[Any, ...]:
+    depends = _DEPENDS.get(name)
+    return () if depends is None else tuple(periods._stamp(path) for path in depends(home))
 
 
 def read(name: str, home: Path) -> Any:
@@ -70,8 +87,10 @@ def read(name: str, home: Path) -> Any:
     with _LOCK:
         lock = _KEY_LOCKS.setdefault(key, threading.Lock())
     with lock:
+        # Read before computing, so a change made meanwhile leaves the value out of date.
+        state = _state(name, Path(home))
         with _LOCK:
-            cached = _CACHE.get(key)
+            cached = _CACHE.get(key) if _STAMPS.get(key, state) == state else None
         if cached is not None and time.monotonic() - cached[0] < READ_TTL:
             return cached[1]
         try:
@@ -82,14 +101,16 @@ def read(name: str, home: Path) -> Any:
             raise
         with _LOCK:
             _CACHE[key] = (time.monotonic(), value)
+            _STAMPS[key] = state
             _ERRORS.pop(key, None)
         return value
 
 
 def _cached(name: str, home: Path, key: Tuple[str, str]) -> Any:
     now = time.monotonic()
+    state = _state(name, home)
     with _LOCK:
-        cached = _CACHE.get(key)
+        cached = _CACHE.get(key) if _STAMPS.get(key, state) == state else None
         failed = _ERRORS.get(key)
     if cached is not None:
         # A refresh that failed under `ERROR_TTL` ago is not retried on every request.
@@ -152,6 +173,7 @@ def prefetch(home: Path) -> Dict[str, BaseException]:
 def clear_cache() -> None:
     with _LOCK:
         _CACHE.clear()
+        _STAMPS.clear()
         _ERRORS.clear()
 
 
@@ -162,7 +184,14 @@ def drift(home: Path) -> Dict[str, Any]:
     return dict(overview.current()["drift"])
 
 
-register_read("drift", drift)
+def _drift_files(home: Path) -> List[Path]:
+    """What a sync, an apply and a `config set` rewrite."""
+    state = periods.state_dir(home)
+    return [periods.config_path(home), state / "manifest.json", state / "applied.json",
+            state / "applies.jsonl"]
+
+
+register_read("drift", drift, _drift_files)
 
 
 def _median(values: List[int]) -> Optional[int]:
@@ -193,16 +222,21 @@ def digest(home: Path, *, now: Optional[dt.datetime] = None) -> Dict[str, Any]:
 
 
 def report(home: Path, *, wait: bool = True, now: Optional[dt.datetime] = None) -> Dict[str, Any]:
-    """`{"schema_version", "generated_at", "digest", "drift", "queue"}`; one failing part never
-    costs Home the others. With `wait=False` no slow read runs on this thread: see the module."""
+    """`{"schema_version", "generated_at", "digest", "drift", "queue", "refreshing"}`; one failing
+    part never costs Home the others. With `wait=False` no slow read runs on this thread: see the
+    module."""
     home = Path(home)
     attention.sources()  # Imports the sources, which register their reads.
     failed_token = _FAILED.set(prefetch(home) if wait else None)
     token = _WAIT.set(wait)
+    refreshing: List[str] = []
     try:
         if not wait:
             for name in sorted(_READS):
                 _cached_quietly(name, home)
+            # Before any source reads: a warm that lands meanwhile costs one more request, never
+            # an old answer the page does not know to ask about again.
+            refreshing = [name for name in sorted(_READS) if warming(name, home)]
         try:
             summary = digest(home, now=now)
         except Exception as exc:
@@ -223,6 +257,7 @@ def report(home: Path, *, wait: bool = True, now: Optional[dt.datetime] = None) 
         "digest": summary,
         "drift": drifted,
         "queue": queue,
+        "refreshing": refreshing,
     }
 
 

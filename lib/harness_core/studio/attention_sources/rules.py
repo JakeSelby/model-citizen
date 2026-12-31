@@ -7,14 +7,20 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Dict, List, Mapping
 
-from .. import home as studio_home
+from .. import home as studio_home, periods
 from ..attention import register_attention
 from ..surfaces import rules as rule_surface
 
 NAME = "rules"
 HREF = "/harness/rules"
 
-studio_home.register_read(NAME, lambda _home: rule_surface.load_report())
+
+def _report(_home: Path) -> Mapping[str, Any]:
+    rule_surface.clear_cache()  # Its own short cache may predate the switch this read is for.
+    return rule_surface.load_report()
+
+
+studio_home.register_read(NAME, _report, lambda home: [periods.config_path(home)])
 
 
 def items(document: Mapping[str, Any]) -> List[Dict[str, Any]]:

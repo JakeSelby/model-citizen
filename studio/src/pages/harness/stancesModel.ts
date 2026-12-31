@@ -23,16 +23,17 @@ export function stanceLabel(name: string): string {
 type Change = { at: string; note?: string };
 
 /**
- * Each stance's latest variant switch inside the window. A stance with one period has none: its
- * period starts at the window's edge, not at a change.
+ * Each stance's latest variant switch inside the window. A stance's first period starts at the
+ * window's edge, and a recorded baseline starts one that keeps the variant; neither is a change.
  */
 export function lastChanges(rows: PeriodRow[]): Record<string, Change> {
   const byItem: Record<string, PeriodRow[]> = {};
   for (const row of rows) (byItem[row.item_id] ??= []).push(row);
   const out: Record<string, Change> = {};
   for (const [item, periods] of Object.entries(byItem)) {
-    if (periods.length < 2) continue;
-    const latest = [...periods].sort((a, b) => a.period.start.localeCompare(b.period.start)).at(-1)!;
+    const latest = [...periods].sort((a, b) => a.period.start.localeCompare(b.period.start))
+      .filter((row, index, sorted) => index > 0 && row.setting_label !== sorted[index - 1].setting_label).at(-1);
+    if (!latest) continue;
     out[item] = latest.status === "measuring" && typeof latest.measuring_day === "number"
       ? { at: latest.period.start, note: `variant · measuring, day ${latest.measuring_day} of ${latest.window_days}` }
       : { at: latest.period.start, note: "variant" };

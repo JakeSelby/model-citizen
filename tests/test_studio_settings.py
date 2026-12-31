@@ -101,7 +101,7 @@ class SettingsDescriptorTests(unittest.TestCase):
         route = server.ROUTES.resolve("POST", "/api/configure/read")
         self.assertIsNotNone(route)
         unavailable = {"status": "unavailable", "message": "draft is absent", "draft": {},
-                       "values": {}, "warnings": []}
+                       "values": {}, "example_identity": [], "warnings": []}
         with mock.patch.object(settings, "read", return_value=unavailable):
             server._configure_read(handler, route)
         payload = handler._json.call_args.args[1]
@@ -692,7 +692,7 @@ class MutationExecutorTests(unittest.TestCase):
         release = threading.Event()
         order = []
         read_payload = {"status": "ready", "message": "ready", "draft": {},
-                        "values": {}, "warnings": []}
+                        "values": {}, "example_identity": [], "warnings": []}
         save_payload = {"valid": True, "errors": [], "warnings": [], "changed": [],
                         "preview": {}, "base_revision": "a" * 40,
                         "saved": True, "result": {}}

@@ -703,7 +703,7 @@ def _evals(kind: str) -> Callable[[Handler, Route], None]:
 # Phase B — Home: the daily digest and the attention queue (AH-S380, #1332).
 HOME = ResponseSchema("json-object", (
     ("schema_version", "integer"), ("generated_at", "string"), ("digest", "object"),
-    ("drift", "object"), ("queue", "object")))
+    ("drift", "object"), ("queue", "object"), ("refreshing", "array")))
 
 
 def _home(handler: Handler, route: Route) -> None:
@@ -2544,6 +2544,7 @@ SELECTION_REPORT = ResponseSchema("json-object", (("schema_version", "integer"),
                                                     ("commands", "object")))
 CONFIGURE_READ = ResponseSchema("json-object", (("status", "string"), ("message", "string"),
                                                   ("draft", "object"), ("values", "object"),
+                                                  ("example_identity", "array"),
                                                   ("warnings", "array")))
 CONFIGURE_PREVIEW = ResponseSchema("json-object", (("valid", "boolean"), ("errors", "array"),
                                                      ("warnings", "array"), ("changed", "array"),
