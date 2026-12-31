@@ -657,15 +657,12 @@ class DraftTests(unittest.TestCase):
             self.assertEqual(drafts.find(self.repo, "tone-down")[1]["draft_id"], created["draft_id"])
             self.assertEqual([item["name"] for item in drafts.list_drafts(self.repo)], ["tone-down"])
 
-    def test_git_failure_in_a_present_worktree_still_raises_during_lookup(self):
-        self.create()
-        present = self.root / "worktrees" / "present-but-broken"
-        present.mkdir(parents=True)
-        (present / ".git").write_text("gitdir: /nonexistent\n", encoding="utf-8")
+    def test_git_failure_in_a_present_draft_checkout_still_raises_during_listing(self):
+        created = self.create()
+        (Path(created["path"]) / ".git").write_text("gitdir: /nonexistent\n", encoding="utf-8")
 
-        with mock.patch.object(drafts, "_registered_worktrees", return_value=[present]):
-            with self.assertRaises(drafts.DraftError) as raised:
-                drafts.find(self.repo, "tone-down")
+        with self.assertRaises(drafts.DraftError) as raised:
+            drafts.list_drafts(self.repo)
         self.assertEqual(raised.exception.code, "git-failed")
 
     def test_discard_refuses_external_commit_and_branch_move_race(self):

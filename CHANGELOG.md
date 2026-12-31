@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Listing and finding drafts reads draft state from the repository's git directory instead of
+  running a git process in every registered worktree, so `citizen draft list` and the Studio's
+  Changes inbox cost the same however many worktrees exist; a broken checkout that holds no draft
+  no longer fails the listing, while a draft whose checkout git refuses still does. (#1370)
+
 ## [0.15.0] — 2026-10-12
 
 ### Added
