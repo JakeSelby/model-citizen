@@ -315,6 +315,16 @@ class ConfiguredHomeTests(unittest.TestCase):
         self.home = Path(os.path.realpath(self.tmp.name))
         self.env = {key: value for key, value in os.environ.items() if not key.startswith("HARNESS_")}
         self.env.update(HOME=str(self.home), HARNESS_HOME=str(self.home))
+        # `init --yes` asks `gh api user` for a handle. The real one calls the GitHub API and
+        # reports telemetry from a process that outlives it, keeping its own state under the
+        # home; that write can land while the home is being removed. A stand-in that fails
+        # leaves the handle unset, as a `gh` that is not signed in does.
+        tools = tempfile.TemporaryDirectory()
+        self.addCleanup(tools.cleanup)
+        stand_in = Path(tools.name) / "gh"
+        stand_in.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        stand_in.chmod(0o755)
+        self.env["PATH"] = tools.name + os.pathsep + self.env.get("PATH", "")
 
     def cli(self, *args, timeout=120):
         done = subprocess.run([sys.executable, str(ROOT / "bin" / "harness"), *args], env=self.env,
@@ -518,6 +528,13 @@ class FirstRunHandlerTests(unittest.TestCase):
 class ClearPartialTests(unittest.TestCase):
     """What a killed `draft create` leaves is removed; a leftover that may hold work is kept."""
 
+    def setUp(self):
+        # Other test files create drafts in this same repository and hold its create lock for
+        # seconds at a time, so a removal here waits for them instead of answering busy.
+        patched = mock.patch.object(first_run, "CLEAR_LOCK_TIMEOUT", drafts.CREATE_LOCK_TIMEOUT)
+        patched.start()
+        self.addCleanup(patched.stop)
+
     def _git(self, *args, **kwargs):
         return subprocess.run(["git", *args], capture_output=True, text=True, **kwargs)
 
@@ -605,19 +622,52 @@ class ClearPartialTests(unittest.TestCase):
 
     def test_a_half_built_draft_is_left_alone_while_a_create_holds_the_lock(self):
         name, path = self._leftover(lock=True)
-        with drafts.create_lock(ROOT, 1.0):
-            self.assertEqual(first_run.clear_partial(ROOT, name), first_run.BUSY)
+        with drafts.create_lock(ROOT):
+            with mock.patch.object(first_run, "CLEAR_LOCK_TIMEOUT", 0.2):
+                self.assertEqual(first_run.clear_partial(ROOT, name), first_run.BUSY)
         self.assertTrue(path.exists())
         self.assertTrue(draft_support.draft_branch_exists(name))
         self.assertTrue(draft_support.draft_worktree_registered(name))
         self.assertEqual(first_run.clear_partial(ROOT, name), first_run.CLEARED)
 
+    def test_a_leftover_that_may_hold_work_is_kept_without_waiting_for_the_create_lock(self):
+        """Another draft's create holds the lock for as long as it runs; nothing is removed
+        here, so the answer is `kept` at once and never `busy`."""
+        name, path = self._leftover()
+        (path / "note.txt").write_text("keep me\n", encoding="utf-8")
+        with mock.patch.object(drafts, "create_lock", side_effect=AssertionError("no lock to look")):
+            self.assertEqual(first_run.clear_partial(ROOT, name), first_run.KEPT)
+        self.assertTrue(path.exists())
+        self._git("-C", str(ROOT), "worktree", "remove", "--force", str(path))
+
+    def test_nothing_to_clear_is_answered_without_waiting_for_the_create_lock(self):
+        with mock.patch.object(drafts, "create_lock", side_effect=AssertionError("no lock to look")):
+            self.assertEqual(first_run.clear_partial(ROOT, "first-run-" + uuid.uuid4().hex[:10]),
+                             first_run.NOTHING)
+
+    def test_a_removal_looks_again_once_it_holds_the_create_lock(self):
+        """Work that lands in the leftover while the removal waits for the lock is kept."""
+        name, path = self._leftover()
+        real = drafts.create_lock
+
+        @contextmanager
+        def edited_meanwhile(repo, timeout=None):
+            with real(repo, timeout):
+                (path / "note.txt").write_text("arrived while waiting\n", encoding="utf-8")
+                yield
+
+        with mock.patch.object(drafts, "create_lock", edited_meanwhile):
+            self.assertEqual(first_run.clear_partial(ROOT, name), first_run.KEPT)
+        self.assertTrue((path / "note.txt").is_file())
+        self._git("-C", str(ROOT), "worktree", "remove", "--force", str(path))
+
     def test_a_create_lock_that_cannot_be_opened_reports_failed_not_a_traceback(self):
+        name, path = self._leftover()
         with tempfile.TemporaryDirectory() as temporary:
             (Path(temporary) / drafts.CREATE_LOCK).mkdir()
             with mock.patch.object(drafts, "_common_dir", return_value=Path(temporary)):
-                self.assertEqual(first_run.clear_partial(ROOT, "first-run-" + uuid.uuid4().hex[:10]),
-                                 first_run.FAILED)
+                self.assertEqual(first_run.clear_partial(ROOT, name), first_run.FAILED)
+        self.assertTrue(path.exists())
 
     def test_nothing_to_clear_is_a_no_op(self):
         self.assertEqual(first_run.clear_partial(ROOT, "first-run-" + uuid.uuid4().hex[:10]),
@@ -675,7 +725,8 @@ class ClearPartialWorktreeListTests(unittest.TestCase):
 
         with mock.patch.object(drafts, "_git", side_effect=git_without_z):
             self.assertEqual(first_run.clear_partial(self.repo, name), first_run.CLEARED)
-        self.assertEqual(len(refused), 1)
+        # Listed twice: once to look, and again once the removal holds the create lock.
+        self.assertEqual(len(refused), 2)
         self.assertFalse(path.exists())
         self.assertFalse(self._branch_exists(name))
 
