@@ -849,18 +849,23 @@ class LoadTests(unittest.TestCase):
 
 
 class BytecodeTests(unittest.TestCase):
-    """A run compiles once, outside the tree, and its test processes read that."""
+    """A run compiles the tree once before its tests start, and its test processes write none."""
 
     PROBE = (
-        "import importlib.util, os, sys, unittest\nimport helper\n\n\n"
+        "import importlib, importlib.util, os, sys, unittest\nimport helper\n\n\n"
         "class T(unittest.TestCase):\n"
         "    def test_a(self):\n"
         "        cached = importlib.util.cache_from_source(helper.__file__)\n"
-        "        self.assertTrue(sys.pycache_prefix, 'no cache folder was handed on')\n"
-        "        self.assertTrue(cached.startswith(sys.pycache_prefix), cached)\n"
         "        self.assertTrue(os.path.exists(cached), 'the helper was not compiled')\n"
+        "        self.assertIsNone(sys.pycache_prefix)\n"
         "        self.assertTrue(sys.dont_write_bytecode)\n"
-        "        open(os.path.join(os.path.dirname(__file__), 'seen'), 'w').write(sys.pycache_prefix)\n")
+        "        here = os.path.dirname(os.path.abspath(__file__))\n"
+        "        with open(os.path.join(here, 'late.py'), 'w') as late:\n"
+        "            late.write('VALUE = 2\\n')\n"
+        "        importlib.invalidate_caches()\n"
+        "        import late\n"
+        "        self.assertFalse(os.path.exists(importlib.util.cache_from_source(late.__file__)),\n"
+        "                         'a test process wrote bytecode')\n")
 
     def _suite(self, directory):
         tests = Path(directory) / "tests"
@@ -870,28 +875,44 @@ class BytecodeTests(unittest.TestCase):
         (tests / "broken.py").write_text("def (:\n")  # left for whatever imports it to report
         return tests
 
-    def test_a_test_reads_bytecode_written_once_outside_the_tree(self):
+    def test_a_test_finds_bytecode_compiled_before_it_started_and_writes_none(self):
         with tempfile.TemporaryDirectory() as directory:
             tests = self._suite(directory)
             with mock.patch.object(sys, "stdout", io.StringIO()) as stdout:
                 status = runner.main(["--tests-dir", str(tests), "--jobs", "1"])
             self.assertEqual(status, 0, stdout.getvalue())
-            cache = (tests / "seen").read_text()
-            self.assertFalse(os.path.exists(cache), "the cache folder outlived the run")
-            self.assertFalse(Path(directory).resolve() in Path(cache).resolve().parents,
-                             "the cache was written inside the tree")
-            self.assertEqual(sorted(path.name for path in Path(directory).rglob("__pycache__")), [])
-            self.assertEqual(sorted(path.name for path in Path(directory).rglob("*.pyc")), [])
+            self.assertEqual(sorted(path.name.split(".")[0] for path in tests.rglob("*.pyc")),
+                             ["helper", "test_probe"])
 
-    def test_the_cache_is_gone_after_a_run_that_fails(self):
-        with tempfile.TemporaryDirectory() as directory:
+    def test_a_cache_folder_named_by_the_host_is_not_used_for_the_compile(self):
+        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as elsewhere:
             tests = self._suite(directory)
-            (tests / "test_probe.py").write_text(self.PROBE + "        self.fail('after')\n")
-            with mock.patch.object(sys, "stdout", io.StringIO()):
-                status = runner.main(["--tests-dir", str(tests), "--jobs", "1"])
-            self.assertEqual(status, 1)
-            self.assertFalse(os.path.exists((tests / "seen").read_text()))
-        self.assertIsNone(runner._bytecode)
+            with mock.patch.dict(os.environ, {"PYTHONPYCACHEPREFIX": elsewhere,
+                                              "PYTHONDONTWRITEBYTECODE": "1"}):
+                runner.compile_once(Path(directory))
+            self.assertEqual(os.listdir(elsewhere), [])
+            self.assertEqual(sorted(path.name.split(".")[0] for path in tests.rglob("*.pyc")),
+                             ["helper", "test_probe"])
+
+    def test_a_clone_run_compiles_the_clone_and_leaves_the_checkout_as_it_was(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory) / "repo"
+            repo.mkdir()
+            self._suite(repo)
+
+            def git(*arguments):
+                subprocess.run(["git", "-C", str(repo)] + list(arguments), check=True,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            git("init", "-q", "-b", "main")
+            git("config", "user.name", "Test")
+            git("config", "user.email", "test" + "@" + "example.invalid")
+            git("add", "-A")
+            git("commit", "-qm", "work")
+            with mock.patch.object(sys, "stdout", io.StringIO()) as stdout:
+                status = runner.main(["--tests-dir", str(repo / "tests"), "--jobs", "1", "--clone"])
+            self.assertEqual(status, 0, stdout.getvalue())
+            self.assertEqual(sorted(path.name for path in repo.rglob("*.pyc")), [])
+            self.assertEqual(sorted(path.name for path in repo.rglob("late.py")), [])
 
 
 class IdentityTests(unittest.TestCase):
