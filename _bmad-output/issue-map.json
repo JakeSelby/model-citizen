@@ -4,7 +4,7 @@
   "native_type_projection": "labels-only",
   "generated_at": "2026-09-22",
   "next_ids": {
-    "bug": 217,
+    "bug": 218,
     "chore": 127,
     "decision": 16,
     "epic": 30,
@@ -10421,6 +10421,19 @@
       "type": "chore",
       "native_type": "Task",
       "artifact_path": "_bmad-output/implementation-artifacts/AH-C123.md",
+      "parent_bmad_id": null,
+      "parent_github_number": null,
+      "lifecycle": "active",
+      "provenance": "authored"
+    },
+    {
+      "bmad_id": "AH-B217",
+      "github_number": 1416,
+      "github_url": "https://github.com/JakeSelby/model-citizen/issues/1416",
+      "title": "A resumed budgeted acceptance run counts an attempt of unknown cost as zero",
+      "type": "bug",
+      "native_type": "Bug",
+      "artifact_path": "_bmad-output/implementation-artifacts/AH-B217.md",
       "parent_bmad_id": null,
       "parent_github_number": null,
       "lifecycle": "active",
