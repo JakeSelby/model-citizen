@@ -308,6 +308,27 @@ def _without(names: Sequence[str]) -> Dict[str, str]:
     return {key: value for key, value in os.environ.items() if key not in names}
 
 
+# Where this run's bytecode is, set by main() for the length of a run.
+_bytecode = None  # type: Optional[str]
+
+
+def compile_once(root: Path, cache: Path) -> None:
+    """Compile every Python file under `root` into `cache`, before any test starts.
+
+    A test starts the command line and the hooks thousands of times, and each start compiles
+    what it imports unless bytecode is there to read. Test processes may not write any (see
+    `_environment`), and a clone has none, so it is written here, once, by one process, into a
+    folder outside the tree: nothing a test copies or scans changes. A file that does not
+    compile is left for the test that imports it to report.
+    """
+    env = _without(("PYTHONDONTWRITEBYTECODE",))
+    env["PYTHONPYCACHEPREFIX"] = str(cache)
+    subprocess.run([sys.executable, "-m", "compileall", "-q", "-j", "0",
+                    "-x", r"[\\/](\.git|node_modules)[\\/]", str(root)],
+                   env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                   stderr=subprocess.DEVNULL)
+
+
 def _environment() -> Dict[str, str]:
     """What a test process inherits: this process's environment, without a Git identity or the
     variables that place Git in one repository.
@@ -327,6 +348,8 @@ def _environment() -> Dict[str, str]:
                 # Tests copy source folders and scan the checkout; many processes renaming
                 # bytecode files into place underneath them is the one thing a serial run never did.
                 "PYTHONDONTWRITEBYTECODE": "1"})
+    if _bytecode:
+        env["PYTHONPYCACHEPREFIX"] = _bytecode
     return env
 
 
@@ -848,6 +871,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     # A stop request ends the run as an interrupt does: no test process and no clone left behind.
     previous = _catch_stops() if _main_thread() else {}
     absent = []  # type: List[str]
+    cache = None  # type: Optional[str]
+    global _bytecode
     try:
         if args.clone:
             root = checkout_of(tests_dir)
@@ -862,6 +887,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             clone = clone_head(root)
             run_dir = clone / tests_dir.relative_to(root)
             shown = (str(clone), str(root))
+        # Beside the clone when there is one, so that one removal takes both.
+        cache = tempfile.mkdtemp(prefix="bytecode-",
+                                 dir=None if clone is None else str(clone.parent))
+        compile_once(run_dir.parent, Path(cache))
+        _bytecode = cache
         outcomes = run(run_dir, names, args.jobs, args.timeout, serial_jobs=args.serial_jobs,
                        heavy_jobs=heavy_jobs, shard=not args.whole_files, shown=shown)
     except CloneError as error:
@@ -871,8 +901,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print("\ninterrupted", file=sys.stderr)
         return 1
     finally:
+        _bytecode = None
         if clone is not None:
             remove_clone(clone)
+        elif cache is not None:
+            shutil.rmtree(cache, ignore_errors=True)
         for number, handler in previous.items():
             if handler is not None:
                 signal.signal(number, handler)
