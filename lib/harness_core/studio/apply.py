@@ -1024,7 +1024,8 @@ def _result(status: str, code: str, message: str, planned: Optional[Mapping[str,
     payload = {
         "schema_version": SCHEMA_VERSION, "status": status, "applied": status == "applied",
         "error_code": code, "message": message, "holder": "", "apply_id": "",
-        "review": dict(_public(planned), nothing_applied=status != "applied")
+        # An `unrecorded` apply wrote everything; only its journal row is missing.
+        "review": dict(_public(planned), nothing_applied=status not in ("applied", "unrecorded"))
         if planned is not None else {},
         "doctor": {"status": "skipped", "checks": []}, "restored": False, "log": [],
     }
@@ -1179,11 +1180,28 @@ def _execute(home: Path, state: Mapping[str, Any], planned: Dict[str, Any],
         doctor = _doctor(operations.doctor())
     except (Exception, SystemExit):
         doctor = {"status": "unavailable", "checks": []}
-    note = _journal_outcome(home, dict(identity, ts=_now(), phase="completed", doctor=doctor["status"]))
+    try:
+        _journal(home, dict(identity, ts=_now(), phase="completed", doctor=doctor["status"]))
+    except OSError as exc:
+        message = unrecorded_message("apply of draft %s" % state["name"], exc)
+        _decision(operations, identity, files, "unrecorded", message)
+        return _result("unrecorded", "journal-unavailable", message, planned, apply_id=apply_id,
+                       doctor=doctor, log=log[-MAX_LOG_LINES:])
     _decision(operations, identity, files, "completed",
               "Applied draft %s through the governed path." % state["name"])
-    return _result("applied", "", "Applied draft %s; sync and the doctor checks ran." % state["name"]
-                   + note, planned, apply_id=apply_id, doctor=doctor, log=log[-MAX_LOG_LINES:])
+    return _result("applied", "", "Applied draft %s; sync and the doctor checks ran." % state["name"],
+                   planned, apply_id=apply_id, doctor=doctor, log=log[-MAX_LOG_LINES:])
+
+
+COMPLETE_COMMAND = "citizen draft recover --complete"
+
+
+def unrecorded_message(what: str, exc: BaseException) -> str:
+    """What an `unrecorded` result says: the writes are live, the journal does not say so yet."""
+    return ("the %s wrote everything and sync and the doctor checks ran, but the apply journal "
+            "could not record that it finished (%s), so it reads as interrupted. Once the journal "
+            "is writable, run `%s` to record it; nothing needs to be applied again"
+            % (what, exc, COMPLETE_COMMAND))
 
 
 def _restore(live_path: Path, prior_config: Optional[bytes], prior_mode: int, dest: Path,
@@ -1363,18 +1381,138 @@ def _recover(home: Path, intent: Dict[str, Any], operations: Operations, log: Li
         apply_id=str(identity["apply_id"] or ""), log=log[-MAX_LOG_LINES:])
 
 
+def _not_fully_applied(home: Path, intent: Mapping[str, Any]) -> List[str]:
+    """What of an open intent's writes does not hold its applied value now, named; [] when all do.
+
+    A set key must hold its `applied` value and an unset key be absent; a written file must hold
+    `applied_sha256` and `applied_mode`, and a deleted one be absent (its `applied_sha256` is None).
+    """
+    differs: List[str] = []
+    try:
+        live_path = config_file(home)
+        current = _flatten(_read_json_bytes(live_path.read_bytes() if live_path.is_file() else None))
+        for item in intent.get("config") or []:
+            key = str(item["key"])
+            if item.get("action") == "unset":
+                held = key not in current
+            else:
+                held = key in current and _canonical(current[key]) == _canonical(item.get("applied"))
+            if not held:
+                differs.append("configuration key " + key)
+        dest = Path(str(intent.get("destination") or destination(home)))
+        for item in intent.get("files") or []:
+            target = _contained(dest, str(item["path"]))
+            live, mode = _live_file(target, str(item["path"]))
+            if _digest(live) != item.get("applied_sha256"):
+                differs.append(str(target))
+            elif mode_changed(item, live, mode):
+                differs.append(str(target) + " (its permissions)")
+    except (ApplyError, OSError, ValueError, KeyError, TypeError) as exc:
+        differs.append("the journal row or the live state could not be read (%s)" % exc)
+    return differs
+
+
+def _complete(home: Path, intent: Dict[str, Any], operations: Operations, log: List[str],
+              actor: str) -> Dict[str, Any]:
+    """Record an apply or rollback whose writes all landed but whose `completed` row did not.
+
+    Writes no configuration or file: it checks every write holds, re-runs sync and the doctor
+    checks, then appends the `completed` row the interrupted run could not.
+    """
+    rollback = intent.get("kind") == "rollback"
+    what = interrupted_what(intent)
+    apply_id = str(intent.get("apply_id") or "")
+    differs = _not_fully_applied(home, intent)
+    if differs:
+        return _result("refused", "not-fully-applied", (
+            "the open %s did not fully apply: %s no longer hold%s what it wrote, so it cannot be "
+            "recorded as finished. Restore it with `citizen draft recover`, or keep things as they "
+            "are with `citizen draft recover --abandon`. Nothing was changed"
+            % (what, ", ".join(differs), "s" if len(differs) == 1 else "")), apply_id=apply_id)
+    try:
+        settled = _sync_settled(operations.sync(False), intent.get("attention") or [])[0]
+    except (Exception, SystemExit):
+        settled = False
+    if not settled:
+        return _result("failed", "sync-refused", (
+            "the open %s holds every write, but citizen sync did not complete; it stays open, so "
+            "fix what sync reports and run `%s` again" % (what, COMPLETE_COMMAND)),
+            apply_id=apply_id, log=log[-MAX_LOG_LINES:])
+    try:
+        doctor = _doctor(operations.doctor())
+    except (Exception, SystemExit):
+        doctor = {"status": "unavailable", "checks": []}
+    identity = {key: intent.get(key) for key in ("apply_id", "kind", "reverses", "draft",
+                                                  "draft_id", "revision", "base_revision",
+                                                  "destination") if key in intent}
+    identity["actor"] = actor
+    try:
+        _journal(home, dict(identity, ts=_now(), phase="completed", doctor=doctor["status"]))
+    except OSError as exc:
+        return _result("unrecorded", "journal-unavailable", unrecorded_message(what, exc),
+                       apply_id=apply_id, doctor=doctor, log=log[-MAX_LOG_LINES:])
+    files = [str(item.get("path")) for item in intent.get("files") or []]
+    if rollback:
+        _decision(operations, identity, files, "completed",
+                  "The %s was recorded as finished; its writes were in place." % what,
+                  event="studio.rollback", extra={"reverses": str(intent.get("reverses") or "")})
+        return _result("rolled-back", "", (
+            "the %s was recorded as finished: every key and file it restored holds, and sync and "
+            "the doctor checks ran" % what), apply_id=apply_id, doctor=doctor, restored=True,
+            log=log[-MAX_LOG_LINES:])
+    _decision(operations, identity, files, "completed",
+              "The %s was recorded as finished; its writes were in place." % what)
+    return _result("applied", "", (
+        "the %s was recorded as finished: every key and file it wrote holds, and sync and the "
+        "doctor checks ran" % what), apply_id=apply_id, doctor=doctor, log=log[-MAX_LOG_LINES:])
+
+
+def recorded_completion(home: Path, apply_id: str,
+                        revision: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """The outcome a `completed` row already records for `apply_id`, else None.
+
+    A `--complete` whose answer was lost, retried with nothing open, finds its intent closed; it
+    reports what was recorded rather than `nothing-to-recover`. `revision`, when given, must match
+    the row's too. With another intent open, the binding refuses it as `recovery-changed` instead.
+    """
+    path = journal_path(home)
+    if not apply_id or not path.is_file():
+        return None
+    done = None
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and row.get("apply_id") == apply_id and row.get("phase") == "completed":
+            done = row
+    if done is None or (revision is not None and str(done.get("revision") or "") != revision):
+        return None
+    what = interrupted_what(done)
+    if done.get("kind") == "rollback":
+        return _result("rolled-back", "", "the %s was already recorded as finished; nothing was "
+                       "changed" % what, apply_id=apply_id, restored=True)
+    return _result("applied", "", "the %s was already recorded as finished; nothing was changed"
+                   % what, apply_id=apply_id)
+
+
 def recover(operations: Operations, abandon: bool = False, draft: str = "", actor: str = "citizen",
             home: Optional[Path] = None, log: Optional[List[str]] = None,
             expected_apply_id: Optional[str] = None,
-            expected_revision: Optional[str] = None) -> Dict[str, Any]:
-    """Restore, or explicitly abandon, the open interrupted apply, under the sync and config locks.
+            expected_revision: Optional[str] = None, complete: bool = False) -> Dict[str, Any]:
+    """Restore, abandon or complete the open interrupted apply, under the sync and config locks.
 
     Abandoning keeps the current configuration and files as they are and closes the intent; it is
-    the way out when the user has deliberately kept what the interrupted apply wrote. `draft`, when
+    the way out when the user has deliberately kept what the interrupted apply wrote. Completing
+    (`_complete`) records an apply or rollback that reported `unrecorded`: every write landed and
+    only its `completed` row is missing. `draft`, when
     given, must name the interrupted apply's draft, as the Studio's confirmation does;
     `expected_apply_id` and `expected_revision`, when given, must name the intent open under the
     locks, so a different interrupted apply is never restored on another one's confirmation.
     """
+    if abandon and complete:
+        return _result("refused", "invalid-request",
+                       "abandon and complete are exclusive; choose one. Nothing was changed")
     home = home_dir() if home is None else Path(home)
     log = [] if log is None else log
     holder = "citizen draft recover%s" % (" from Studio" if actor == "studio" else "")
@@ -1387,6 +1525,10 @@ def recover(operations: Operations, abandon: bool = False, draft: str = "", acto
             return _result("refused", "busy", text + "; nothing was changed",
                            holder=text.partition(": ")[2])
         open_intents = unfinished_applies(home)
+        if not open_intents and complete and expected_apply_id:
+            recorded = recorded_completion(home, expected_apply_id, expected_revision)
+            if recorded is not None:
+                return recorded
         if not open_intents:
             return _result("refused", "nothing-to-recover", "no interrupted apply is open")
         intent = open_intents[-1]
@@ -1419,6 +1561,8 @@ def recover(operations: Operations, abandon: bool = False, draft: str = "", acto
                 "the interrupted %s was abandoned: its configuration and files are kept as they "
                 "are now. Run `citizen sync` if the projection needs it"
                 % interrupted_what(intent)), apply_id=str(identity["apply_id"] or ""))
+        if complete:
+            return _complete(home, intent, operations, log, actor)
         return _recover(home, intent, operations, log, actor)
 
 

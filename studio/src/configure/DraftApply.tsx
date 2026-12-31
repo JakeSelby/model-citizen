@@ -77,6 +77,7 @@ export function ApplyReviewDetails({ review }: { review: ApplyReview }) {
  */
 export function ApplyOutcome({ result }: { result: ApplyResult }) {
   const color = result.applied ? (result.doctor.status === "attention" ? "yellow" : "green")
+    : result.status === "unrecorded" ? "yellow"
     : changedLive(result) || result.status === "abandoned" ? "blue" : "red";
   return (
     <Alert color={color} role="group" title={resultHeadline(result)}>

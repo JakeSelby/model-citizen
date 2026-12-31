@@ -527,8 +527,14 @@ class DraftApplyTests(unittest.TestCase):
             with mock.patch.object(draft_apply, "_journal", side_effect=failing):
                 result = draft_apply.apply(ROOT, name, revision,
                                            self._operations(home, lambda dry: settled), home=home.path)
-            self.assertEqual(result["status"], "applied")
-            self.assertIn("could not record this outcome (disk full)", result["message"])
+            # Live but not journalled: never reported as applied, always pointed at --complete.
+            self.assertEqual((result["status"], result["applied"], result["error_code"]),
+                             ("unrecorded", False, "journal-unavailable"), result)
+            self.assertIn("(disk full)", result["message"])
+            self.assertIn("citizen draft recover --complete", result["message"])
+            self.assertTrue(home.dest.joinpath("rules", "greeting.md").is_file())
+            self.assertEqual([row["apply_id"] for row in draft_apply.unfinished_applies(home.path)],
+                             [result["apply_id"]])
 
     def test_checks_run_before_the_sync_lock_is_taken(self):
         with self.real_draft("apply-lock-order") as (name, initial, home, _base):

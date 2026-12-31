@@ -10167,6 +10167,19 @@
       "provenance": "authored"
     },
     {
+      "bmad_id": "AH-B203",
+      "github_number": 1398,
+      "github_url": "https://github.com/JakeSelby/model-citizen/issues/1398",
+      "title": "Apply and rollback report success when the outcome was not journalled",
+      "type": "bug",
+      "native_type": "Bug",
+      "artifact_path": "_bmad-output/implementation-artifacts/AH-B203.md",
+      "parent_bmad_id": "AH-E023",
+      "parent_github_number": 956,
+      "lifecycle": "active",
+      "provenance": "authored"
+    },
+    {
       "bmad_id": "AH-B205",
       "github_number": 1399,
       "github_url": "https://github.com/JakeSelby/model-citizen/issues/1399",

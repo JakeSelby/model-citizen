@@ -26,7 +26,7 @@ guidance, and reports drift. Python 3.9+ with a bundled style-preserving TOML pa
     citizen draft list|diff|discard [NAME] [--json]
     citizen draft rebase NAME [--continue | --abort] [--json]
     citizen draft history [--json]
-    citizen draft recover [--abandon] [--draft NAME] [--apply-id ID] [--revision REV] [--json]
+    citizen draft recover [--abandon|--complete] [--draft NAME] [--apply-id ID] [--revision REV] [--json]
     citizen draft first-run [NAME] [--json]
     citizen draft settings schema|read|preview|save [OPTIONS] [--json]
     citizen draft selection read|preview|save [OPTIONS] [--json]
@@ -4522,6 +4522,10 @@ def _draft_preflight(args: argparse.Namespace,
     if args.abandon:
         return None, presence.ask(who, "abandon " + what + ", keeping what it already wrote",
                                   "it is closed and new applies can run again")
+    if args.complete:
+        return None, presence.ask(who, "record " + what + " as finished, once every setting and "
+                                  "file it wrote is checked", "it is closed with its writes in "
+                                  "place and new applies can run again")
     return None, presence.ask(who, "undo " + what + ", putting back the settings and files it "
                               "wrote", "your live configuration is back where "
                               "it was before that change started")
@@ -4589,6 +4593,15 @@ def cmd_draft(args: argparse.Namespace) -> int:
         else:
             _draft_review_report(result)
         return 0 if result["can_apply"] else 1
+    if args.action == "recover" and args.complete and args.apply_id \
+            and not studio_apply.unfinished_applies(home()):
+        # A retried `--complete` whose intent a `completed` row already closed changes nothing,
+        # so it answers what was recorded without asking for a confirmation.
+        recorded = studio_apply.recorded_completion(home(), args.apply_id, args.revision)
+        if recorded is not None:
+            say(json.dumps(recorded, sort_keys=True) if args.json
+                else "draft recover: " + recorded["message"])
+            return 0
     if args.action in ("apply", "recover") or (args.action == "rollback" and not args.preview):
         early, reason = _draft_preflight(args, repo)
         if early is not None:
@@ -4649,7 +4662,7 @@ def cmd_draft(args: argparse.Namespace) -> int:
         log = []
         bound = getattr(args, "bound_intent", None) or (args.apply_id or None, args.revision)
         result = studio_apply.recover(_draft_apply_operations(log), abandon=args.abandon,
-                                      draft=args.draft or "",
+                                      complete=args.complete, draft=args.draft or "",
                                       actor="studio" if args.via_studio else "citizen",
                                       home=home(), log=log, expected_apply_id=bound[0],
                                       expected_revision=bound[1])
@@ -4657,7 +4670,7 @@ def cmd_draft(args: argparse.Namespace) -> int:
             say(json.dumps(result, sort_keys=True))
         else:
             say("draft recover: " + result["message"])
-        return 0 if result["status"] in ("recovered", "abandoned") else (
+        return 0 if result["status"] in ("recovered", "abandoned", "applied", "rolled-back") else (
             2 if result["status"] == "failed" else 1)
     try:
         if args.action == "settings":
@@ -8586,10 +8599,16 @@ def build_parser() -> argparse.ArgumentParser:
     rollback_parser.add_argument("--json", action="store_true")
     rollback_parser.set_defaults(func=cmd_draft)
     recover_parser = draft_sub.add_parser(
-        "recover", help="restore the configuration keys and files of an interrupted apply, or "
-                        "--abandon it and keep them as they are")
-    recover_parser.add_argument("--abandon", action="store_true",
+        "recover", help="restore the configuration keys and files of an interrupted apply, "
+                        "--abandon it and keep them as they are, or --complete one whose writes "
+                        "all landed")
+    recover_ending = recover_parser.add_mutually_exclusive_group()
+    recover_ending.add_argument("--abandon", action="store_true",
                                 help="close the interrupted apply and keep its writes")
+    recover_ending.add_argument("--complete", action="store_true",
+                                help="record an interrupted apply or rollback whose changes all "
+                                     "landed (one reported unrecorded, say) as finished, after "
+                                     "checking every write it made still holds")
     recover_parser.add_argument("--draft", default="",
                                 help="refuse unless the interrupted apply is of this draft")
     recover_parser.add_argument("--apply-id", default="",

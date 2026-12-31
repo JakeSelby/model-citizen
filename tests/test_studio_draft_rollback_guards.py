@@ -161,7 +161,10 @@ class RollbackGuardTests(unittest.TestCase):
 
     def test_a_chmod_after_a_rollback_conflicts_in_its_recovery(self):
         identity, path = self.applied(0o644, applied_mode=0o644)
-        with mock.patch.object(draft_apply, "_journal_outcome", return_value=""):
+        real = draft_apply._journal
+        # Left open as a kill would: only the intent row reaches the journal.
+        with mock.patch.object(draft_apply, "_journal", side_effect=lambda home, row:
+                               real(home, row) if row["phase"] == "intent" else None):
             draft_rollback.rollback(identity, self.operations(), home=self.home)
         path.chmod(0o640)
         result = draft_apply.recover(self.operations(), home=self.home)
