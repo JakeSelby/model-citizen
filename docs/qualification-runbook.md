@@ -235,10 +235,13 @@ retry a failed case at the same commit, give the round a fresh `--progress` log.
 
 A resumed round under a spend cap starts from everything its log says was spent, by any case and
 under any client version or commit: the cap belongs to the log. A turn that left
-no readable spend, because its result was unreadable or the round was killed, counts at the full
-`--max-budget-usd` it could have spent; an unreadable result's row says so with
-`spend_basis: "cap"`. If that leaves less than one more `--max-budget-usd` under `--spend-cap`,
-the resume is refused and names the assumed amount.
+no readable spend, because its result was unreadable or the round was killed, counts at the limit
+it was launched with: `--max-budget-usd`, or what was left of the cap when that was less. An
+unreadable result's row says so with `spend_basis: "cap"`. If that leaves less than one more
+`--max-budget-usd` under `--spend-cap`, the resume is refused and names the assumed amount. A log
+holding an attempt of unknown cost with no recorded limit, such as one run without a spend cap,
+cannot be resumed under a cap: the refusal names the case, and the round needs a new `--progress`
+log.
 
 The saving this buys is the issue's estimate, not a measurement: workers ran 0.7×–1.8× their 82K
 output budget, so four targets cost 230K–590K output tokens per round, most of it authoring

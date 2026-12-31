@@ -5,6 +5,7 @@ import io
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -59,7 +60,7 @@ class ResumeSpendTests(unittest.TestCase):
         environment = {"CITIZEN_STUDIO_RESULT": str(self.result),
                        "CITIZEN_STUDIO_RUN_ID": "run-id"}
         with mock.patch.dict(os.environ, environment), \
-                mock.patch.object(MODULE, "run", side_effect=client), \
+                mock.patch.object(MODULE, "run", side_effect=getattr(self, "client", client)), \
                 mock.patch.object(MODULE, "keychain"), \
                 mock.patch.object(MODULE, "host_mismatch", return_value=""), \
                 mock.patch.object(MODULE, "client_version", return_value=version), \
@@ -252,15 +253,102 @@ class ResumeSpendTests(unittest.TestCase):
         self.assertNotIn("spend_basis", self.rows()[0])
         code, _err = self.main("0.4", "0.6", [reply(0.05)])
         self.assertEqual((code, self.limits), (0, ["0.2"]))
+        self.assertEqual(self.settled()["spend_usd"], 0.05)
 
-    def test_a_row_without_spend_is_charged_by_the_sessions_it_launched(self):
-        for row, total in (({"sessions": 2}, 0.8), ({"sessions": 0}, 0), ({}, 0),
-                           ({"sessions": "two"}, 0.4),
-                           ({"sessions": 1, "spend_usd": "free"}, 0.4)):
+    def test_a_row_without_spend_is_charged_the_limit_it_recorded(self):
+        for row, total in (({"sessions": 2, "max_budget_usd": "0.3"}, 0.6), ({"sessions": 0}, 0),
+                           ({}, 0), ({"sessions": 1, "spend_usd": "free",
+                                      "max_budget_usd": "0.3"}, 0.3)):
             with self.subTest(row=row):
                 budget = MODULE.SpendBudget("0.4", "2")
-                budget.restore_attempt(row)
+                budget.restore_attempt(dict(row, case=CASES[0]))
                 self.assertEqual((float(budget.total), float(budget.assumed)), (total, total))
+
+    def logged_row(self, **fields):
+        """A log an earlier run left, holding one row and no budget fields but those given."""
+        self.main("0.4", "0.6", [reply(0)], names=CASES[:1])
+        added = ("attempt_id", "max_budget_usd", "spend_usd", "sessions")
+        row = {key: value for key, value in self.rows()[0].items() if key not in added}
+        self.progress.write_text(json.dumps(dict(row, **fields)) + "\n")
+
+    def test_a_row_of_unknown_cost_and_no_limit_refuses_the_resume(self):
+        for fields in ({"result": "unverified", "sessions": 1},
+                       {"result": "passed", "sessions": 1, "spend_status": "unknown"},
+                       {"result": "unverified", "sessions": "two", "max_budget_usd": "0.4"}):
+            for names in (CASES, CASES[1:]):
+                with self.subTest(fields=fields, names=names):
+                    self.logged_row(**fields)
+                    code, err = self.main("0.1", "0.6", [reply(0.1)] * 2, names=names)
+                    self.assertEqual((code, self.limits), (2, []))
+                    self.assertIn("holds an attempt at cost-posture of unknown cost with no "
+                                  "recorded limit, so what it spent cannot be bounded; start a "
+                                  "new progress log", err)
+                    self.assertEqual(self.settled()["spend_usd"], 0)
+
+    def test_a_row_cut_short_before_its_newline_still_counts(self):
+        self.logged_row(result="unverified", sessions=1, spend_usd=0.35)
+        self.progress.write_text(self.progress.read_text().rstrip("\n"))
+        code, _err = self.main("0.4", "0.6", [reply(0.1)] * 2)
+        self.assertEqual((code, self.limits), (0, ["0.25", "0.15"]))
+
+    def test_a_case_row_written_in_pieces_is_whole(self):
+        real = os.write
+        with mock.patch.object(MODULE.os, "write", side_effect=lambda descriptor, data:
+                               real(descriptor, data[:40])):
+            self.main("0.4", "0.6", [reply(0.35)], names=CASES[:1])
+        self.assertEqual([row["spend_usd"] for row in self.rows()], [0.35])
+
+    def test_an_unread_turn_is_charged_the_limit_it_was_given(self):
+        for last in (reply(None), Killed()):
+            with self.subTest(last=type(last).__name__):
+                self.progress.unlink(missing_ok=True)
+                with contextlib.suppress(Killed):
+                    self.main("0.4", "0.6", [reply(0.3), reply(0.2), last], names=CASES[:1],
+                              turns=3)
+                self.assertEqual(self.limits, ["0.4", "0.3", "0.1"])
+                killed = isinstance(last, Killed)
+                turns = [json.loads(line)["max_budget_usd"] for line in
+                         self.progress.read_text().splitlines() if '"declared": "turn"' in line]
+                self.assertEqual(turns, ["0.4", "0.3", "0.1"])
+                if not killed:
+                    self.assertEqual(self.rows()[0]["spend_usd"], 0.6)
+                # 1.00 less what may have been spent leaves a full turn; a kill keeps no reading.
+                code, _err = self.main("0.4", "1.2" if killed else "1", [reply(0.1)],
+                                       names=CASES[:1])
+                self.assertEqual((code, self.limits), (0, ["0.4"]))
+
+    def test_a_client_that_never_started_is_charged_nothing(self):
+        failed = OSError(errno.EMFILE, "Too many open files")
+        code, _err = self.main("0.4", "0.6", [reply(0.1), failed], names=CASES[:1], turns=2)
+        row = self.rows()[0]
+        self.assertEqual((code, row["spend_usd"], row["sessions"]), (1, 0.1, 1))
+        self.assertNotIn("spend_basis", row)
+        self.assertEqual(self.settled()["spend_usd"], 0.1)
+        code, _err = self.main("0.4", "0.6", [reply(0.1)], names=CASES[:1])
+        self.assertEqual((code, self.limits), (0, ["0.4"]))
+
+    def test_run_reports_a_start_only_once_the_process_exists(self):
+        started = []
+        with self.assertRaises(OSError):
+            MODULE.run([self.root / "absent"], on_start=lambda: started.append(True))
+        self.assertEqual(started, [])
+        script = "import sys; print(sys.stdin.read() + 'out'); sys.exit(3)"
+        result = MODULE.run([sys.executable, "-c", script], stdin=subprocess.DEVNULL,
+                            on_start=lambda: started.append(True), timeout=60)
+        self.assertEqual((started, result.returncode, result.stdout), ([True], 3, "out\n"))
+        with self.assertRaises(subprocess.TimeoutExpired):
+            MODULE.run([sys.executable, "-c", "import time; time.sleep(60)"],
+                       on_start=lambda: started.append(True), timeout=0.1)
+        self.assertEqual(len(started), 2)
+
+    def test_a_failure_after_the_client_started_is_still_charged(self):
+        def client(_argv, on_start, **_kwargs):
+            on_start()
+            raise OSError(errno.EPERM, "Operation not permitted")
+
+        with mock.patch.object(self, "client", client, create=True):
+            self.main("0.4", "0.6", [])
+        self.assertEqual((self.rows()[0]["spend_usd"], self.rows()[0]["spend_basis"]), (0.4, "cap"))
 
 
 if __name__ == "__main__":

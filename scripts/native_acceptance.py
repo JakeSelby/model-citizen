@@ -121,7 +121,25 @@ def money(value, name):
 
 
 class SpendCapReached(SpendAccountingError):
-    """The set's cap cannot cover another turn, so none may start."""
+    """The set's cap is spent: every charge so far is known and no further turn may start."""
+
+
+class ResumeRefused(SpendAccountingError):
+    """A budgeted resume its progress log rules out, before anything launched."""
+
+
+def unbounded(case):
+    return ResumeRefused(
+        "the progress log holds an attempt at %s of unknown cost with no recorded limit, so what "
+        "it spent cannot be bounded; start a new progress log" % case)
+
+
+def logged_limit(line, case):
+    """The spend limit a logged row's or turn's client ran under."""
+    try:
+        return money(line.get("max_budget_usd"), "a logged limit")
+    except SpendAccountingError as error:
+        raise unbounded(case) from error
 
 
 def dollars(value):
@@ -146,14 +164,16 @@ class SpendBudget:
         self.incurred = Decimal("0")
         self.assumed = Decimal("0")  # the part of `total` restored at the cap, not reported
         self.case_start = Decimal("0")
-        self.case_turns = 0  # turns of this case whose spend was read
-        self.log_turn = None  # records a turn durably before its client launches
+        self.case_unread = Decimal("0")  # limits of this case's launched turns not yet read
+        self.turn = Decimal("0")  # the limit of the turn now running
+        self.log_turn = None  # records a turn and its limit durably before its client launches
         self.error = ""
         self.cases = {}
 
     def begin_case(self):
         self.case_start = self.total
-        self.case_turns = 0
+        self.case_unread = Decimal("0")
+        self.turn = Decimal("0")
 
     def turn_limit(self):
         if self.error:  # A case that swallowed the error must not launch again.
@@ -163,6 +183,15 @@ class SpendBudget:
             raise SpendCapReached("spend cap reached before the next native turn")
         return min(self.maximum, remaining)
 
+    def start_turn(self, limit):
+        self.turn = limit
+        self.case_unread += limit
+
+    def settle_turn(self):
+        """The running turn's cost is known, or its client never started."""
+        self.case_unread -= self.turn
+        self.turn = Decimal("0")
+
     def add(self, value):
         if isinstance(value, bool) or not isinstance(value, (int, float)) \
                 or not math.isfinite(value) or value < 0:
@@ -170,7 +199,7 @@ class SpendBudget:
             raise SpendAccountingError(self.error)
         self.total += Decimal(str(value))
         self.incurred += Decimal(str(value))
-        self.case_turns += 1
+        self.settle_turn()
 
     def unknown(self, reason):
         self.error = reason
@@ -179,18 +208,17 @@ class SpendBudget:
     def case_spend(self):
         return float(self.total - self.case_start)
 
-    def measure(self, item, launched):
+    def measure(self, item):
         """Record the case's spend, charging each launched turn whose spend was never read the
-        per-run cap. The row then carries `spend_basis: "cap"`, as a cap-charged Studio run does,
-        and `spend_reported_usd` keeps the part its other turns did report."""
+        limit it ran under. The row then carries `spend_basis: "cap"`, as a cap-charged Studio run
+        does, and `spend_reported_usd` keeps the part its other turns did report."""
         reported = self.total - self.case_start
-        assumed = self.maximum * max(0, launched - self.case_turns)
-        item["spend_usd"] = float(reported + assumed)
-        if assumed:
+        item["spend_usd"] = float(reported + self.case_unread)
+        if self.case_unread:
             item["spend_basis"] = "cap"
             item["spend_reported_usd"] = float(reported)
             item["observation"] += ("; spend assumed at the %s USD cap because no spend result "
-                                    "was readable" % dollars(assumed))
+                                    "was readable" % dollars(self.case_unread))
         return item
 
     def capped(self):
@@ -204,48 +232,42 @@ class SpendBudget:
         self.cases[case] = {"id": case, "status": "completed",
                             "spend_usd": round(float(amount), 6)}
 
-    def reuse_case(self, case, value):
-        if isinstance(value, bool) or not isinstance(value, (int, float)) \
-                or not math.isfinite(value) or value < 0:
-            self.error = "a resumed verdict has unknown or malformed spend accounting"
-            raise SpendAccountingError(self.error)
-        amount = Decimal(str(value))
-        self.total += amount
+    def reuse_case(self, case, item):
+        self.restore_attempt(item)
         # The prior process already reported this spend to the usage ledger. It still constrains
         # this set's remaining cap, while this process reports zero incremental spend for reuse.
         self.cases[case] = {"id": case, "status": "completed", "spend_usd": 0.0}
 
     def restore_attempt(self, item):
-        """A resumed attempt that earned no kept verdict still spent from this set's cap. The
-        prior process already reported it, so it counts against the cap only. A row with no
-        readable spend is charged the per-run cap for every session it launched."""
+        """Charge a logged row against this set's cap only: the prior process already reported
+        it. A row with no readable spend is charged the limit it recorded for each session it
+        launched, and one that recorded none refuses the resume, since nothing bounds it."""
         amount = item.get("spend_usd")
         if reported_spend(amount):
             self.total += Decimal(str(amount))
-            self.note_assumed(item)
+            if item.get("spend_basis") == "cap":
+                known = item.get("spend_reported_usd")
+                self.assumed += (Decimal(str(amount))
+                                 - Decimal(str(known if reported_spend(known) else 0)))
             return
-        sessions = item.get("sessions", 0)
+        sessions = item.get("sessions")
+        if sessions is None and "spend_usd" not in item and "spend_status" not in item:
+            return  # A case with no driver launches nothing and says nothing of sessions.
         if isinstance(sessions, bool) or not isinstance(sessions, int) or sessions < 0:
-            sessions = 1
-        self.restore_turns([self.maximum] * sessions)
+            raise unbounded(item["case"])
+        if sessions:
+            self.restore_turns([logged_limit(item, item["case"])] * sessions)
 
-    def restore_turns(self, caps):
-        """Charge turns that launched and left no spend result the cap each one ran under."""
-        self.total += sum(caps, Decimal("0"))
-        self.assumed += sum(caps, Decimal("0"))
-
-    def note_assumed(self, item):
-        """Count the part of an already charged row that was assumed at the cap."""
-        if item.get("spend_basis") == "cap":
-            known = item.get("spend_reported_usd")
-            self.assumed += (Decimal(str(item["spend_usd"]))
-                             - Decimal(str(known if reported_spend(known) else 0)))
+    def restore_turns(self, limits):
+        """Charge turns that launched and left no spend result the limit each one ran under."""
+        self.total += sum(limits, Decimal("0"))
+        self.assumed += sum(limits, Decimal("0"))
 
     def check_resume(self):
         """Refuse a resume that rests on assumed spend and cannot cover one more full run."""
         remaining = max(Decimal("0"), self.cap - self.total)
         if self.assumed and remaining < self.maximum:
-            raise SpendCapReached(
+            raise ResumeRefused(
                 "resume needs %s USD for one more run and %s USD of the %s USD spend cap is left; "
                 "%s USD of earlier spend is assumed at the cap because no spend result was "
                 "readable; raise --spend-cap to resume"
@@ -344,10 +366,24 @@ def redact(text, extra=(), secrets=()):
     return " ".join(text.split())
 
 
-def run(args, **kwargs):
-    kwargs.setdefault("capture_output", True)
-    kwargs.setdefault("text", True)
-    return subprocess.run([str(item) for item in args], check=False, **kwargs)
+def run(args, on_start=None, **kwargs):
+    """`subprocess.run`, capturing text. `on_start` is called once the process exists, so a caller
+    can tell a failed spawn from a failure after it."""
+    args = [str(item) for item in args]
+    if on_start is None:
+        kwargs.setdefault("capture_output", True)
+        kwargs.setdefault("text", True)
+        return subprocess.run(args, check=False, **kwargs)
+    timeout = kwargs.pop("timeout", None)
+    with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                          **kwargs) as process:
+        on_start()
+        try:
+            stdout, stderr = process.communicate(timeout=timeout)
+        except BaseException:
+            process.kill()
+            raise
+    return subprocess.CompletedProcess(args, process.returncode, stdout, stderr)
 
 
 def git(*args):
@@ -476,24 +512,34 @@ class Home:
         """One short headless turn of the real client, in this home. Returns its JSON result."""
         args = [self.command, "-p", prompt, "--model", self.model, "--output-format", "json"]
         budget = getattr(self, "spend_budget", None)
+        started, options = [], {}
         if budget is not None:
-            args += ["--max-budget-usd", format(budget.turn_limit(), "f")]
+            limit = budget.turn_limit()
+            args += ["--max-budget-usd", format(limit, "f")]
+            options["on_start"] = lambda: started.append(True)
         if tools:
             args += ["--allowedTools", ",".join(tools)]
         if resume:
             args += ["--resume", resume]
         if self.keychain_error:
             raise Unverified(self.keychain_error)
-        if budget is not None and budget.log_turn is not None:
-            try:
-                budget.log_turn()
-            except OSError as error:
-                budget.unknown("a native turn could not be logged, so it was not launched: %s"
-                               % error)
+        if budget is not None:
+            if budget.log_turn is not None:
+                try:
+                    budget.log_turn(limit)
+                except OSError as error:
+                    budget.unknown("a native turn could not be logged, so it was not launched: %s"
+                                   % error)
+            budget.start_turn(limit)
         self.launched += 1
         try:
             result = run(args, cwd=str(self.project), env=self.env(),
-                         stdin=subprocess.DEVNULL, timeout=timeout)
+                         stdin=subprocess.DEVNULL, timeout=timeout, **options)
+        except OSError:
+            if budget is not None and not started:  # No client ran, so nothing was spent.
+                self.launched -= 1
+                budget.settle_turn()
+            raise
         except subprocess.TimeoutExpired:
             if budget is not None:
                 budget.unknown(
@@ -3675,7 +3721,7 @@ def probe(client, name, model, keep, confirmed=(), login=None, budget=None):
 
     def measured(item):
         if budget is not None:
-            budget.measure(item, home.launched)
+            budget.measure(item)
         elif home.launched and len(home.spend_report) == home.launched:
             item["spend_usd"] = round(sum(home.spend_report), 6)
             dates = [value for value in home.spend_price_as_of if value]
@@ -3757,47 +3803,18 @@ def reserve_progress(path, studio_owned=False):
         raise
 
 
-def append_case(descriptor, header, item):
-    """Record one finished case durably, before the next case is started.
+def append_line(descriptor, value):
+    """Append one whole line to the progress log durably, or raise `OSError`.
 
-    A killed round then costs the case it was running rather than the whole round: the lines
-    already on disk rebuild a partial record, which the evidence schema accepts because it unions
-    cases across records and blocks any linked failure regardless.
-    """
-    if descriptor is None:
-        return
-    os.write(descriptor, (json.dumps(dict(header, **item), sort_keys=True) + "\n").encode())
-    os.fsync(descriptor)
-
-
-def append_routing(descriptor, header):
-    """Declare the round's class routing before the first case runs.
-
-    A line with no case is not a result and `progress_lines` ignores it; what it does is put the
-    executing and assessing classes on disk before anything they could bias has run, so a round
-    killed in its first case still says who ran it.
-    """
-    if descriptor is None:
-        return
-    os.write(descriptor, (json.dumps(dict(header, declared="tier_routing"), sort_keys=True)
-                          + "\n").encode())
-    os.fsync(descriptor)
-
-
-def append_turn(descriptor, header, case, attempt, cap):
-    """Record that a budgeted turn is about to launch, so one a kill interrupts is still charged.
-
-    Like the routing line it names no `case`, so it is never read as a result. An `OSError` means
-    the turn is not durably logged and must not launch; what was written of it is taken back, so
-    the row that follows starts on a line of its own.
+    The line starts on its own even after a torn one, which would make it unreadable too. What a
+    failed append wrote is taken back.
     """
     if descriptor is None:
         return
     size = os.fstat(descriptor).st_size
-    line = (json.dumps(dict(header, declared="turn", turn_case=case, attempt_id=attempt,
-                            max_budget_usd=dollars(cap)), sort_keys=True) + "\n").encode()
+    line = (json.dumps(value, sort_keys=True) + "\n").encode()
     if size and os.pread(descriptor, 1, size - 1) != b"\n":
-        line = b"\n" + line  # Joined to a torn line, this one would be unreadable too.
+        line = b"\n" + line
     try:
         while line:
             written = os.write(descriptor, line)
@@ -3809,6 +3826,36 @@ def append_turn(descriptor, header, case, attempt, cap):
         with contextlib.suppress(OSError):
             os.ftruncate(descriptor, size)
         raise
+
+
+def append_case(descriptor, header, item):
+    """Record one finished case durably, before the next case is started.
+
+    A killed round then costs the case it was running rather than the whole round: the lines
+    already on disk rebuild a partial record, which the evidence schema accepts because it unions
+    cases across records and blocks any linked failure regardless.
+    """
+    append_line(descriptor, dict(header, **item))
+
+
+def append_routing(descriptor, header):
+    """Declare the round's class routing before the first case runs.
+
+    A line with no case is not a result and `progress_lines` ignores it; what it does is put the
+    executing and assessing classes on disk before anything they could bias has run, so a round
+    killed in its first case still says who ran it.
+    """
+    append_line(descriptor, dict(header, declared="tier_routing"))
+
+
+def append_turn(descriptor, header, case, attempt, limit):
+    """Record that a budgeted turn is about to launch, so one a kill interrupts is still charged.
+
+    Like the routing line it names no `case`, so it is never read as a result. An `OSError` means
+    the turn is not durably logged and must not launch.
+    """
+    append_line(descriptor, dict(header, declared="turn", turn_case=case, attempt_id=attempt,
+                                 max_budget_usd=dollars(limit)))
 
 
 def logged_routing(items):
@@ -3868,13 +3915,13 @@ def under_header(item, header):
 
 
 def interrupted_turns(lines):
-    """The cap of every logged turn whose attempt never wrote its row.
+    """The limit of every logged turn whose attempt never wrote its row.
 
     A row accounts for its own attempt only. One with no `attempt_id`, such as an unbudgeted
     run's, accounts for no logged turn.
     """
     finished = {item.get("attempt_id") for item in lines if item.get("case")} - {None}
-    return [money(item.get("max_budget_usd"), "a logged run cap") for item in lines
+    return [logged_limit(item, item.get("turn_case")) for item in lines
             if item.get("declared") == "turn" and item.get("attempt_id") not in finished]
 
 
@@ -4047,8 +4094,7 @@ def record(client, names, model, keep, runner=probe, progress=None, confirmed=()
         if budget is not None:
             for name in names:
                 if name in prior:
-                    budget.reuse_case(name, prior[name].get("spend_usd"))
-                    budget.note_assumed(prior[name])
+                    budget.reuse_case(name, prior[name])
             # The cap is the log's: spend outside this selection or header was spent all the same.
             reused = set(id(prior[name]) for name in names if name in prior)
             for item in lines:
@@ -4065,8 +4111,8 @@ def record(client, names, model, keep, runner=probe, progress=None, confirmed=()
                 continue
             if budget is not None and budget.capped():
                 if not (attempts or results):  # No row to build a record from.
-                    raise SpendCapReached("the spend this log already holds has reached the spend "
-                                          "cap; raise --spend-cap to resume")
+                    raise ResumeRefused("the spend this log already holds has reached the spend "
+                                        "cap; raise --spend-cap to resume")
                 break
             # The login is passed only when asked for, so a runner that never takes one still fits.
             extra = {"login": login} if login is not None else {}
@@ -4074,11 +4120,11 @@ def record(client, names, model, keep, runner=probe, progress=None, confirmed=()
                 extra["budget"] = budget
                 attempt = uuid.uuid4().hex
                 budget.log_turn = functools.partial(append_turn, descriptor, header, name,
-                                                    attempt, budget.maximum)
+                                                    attempt)
             item = (runner(client, name, model, keep, confirmed, **extra) if name in CASES
                     else {"case": name, "result": "unverified", "observation": NOT_AUTOMATED})
             if budget is not None:
-                item["attempt_id"] = attempt
+                item.update(attempt_id=attempt, max_budget_usd=dollars(budget.maximum))
             append_case(descriptor, header, item)
             results.append(item)
             if budget is not None:
@@ -4182,7 +4228,7 @@ def main(argv=None):
                           budget=budget)
         except SpendAccountingError as error:
             sys.stderr.write("native acceptance refused: %s\n" % error)
-            if isinstance(error, SpendCapReached):
+            if isinstance(error, ResumeRefused):
                 # Nothing launched, so say so: with no result the run would be charged its cap.
                 write_spend_result(
                     result_path, budget.result(run_id, names, studio_case="native-acceptance"))
