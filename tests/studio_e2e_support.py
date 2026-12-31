@@ -25,6 +25,7 @@ import base64
 import http.client
 import json
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -203,7 +204,8 @@ class FixtureCheckout:
                 "  --version) echo '%s 0.0.0-fixture'; exit 0 ;;\n"
                 "  'app-server generate-json-schema'*|'app-server --listen off'*) exit 1 ;;\n"
                 "esac\n"
-                "echo \"%s $*\" >> '%s'\nexit 97\n" % (client, client, self.calls),
+                "echo \"%s $*\" >> %s\nexit 97\n"
+                % (client, client, shlex.quote(str(self.calls))),
                 encoding="utf-8")
             stub.chmod(0o755)
 
@@ -236,11 +238,9 @@ class StudioE2E(unittest.TestCase):
             raise unittest.SkipTest("set %s=1 to run the Studio end-to-end checks" % OPT_IN_ENV)
         super().setUpClass()
         cls.checkout = FixtureCheckout()
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.checkout.cleanup()
-        super().tearDownClass()
+        # A class cleanup runs even when a subclass's setUpClass fails after this point, which
+        # skips tearDownClass.
+        cls.addClassCleanup(cls.checkout.cleanup)
 
     # Borrowed from the browser harness: bootstrap, shell wait, browser and socket teardown.
     _bootstrap = browser_support.StudioBrowserTests._bootstrap
@@ -261,11 +261,15 @@ class StudioE2E(unittest.TestCase):
         self.home = base / "home"
         self.config_path = self.home / ".config" / "agent-harness" / "config.json"
         self.config_path.parent.mkdir(parents=True)
-        config = json.loads((REPO / "config.example.json").read_text(encoding="utf-8"))
+        # Read from the clone, so the fixture and the application are the same revision.
+        config = json.loads((self.checkout.root / "config.example.json").read_text(
+            encoding="utf-8"))
         config["primitive_roots"] = []
         self.config_path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
         # HARNESS_QUIET goes too: the flows read the CLI's --json output.
         env = isolation.without_harness_vars(dict(os.environ))
+        # A suite the Studio runs (the free unit suites) must not start this browser suite again.
+        env.pop(OPT_IN_ENV, None)
         env.update({
             "HOME": str(self.home), "HARNESS_HOME": str(self.home),
             "HARNESS_WORKTREE_ROOT": str(base / "worktrees"),
@@ -294,6 +298,10 @@ class StudioE2E(unittest.TestCase):
         self.browser = subprocess.Popen(
             [chrome, "--headless=new", "--disable-gpu", "--no-sandbox", "--use-mock-keychain",
              "--no-first-run", "--disable-background-networking",
+             # Egress is denied, not only observed: every non-loopback request goes to a closed
+             # loopback port (loopback hosts bypass a proxy), and the DevTools events below
+             # still record it for `assert_no_network`.
+             "--proxy-server=http://127.0.0.1:9",
              "--disable-background-timer-throttling", "--disable-renderer-backgrounding",
              "--disable-backgrounding-occluded-windows",
              "--remote-debugging-port=0", "--user-data-dir=" + str(self.profile), "about:blank"],
@@ -327,7 +335,17 @@ class StudioE2E(unittest.TestCase):
         self.fail("Chrome did not accept a DevTools target")
 
     def _stop_studio(self):
-        self.cli("studio", "stop", "--json", timeout=15)
+        """Stop the fixture Studio; an instance already gone is fine, a failed stop is not."""
+        done = self.cli("studio", "stop", "--json", timeout=15)
+        if done.returncode == 0:
+            return
+        try:
+            absent = (json.loads(done.stdout.strip().splitlines()[-1])
+                      == {"running": False, "stopped": False})
+        except (IndexError, ValueError):
+            absent = False
+        self.assertTrue(absent, "studio stop failed (exit %d): %s"
+                        % (done.returncode, done.stderr or done.stdout))
 
     def cli(self, *args: str, timeout: int = 120) -> subprocess.CompletedProcess:
         return subprocess.run([*self.present, *args],
@@ -369,15 +387,19 @@ class StudioE2E(unittest.TestCase):
         """Poll ``expression`` until truthy; on timeout fail with the text of the ``section``
         whose heading starts with that string, or the end of the page."""
         deadline = time.monotonic() + seconds
+        error: Optional[RuntimeError] = None
         while time.monotonic() < deadline:
             try:
                 value = self.devtools.evaluate(expression)
-            except RuntimeError:
-                # A navigating tab briefly has no execution context; poll again.
-                value = None
+            except RuntimeError as exc:
+                # A navigating tab briefly has no execution context, and a control not yet
+                # rendered throws; poll again, keeping the error for the failure message.
+                value, error = None, exc
             if value:
                 return value
             time.sleep(0.05)
+        if error is not None:
+            message += "; the last evaluation raised %s" % str(error)[:1000]
         shown = ("[...document.querySelectorAll('h2')].find(h => h.textContent.startsWith(%s))"
                  "?.closest('.mantine-Paper-root, .mantine-Stack-root')?.innerText"
                  % json.dumps(section)) if section else "''"
@@ -402,14 +424,16 @@ class StudioE2E(unittest.TestCase):
         """Wait until the page has stopped loading and changing (see ``SETTLED``)."""
         self.js("globalThis.__settledText = null")
         deadline = time.monotonic() + seconds
+        error: Optional[RuntimeError] = None
         while time.monotonic() < deadline:
             time.sleep(0.25)
             try:
                 if self.devtools.evaluate(SETTLED):
                     return
-            except RuntimeError:
-                pass
-        self.fail(message)
+            except RuntimeError as exc:
+                error = exc
+        self.fail(message if error is None
+                  else "%s; the last evaluation raised %s" % (message, str(error)[:1000]))
 
     def screenshot(self, path: Path) -> Path:
         """The viewport as a PNG at ``path``, recompressed losslessly (``recompress_png``)."""

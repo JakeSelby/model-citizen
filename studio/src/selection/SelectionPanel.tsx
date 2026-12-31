@@ -22,6 +22,7 @@ import {
   lintBudgetText,
   SelectionRequestGate,
   selectedCount,
+  settledInput,
   sourceLabel,
   type Provenance,
   type SelectionReport,
@@ -100,8 +101,8 @@ export function SelectionPanel() {
       const next = await loadSelection(nextRepository, nextProjectFile);
       if (!requestGate.current.accepts(generation)) return;
       setReport(next);
-      setRepository(next.repository);
-      setProjectFile(next.project_file);
+      setRepository((current) => settledInput(current, nextRepository, next.repository));
+      setProjectFile((current) => settledInput(current, nextProjectFile, next.project_file));
       setStatus("ready");
       setMessage(`${selectedCount(next)} values resolved through the policy kernel.`);
     } catch (error) {

@@ -404,19 +404,44 @@ class CompareTests(unittest.TestCase):
                          (409, {"error": "compare_unavailable"}))
 
     def test_the_cli_names_a_malformed_side(self):
-        output = io.StringIO()
+        output, errors = io.StringIO(), io.StringIO()
         with mock.patch.object(runs, "RunSupervisor", return_value=mock.Mock(wraps=self.runs)), \
                 mock.patch.dict(os.environ, {"HARNESS_QUIET": ""}), \
-                contextlib.redirect_stdout(output):
+                contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
             code = harness.main(["runs", "compare", FIRST_RUN, FIRST_RUN + ":2", "--json"])
         self.assertEqual(code, 2)
         # The route's code on stdout; the reason, naming the side, goes to stderr.
         self.assertEqual(json.loads(output.getvalue()), {"error": "compare_invalid"})
+        self.assertIn("base must be RUN_ID:TARGET", errors.getvalue())
 
     def test_the_route_names_its_citizen_command(self):
         route = next(item for item in server.ROUTES.entries if item.path == "/api/runs/compare")
         self.assertEqual((route.method, route.cli_command),
                          ("POST", ("citizen", "runs", "compare", "{base}", "{candidate}", "--json")))
+
+    def test_a_side_that_repeats_one_trial_and_misses_another_is_refused(self):
+        base = compare.load_side(self.runs, REPO, FIRST_RUN, 1)
+        repeated = dict(base, run_id=SECOND_RUN,
+                        _trials=dict(base["_trials"], a=[1, 1]))
+        self.assertEqual(repeated["finished"]["a"], 2)
+        self.assertEqual(compare.refusals(base, repeated), [
+            "the candidate did not finish the trials it requested: a (trials 1, 1, not 1, 2)"])
+        payload = compare.compare(base, repeated)
+        self.assertFalse(payload["comparable"])
+        self.assertIsNone(payload["error"])
+
+    def test_a_missing_file_of_another_run_is_a_retryable_read_not_an_unknown_run(self):
+        # `show` reconciles every run first, so a missing run.json elsewhere surfaces here.
+        def failing_show(_run_id):
+            raise runs.RunError("run state is unreadable") from FileNotFoundError("run.json")
+
+        with mock.patch.object(self.runs, "show", failing_show):
+            with self.assertRaises(compare.CompareError) as present:
+                compare.load_side(self.runs, REPO, FIRST_RUN, 1)
+            with self.assertRaises(compare.CompareError) as absent:
+                compare.load_side(self.runs, REPO, "00000000-0000-4000-8000-000000000009", 1)
+        self.assertEqual(present.exception.code, compare.UNREADABLE)
+        self.assertEqual(absent.exception.code, "compare_not_found")
 
 
 class CompareRouteSecurityTests(studio_security.StudioSecurityFixture):
@@ -458,7 +483,11 @@ class CompareRouteSecurityTests(studio_security.StudioSecurityFixture):
 if __name__ == "__main__":
     if sys.argv[1:] == ["--write"]:
         with tempfile.TemporaryDirectory() as tmp:
-            _status, produced = route_call(two_runs(tmp), sides((FIRST_RUN, 1), (FIRST_RUN, 2)))
+            status, produced = route_call(two_runs(tmp), sides((FIRST_RUN, 1), (FIRST_RUN, 2)))
+        # An error answer must never replace the fixture.
+        if status != 200 or not isinstance(produced, dict) or "error" not in produced \
+                or produced["error"] is not None or not produced.get("comparable"):
+            sys.exit("not written: the route answered %s %s" % (status, json.dumps(produced)))
         FIXTURE.write_text(json.dumps(produced, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         print("wrote " + str(FIXTURE))
     else:

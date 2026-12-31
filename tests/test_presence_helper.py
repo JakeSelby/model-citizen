@@ -257,11 +257,15 @@ class Verification(unittest.TestCase):
 
         with mock.patch.object(presence_helper, "build", side_effect=build), \
                 mock.patch.object(presence_helper, "cdhash", side_effect=cdhash):
-            threads = [threading.Thread(target=use) for _ in range(2)]
+            # Daemon threads: a builder that deadlocks fails this test without holding the
+            # test process open after the run.
+            threads = [threading.Thread(target=use, daemon=True) for _ in range(2)]
             for thread in threads:
                 thread.start()
             for thread in threads:
                 thread.join(10)
+            self.assertEqual([thread.is_alive() for thread in threads], [False, False],
+                             "a builder was still running after ten seconds")
         self.assertEqual(len(builds), 1)
         self.assertEqual(len(results), 2)
         self.assertTrue(all(found is not None and found.cdhash == "a" * 40 for found in results))
@@ -269,19 +273,26 @@ class Verification(unittest.TestCase):
     def test_a_build_waits_while_a_helper_is_in_use(self):
         self.write_record()
         order = []
+        attempting = threading.Event()
         with mock.patch.object(presence_helper, "cdhash", return_value="a" * 40):
             with presence_helper.ready(self.base) as found:
                 self.assertIsNotNone(found)
 
                 def rebuild():
+                    attempting.set()
                     with presence_helper._locked(self.directory, presence_helper.fcntl.LOCK_EX):
                         order.append("rebuilt")
 
-                thread = threading.Thread(target=rebuild)
+                thread = threading.Thread(target=rebuild, daemon=True)
                 thread.start()
+                # The rebuild is asking for the exclusive lock while the helper is held: it
+                # must not finish until the holder lets go.
+                self.assertTrue(attempting.wait(10), "the rebuild never started")
                 time.sleep(0.2)
+                self.assertEqual(order, [], "a rebuild finished while the helper was in use")
                 order.append("used")
             thread.join(10)
+            self.assertFalse(thread.is_alive(), "the rebuild never got the lock")
         self.assertEqual(order, ["used", "rebuilt"])
 
     def test_the_record_is_written_through_a_temporary_file_of_its_own(self):
@@ -356,6 +367,8 @@ class Source(unittest.TestCase):
         offset, kinds = 8, []
         while offset < len(data):
             kind, length = data[offset:offset + 4], struct.unpack(">I", data[offset + 4:offset + 8])[0]
+            # An entry holds its own header and a PNG signature, and ends inside the file.
+            self.assertTrue(16 <= length <= len(data) - offset, (kind, length, offset))
             self.assertEqual(data[offset + 8:offset + 16], b"\x89PNG\r\n\x1a\n")
             kinds.append(kind)
             offset += length

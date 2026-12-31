@@ -16,6 +16,8 @@
     "[role=tab]", "[role=menuitem]", "[role=option]", "[role=combobox]", "[role=slider]",
     "[role=textbox]", "[role=searchbox]", "[tabindex]:not([tabindex='-1'])",
   ].join(",");
+  // Roles WAI-ARIA names from the author alone: their contents never become their name.
+  const NAME_FROM_AUTHOR_ONLY = "progress, [role=progressbar], nav, [role=navigation]";
   const NAME_FROM_CONTENT = "a[href], button, summary, [role=button], [role=link], [role=tab], [role=menuitem], [role=checkbox], [role=radio], [role=switch]";
 
   function describe(element) {
@@ -32,9 +34,12 @@
   }
 
   function hiddenFromEveryone(element) {
+    // `visibility` inherits and a descendant can set it back to visible, so only the element's
+    // own computed value decides it; `display: none` and `inert` hide every descendant.
+    if (["hidden", "collapse"].includes(getComputedStyle(element).visibility)) return true;
     for (let node = element; node && node.nodeType === 1; node = node.parentElement) {
       const style = getComputedStyle(node);
-      if (style.display === "none" || style.visibility === "hidden" || node.hasAttribute("inert")) return true;
+      if (style.display === "none" || node.hasAttribute("inert")) return true;
       if (node.tagName === "DETAILS" && !node.open && node !== element
           && !(element.tagName === "SUMMARY" && element.parentElement === node)) {
         const summary = node.querySelector(":scope > summary");
@@ -124,18 +129,41 @@
     return Boolean(element.closest("[disabled], [aria-disabled=true], [data-disabled]"));
   }
 
+  // The text and the backdrop beside it as painted. An opacity group fades its own backgrounds
+  // with its text, so both samples go through every group on the way to the canvas; null when
+  // an image, gradient or unparseable colour makes a layer that shows through undecidable.
+  function paintedPair(element, text) {
+    let glyph = text;
+    let ground = [0, 0, 0, 0];
+    for (let node = element; node && node.nodeType === 1; node = node.parentElement) {
+      const style = getComputedStyle(node);
+      if (ground[3] < 1 || glyph[3] < 1) {
+        if (style.backgroundImage && style.backgroundImage !== "none") return null;
+        const color = parseColor(style.backgroundColor);
+        if (!color) return null;
+        glyph = over(glyph, color);
+        ground = over(ground, color);
+      }
+      const fade = Number(style.opacity);
+      glyph = [glyph[0], glyph[1], glyph[2], glyph[3] * fade];
+      ground = [ground[0], ground[1], ground[2], ground[3] * fade];
+    }
+    const canvas = [255, 255, 255, 1];
+    return [over(glyph, canvas), over(ground, canvas)];
+  }
+
   // WCAG's minimums are hard: 4.499:1 fails 4.5:1, so the ratio is never rounded up.
   function measureText(element, paint, style, what, paintOpacity = 1) {
     const foreground = parseColor(paint);
-    const behind = backdrop(element);
-    if (!foreground || !behind) {
+    const pair = foreground && paintedPair(element, [foreground[0], foreground[1], foreground[2], foreground[3] * paintOpacity]);
+    if (!foreground || !pair) {
       add("color-contrast-undecided", element, what + " " + paint + " over an undecidable backdrop");
       return false;
     }
     const alpha = foreground[3] * paintOpacity * opacity(element);
     // Fully transparent text is not shown (a loading button hides its label this way).
     if (alpha === 0) return false;
-    const shown = over([foreground[0], foreground[1], foreground[2], alpha], behind);
+    const [shown, behind] = pair;
     const size = parseFloat(style.fontSize);
     const bold = Number(style.fontWeight) >= 700;
     const large = size >= LARGE_TEXT_PX || (bold && size >= LARGE_BOLD_TEXT_PX);
@@ -238,6 +266,7 @@
       if (["submit", "button", "reset"].includes(element.type) && element.value) return element.value;
       return (element.getAttribute("title") || element.getAttribute("placeholder") || "").trim();
     }
+    if (element.matches(NAME_FROM_AUTHOR_ONLY)) return (element.getAttribute("title") || "").trim();
     return textOf(element) || (element.getAttribute("title") || "").trim();
   }
 
@@ -319,7 +348,7 @@
       if (element.tagName === "A" && inlineInText(element)) continue;
       if (element.matches("input[type=checkbox], input[type=radio]") && element.labels && element.labels.length) {
         const label = element.labels[0].getBoundingClientRect();
-        if (label.height >= TARGET_PX || label.width >= TARGET_PX) continue;
+        if (label.height >= TARGET_PX && label.width >= TARGET_PX) continue;
       }
       // Spacing exception: a 24 px circle on the target's centre meets no other target's circle.
       const x = rect.left + rect.width / 2;

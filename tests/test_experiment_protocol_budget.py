@@ -1,6 +1,7 @@
 """The pre-registration's structured `Definitive budget` field: how the engine reads it, how the
 runner's check holds a declared one to its shape, and which committed plans declare one. No test
 here launches an agent or calls a model."""
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -25,6 +26,13 @@ class DeclarationTests(unittest.TestCase):
         for value in ("none", "None: a pilot", "<per_run_usd=AMOUNT>"):
             self.assertIsNone(PROTOCOL.budget_declaration(with_budget(value)), value)
         self.assertIsNone(PROTOCOL.budget_declaration("## Guardrails\n\n- **Spend:** 2 USD, 40 USD\n"))
+
+    def test_a_partly_filled_budget_is_declared_and_refused(self):
+        for value in ("per_run_usd=2.50, whole_run_cap_usd=<AMOUNT>",
+                      "per_run_usd=<AMOUNT>, whole_run_cap_usd=570"):
+            text = with_budget(value)
+            self.assertEqual(PROTOCOL.budget_declaration(text), value)
+            self.assertTrue(PROTOCOL.budget_problems(text), value)
 
     def test_the_spend_prose_is_never_read_as_a_budget(self):
         text = filled_plan().replace("- **Spend:** filled", "- **Spend:** per_run_usd=2, whole_run_cap_usd=40")
@@ -86,6 +94,15 @@ class DefinitivePlansTests(unittest.TestCase):
                              [declared.relative_to(repo).as_posix()])
         with tempfile.TemporaryDirectory() as tmp:
             self.assertEqual(PROTOCOL.definitive_plans(tmp), [])  # not a repository
+
+    def test_a_committed_plan_with_a_staged_deletion_is_still_listed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = new_repo(Path(tmp) / "r")
+            declared = commit_plan(repo, "%s-definitive.md" % DAY.isoformat(),
+                                   with_budget("per_run_usd=2, whole_run_cap_usd=40"))
+            rel = declared.relative_to(repo).as_posix()
+            subprocess.run(["git", "-C", str(repo), "rm", "-q", "--cached", rel], check=True)
+            self.assertEqual([found for found, _text in PROTOCOL.definitive_plans(repo)], [rel])
 
 
 if __name__ == "__main__":

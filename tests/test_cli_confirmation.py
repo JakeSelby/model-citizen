@@ -9,7 +9,7 @@ refuse when that does not pass. The suite never raises the real dialog: `isolati
 makes `confirm` a yes in-process and switches the real check off in children, and each refusal
 test patches `confirm` to a no.
 
-Run: python3 -m unittest tests.test_cli_confirmation
+Run: python3 -m unittest discover -s tests -p test_cli_confirmation.py
 """
 from __future__ import annotations
 
@@ -23,6 +23,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -221,6 +222,19 @@ class GraderAsks(Home):
                     self.assertEqual(decision, "deny", reason)
                     self.assertIn("as a plain command", reason)
 
+    def test_a_wrapper_never_hides_inline_shell_or_interpreter_text(self):
+        for command in ("env bash -c 'citizen draft apply tuning --revision abc'",
+                        "env -u HOME sh -c 'citizen runs replay start --request r.json'",
+                        "nohup bash -c 'citizen draft recover'",
+                        "FOO=1 bash -c 'citizen draft apply tuning --revision abc'",
+                        "env node -e \"require('child_process').execSync('citizen draft apply x')\""):
+            for mode in ("default", "auto"):
+                with self.subTest(command=command, mode=mode):
+                    decision, reason = self.bash(command, mode=mode)
+                    self.assertEqual(decision, "deny", reason)
+                    self.assertIn("as a plain command", reason)
+        self.assertIsNone(grader.cli_confirmation("env bash -c 'git status'", "default", SESSION))
+
     def test_free_commands_are_not_asked_about(self):
         for command in FREE:
             for mode in ("default", "auto"):
@@ -264,11 +278,19 @@ class AgentCannotConfirm(Home):
         store.mkdir(parents=True)
         (store / "grants.json").write_text(json.dumps({"grants": [
             {"key": "x", "via": "approval", "created": 9e12, "used": False}]}))
+        # And a live approval of this exact line, in the shape the approval store reads.
+        code = approvals.code_for(SESSION, "citizen " + " ".join(APPLY))
+        live = forged / ".local" / "state" / "agent-harness" / "approvals" / (SESSION + ".json")
+        live.write_text(json.dumps({"approvals": [
+            {"code": code, "created": time.time(), "used": False}]}))
         os.environ["HARNESS_HOME"] = str(forged)
+        self.assertEqual(approvals.store_path(SESSION), live)
         with mock.patch.object(harness.studio_apply, "apply") as apply:
             self.refused(*APPLY)
             apply.assert_not_called()
         self.assertEqual(len(self.asked), 1)
+        # The refusal spent nothing of it: the approval is still live and unused.
+        self.assertTrue(approvals.consume(SESSION, code))
 
     def test_a_pty_fed_yes_does_not_spend(self):
         """Finding 2: a terminal with `yes` typed into it, agent variables unset."""
@@ -296,13 +318,20 @@ class AgentCannotConfirm(Home):
         env = {k: v for k, v in os.environ.items()
                if not k.startswith(("CLAUDE", "CODEX")) and k != presence.OFF}
         leader, follower = pty.openpty()
-        child = subprocess.Popen([sys.executable, str(launcher), *APPLY],
-                                 stdin=follower, stdout=subprocess.PIPE, stderr=follower,
-                                 env=env, cwd=str(REPO))
-        os.close(follower)
+        self.addCleanup(os.close, leader)
+        try:
+            child = subprocess.Popen([sys.executable, str(launcher), *APPLY],
+                                     stdin=follower, stdout=subprocess.PIPE, stderr=follower,
+                                     env=env, cwd=str(REPO))
+        finally:
+            os.close(follower)
         os.write(leader, b"yes\n")
-        out, _ = child.communicate(timeout=120)
-        os.close(leader)
+        try:
+            out, _ = child.communicate(timeout=120)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.communicate()
+            raise
         answer = json.loads(out.decode().strip().splitlines()[-1])
         self.assertEqual((child.returncode, answer["error_code"], answer["applied"]),
                          (1, "person-confirmation-required", False))
@@ -314,6 +343,17 @@ class AgentCannotConfirm(Home):
         """Finding 3: the native prompt declined, then the same words run another way."""
         self.assertEqual(self.bash(REPLAY_START, mode="default")[0], "ask")
         self.assertEqual(self.store_files(), [])
+        # The same replay start the prompt asked about, rerun: the person is asked again.
+        request = self.home / "request.json"
+        request.write_text(json.dumps({"request": {}, "confirmation_token": "t"}))
+        admission = mock.Mock()
+        admission.start_confirmed.side_effect = replay.ReplayError("reached the start")
+        spend = presence.Reason("Model Citizen", "start the paid live-replay run", "it measures")
+        with mock.patch.object(server, "_replay_launch", return_value=admission), \
+                mock.patch.object(server, "_replay_spend", return_value=spend):
+            self.refused("runs", "replay", "start", "--request", str(request), "--json")
+        admission.start_confirmed.assert_not_called()
+        self.assertEqual(len(self.asked), 1)
         with mock.patch.object(harness.studio_apply, "apply") as apply:
             self.refused(*APPLY)
             apply.assert_not_called()
@@ -692,7 +732,12 @@ class Recorded(Home):
             server._run_draft_recover(REPO, "restore", "tuning")
         for command in seen:
             self.assertEqual(command[1:3], ["-I", str(REPO / "bin" / "harness")])
-        self.assertEqual(seen[0][3:], [*APPLY[:-1], "--via-studio", "--json"])
+        # One child per action, each the CLI command that asks the person itself.
+        self.assertEqual([command[3:] for command in seen], [
+            [*APPLY[:-1], "--via-studio", "--json"],
+            ["draft", "rollback", "c" * 32, "--draft", "tuning", "--via-studio", "--json"],
+            ["draft", "recover", "--draft", "tuning", "--via-studio", "--json"]])
+        self.assertEqual(len(environments), 3)
         for environment in environments:
             self.assertEqual([k for k in environment if k.startswith("PYTHON")], [])
         self.assertEqual(self.store_files(), [])

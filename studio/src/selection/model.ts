@@ -68,3 +68,8 @@ export class SelectionRequestGate {
     return generation === this.current;
   }
 }
+
+/** A resolved input's value once its request returns: the normalized form, unless it was edited since it was sent. */
+export function settledInput(current: string, sent: string, resolved: string): string {
+  return current === sent ? resolved : current;
+}

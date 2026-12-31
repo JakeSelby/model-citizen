@@ -173,6 +173,13 @@ export function band(context: number, lines: ContextLines): Band {
   return context > lines.limit ? "limit" : context > lines.warn ? "warn" : "under";
 }
 
+/** A histogram bucket's band; "mixed" when a line falls inside it, so its calls sit on both sides. */
+export function bucketBand(bucket: Bucket, lines: ContextLines): Band | "mixed" {
+  const low = band(bucket.from + 1, lines);
+  const high = bucket.to === null ? low : band(bucket.to - 1, lines);
+  return low === high ? low : "mixed";
+}
+
 export const SORTS = { cost: "Cost", peak: "Peak context", calls: "Calls" } as const;
 export type SortKey = keyof typeof SORTS;
 

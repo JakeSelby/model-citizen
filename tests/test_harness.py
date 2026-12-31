@@ -590,6 +590,16 @@ class LintTests(TempHome):
             self.assertTrue(any("studio/src/contact.ts" in hit and "email address" in hit
                                 for hit in hits), hits)
 
+    def test_staged_lint_keeps_a_path_with_a_space_whole(self):
+        root = self._fixture()
+        subprocess.run(["git", "-C", str(root), "init", "-q"], check=True)
+        skill = root / "primitives" / "skills" / "My Skill" / "SKILL.md"
+        skill.parent.mkdir(parents=True)
+        skill.write_text("See [the guide](missing.md).\n")
+        subprocess.run(["git", "-C", str(root), "add", "primitives"], check=True)
+        self.assertIn("primitives/skills/My Skill/SKILL.md:1: broken local link missing.md",
+                      harness.lint_staged(root))
+
     def test_terms_file_and_maintainer_name_rules(self):
         root = self._fixture()
         (root / "claude" / "bad.md").write_text("Hand this to Ada; ship to Example Corp; see Widgetron docs.\n")

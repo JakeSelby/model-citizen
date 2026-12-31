@@ -5,7 +5,9 @@ import importlib.util
 import io
 import json
 import os
+import subprocess
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stderr
 from pathlib import Path
@@ -142,9 +144,10 @@ class ManifestTests(unittest.TestCase):
 
     @unittest.skipUnless(hasattr(os, "symlink"), "symlinks are unavailable")
     def test_manifest_rejects_symlinked_output(self):
-        outside = self.root.parent / "outside-studio-bundle.txt"
+        elsewhere = tempfile.TemporaryDirectory()
+        self.addCleanup(elsewhere.cleanup)
+        outside = Path(elsewhere.name) / "outside-studio-bundle.txt"
         outside.write_bytes(b"outside")
-        self.addCleanup(lambda: outside.unlink(missing_ok=True))
         os.symlink(str(outside), str(self.root / "escape.txt"))
         with self.assertRaisesRegex(manifest.UnsafeOutput, "unsafe file"):
             manifest.build_manifest(self.root)
@@ -290,6 +293,42 @@ class ManifestTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(ValueError, "npm version mismatch"):
             manifest.enforce_runtime(expected, {"node": "22.22.3", "npm": ".".join(("10", "9", "7"))})
+
+    def test_a_stalled_rebuild_command_is_stopped_with_its_children(self):
+        marker = self.root / "child.pid"
+        script = "sleep 30 & echo $! > {}; wait".format(marker)
+        with self.assertRaisesRegex(manifest.RebuildTimeout, "did not finish within 1 seconds"):
+            manifest._run_bounded(["sh", "-c", script], self.root, os.environ.copy(), 1)
+        child = int(marker.read_text(encoding="utf-8"))
+        for _ in range(50):
+            try:
+                os.kill(child, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.1)
+        else:
+            self.fail("the stalled command's child is still running")
+        self.assertTrue(issubclass(manifest.RebuildTimeout, ValueError))  # preflight reports it
+
+    def test_a_failing_rebuild_command_still_raises_called_process_error(self):
+        with self.assertRaises(subprocess.CalledProcessError):
+            manifest._run_bounded(["sh", "-c", "exit 3"], self.root, os.environ.copy(), 30)
+        manifest._run_bounded(["sh", "-c", "exit 0"], self.root, os.environ.copy(), 30)
+
+    def test_verify_bounds_both_rebuild_commands(self):
+        calls = []
+        with mock.patch.object(manifest, "expected_runtime", return_value={}), \
+                mock.patch.object(manifest, "enforce_runtime"), \
+                mock.patch.object(manifest, "runtime_metadata", return_value={}), \
+                mock.patch.object(manifest, "_archive_source"), \
+                mock.patch.object(manifest, "_extract_source"), \
+                mock.patch.object(manifest, "build_manifest", return_value={}), \
+                mock.patch.object(manifest, "compare_manifests", return_value={"identical": True}), \
+                mock.patch.object(manifest, "_run_bounded",
+                                  side_effect=lambda argv, cwd, env, timeout: calls.append((argv, timeout))):
+            manifest.verify_committed(self.root, self.root)
+        self.assertEqual(calls, [(["npm", "ci"], manifest.INSTALL_TIMEOUT_SECONDS),
+                                 (["npm", "run", "build"], manifest.BUILD_TIMEOUT_SECONDS)])
 
     def test_workflow_checks_the_committed_bundle_and_frontend(self):
         workflow = (REPO / ".github" / "workflows" / "studio-bundle-repro.yml").read_text(

@@ -1,3 +1,5 @@
+import type { Overview } from "../overview/model";
+
 export const FIRST_RUN_DRAFT = "first-run";
 
 export type FirstRunState = "not-started" | "in-progress" | "interrupted" | "complete";
@@ -128,4 +130,20 @@ export function claimGuideOpen(status: FirstRunStatus | null): boolean {
 
 export function resetGuideClaim(): void {
   guideOpened = false;
+}
+
+function plural(count: number, noun: string): string {
+  return `${count} ${noun}${count === 1 ? "" : "s"}`;
+}
+
+/** The install-health badge: a failed doctor is never read as clear, and doctor and drift items
+ * are each named for what they are. */
+export function healthBadge(overview: Overview): { label: string; tone: "success" | "warning" | "danger" } {
+  if (overview.doctor.status === "failed") return { label: "Doctor checks unavailable", tone: "danger" };
+  const doctor = overview.doctor.checks.filter(({ status }) => status === "attention").length;
+  const drift = overview.drift.status === "drift" ? overview.drift.items.length : 0;
+  const parts = [doctor ? plural(doctor, "doctor item") : "", drift ? plural(drift, "drift item") : ""].filter(Boolean);
+  return parts.length
+    ? { label: `${parts.join(" and ")} to review`, tone: "warning" }
+    : { label: "Doctor checks clear", tone: "success" };
 }

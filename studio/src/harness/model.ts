@@ -188,3 +188,15 @@ export function draftChanges(rows: SettingRow[], edits: SettingEdits): DraftChan
 export function withEdit(edits: SettingEdits, itemId: string, field: string, value: string): SettingEdits {
   return { ...edits, [itemId]: { ...edits[itemId], [field]: value } };
 }
+
+/** The edits left after `sent` reached a draft: each sent edit is dropped only while it still holds
+ * the value sent, so an edit made or changed while the save was pending stays unsent. */
+export function withoutSent(edits: SettingEdits, sent: DraftChange[]): SettingEdits {
+  const next: SettingEdits = {};
+  for (const [itemId, fields] of Object.entries(edits)) {
+    const kept = Object.fromEntries(Object.entries(fields).filter(([field, value]) =>
+      !sent.some((change) => change.item_id === itemId && change.field === field && change.to === value)));
+    if (Object.keys(kept).length) next[itemId] = kept;
+  }
+  return next;
+}

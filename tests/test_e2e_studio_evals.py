@@ -194,10 +194,18 @@ class EvalsE2E(support.StudioE2E):
     """The seals after every test, panel-scoped helpers in every page, and the shared waits."""
 
     def tearDown(self):
-        if hasattr(self, "devtools"):
-            self.assert_no_network()
-        self.assert_no_model_calls()
+        # Both seals run even when the first fails, so neither hides the other.
+        failures = []
+        seals = ([self.assert_no_network] if hasattr(self, "devtools") else []) \
+            + [self.assert_no_model_calls]
+        for seal in seals:
+            try:
+                seal()
+            except AssertionError as failure:
+                failures.append(str(failure))
         super().tearDown()
+        if failures:
+            raise AssertionError("\n".join(failures))
 
     def open(self, route: str = "") -> None:
         self.devtools.call("Page.enable")
@@ -603,9 +611,19 @@ class FreeSuiteFlows(EvalsE2E):
             self.assertEqual((status, answer), (400, {"error": "invalid_run"}), body)
         # The scope picker offers only what discovery returned; a typed unknown scope has no option.
         self.choose_in(FREE_SUITES, "Suite", "Unit tests")
-        self.js("__setLabelValue('Test scope', 'no_such_test_module')")
-        self.wait("(input => !document.getElementById(input.getAttribute('aria-controls'))"
-                  "?.querySelector('[role=option]'))(__labelled('Test scope'))",
+        # Opened and populated first, so its empty state below is a filtered one, not an unmounted one.
+        control = "__labelled('Test scope')"
+        listbox = "document.getElementById(%s.getAttribute('aria-controls'))" % control
+        self.js("(input => input.getAttribute('aria-expanded') === 'true' || input.click())(%s)"
+                % control)
+        self.wait("(%s)?.querySelector('[role=option]') != null" % listbox,
+                  "the scope picker opened with no options", seconds=60)
+        self.js("(input => { input.focus(); input.select(); })(%s)" % control)
+        self.devtools.call("Input.insertText", {"text": "no_such_test_module"})
+        visible_options = ("[...document.querySelectorAll('[role=option]')]"
+                           ".filter(o => o.getClientRects().length > 0)")
+        self.wait("%s.value === 'no_such_test_module' && %s.length === 0"
+                  % (control, visible_options),
                   "the scope picker offered an option for an unknown scope")
         self.assertEqual(self.history_items(), [], "a refused start recorded a run")
 

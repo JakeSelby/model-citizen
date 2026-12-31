@@ -1,8 +1,9 @@
-/* The Sessions charts: grey under the 160k line, warning between the lines, danger past 400k. */
+/* The Sessions charts: grey under the 160k line, warning between the lines or in a bucket crossing one, danger past 400k. */
 .sessions-chart { display: block; min-width: 560px; color: var(--studio-ink-primary); }
 .sessions-chart-scroll { max-width: 100%; overflow-x: auto; }
 .sessions-bar { fill: var(--studio-neutral-mark); }
-.sessions-bar[data-band="warn"] { fill: var(--studio-warning-mark); }
+.sessions-bar[data-band="warn"],
+.sessions-bar[data-band="mixed"] { fill: var(--studio-warning-mark); }
 .sessions-bar[data-band="limit"] { fill: var(--studio-danger-mark); }
 .sessions-line line { stroke: var(--studio-ink-primary); stroke-width: 1.5; stroke-dasharray: 5 4; }
 .sessions-line text,

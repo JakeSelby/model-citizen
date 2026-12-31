@@ -8,6 +8,7 @@ import threading
 import types
 import unittest
 from pathlib import Path
+from unittest import mock
 from test_harness import REPO
 from harness_core.studio import replay as studio_replay
 
@@ -916,8 +917,15 @@ class ReplaySummaryTests(unittest.TestCase):
             repository = Path(tmp)
             history = repository / "benchmarks"
             studio_entered = threading.Event()
-            direct_started = threading.Event()
-            errors = []
+            direct_entering = threading.Event()
+            errors, waits = [], []
+            original_lock = studio_replay.history_lock
+
+            def watched_lock(history_dir):
+                # The direct writer reaches the shared lock: its transaction boundary.
+                if threading.current_thread() is threads[1]:
+                    direct_entering.set()
+                return original_lock(history_dir)
 
             def stage_studio(stage):
                 (stage / "history.jsonl").write_text(
@@ -925,7 +933,8 @@ class ReplaySummaryTests(unittest.TestCase):
                 (stage / "history.md").write_text(
                     BENCH.render_history([studio]), encoding="utf-8")
                 studio_entered.set()
-                direct_started.wait(timeout=2)
+                # Publish only once the direct writer has entered its transaction.
+                waits.append(("direct entered", direct_entering.wait(timeout=10)))
                 return types.SimpleNamespace(returncode=0)
 
             def run_studio():
@@ -935,23 +944,24 @@ class ReplaySummaryTests(unittest.TestCase):
                     errors.append(exc)
 
             def run_direct():
-                studio_entered.wait(timeout=2)
-                direct_started.set()
+                waits.append(("studio entered", studio_entered.wait(timeout=10)))
                 try:
                     BENCH.write_history_pair(history, direct)
                 except BaseException as exc:
                     errors.append(exc)
 
             threads = [threading.Thread(target=run_studio), threading.Thread(target=run_direct)]
-            for thread in threads:
-                thread.start()
-            for thread in threads:
-                thread.join()
+            with mock.patch.object(studio_replay, "history_lock", watched_lock):
+                for thread in threads:
+                    thread.start()
+                for thread in threads:
+                    thread.join()
 
             kept = [json.loads(line) for line in
                     (history / "history.jsonl").read_text(encoding="utf-8").splitlines()]
             markdown = (history / "history.md").read_text(encoding="utf-8")
         self.assertEqual(errors, [])
+        self.assertEqual(sorted(waits), [("direct entered", True), ("studio entered", True)])
         self.assertEqual({item["series"] for item in kept}, {"studio", "direct"})
         self.assertIn("| studio |", markdown)
         self.assertIn("| direct |", markdown)

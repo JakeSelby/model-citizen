@@ -7,6 +7,7 @@ directory the test already removes: it writes a launcher there, never a file in 
 `presence.confirm` with `unittest.mock` in that child and carries the patch into a Studio it
 serves and the `citizen draft` children that Studio runs.
 """
+import hashlib
 import json
 import shutil
 import subprocess
@@ -43,8 +44,10 @@ def present_cli(test=None, directory=None, root=None) -> List[str]:
     if directory is None:
         directory = tempfile.mkdtemp(prefix="presence-")
         test.addCleanup(shutil.rmtree, directory, True)
-    root = Path(root or REPO)
-    path = Path(directory) / ".presence" / "present_cli.py"
+    root = Path(root or REPO).resolve()
+    # Keyed by the checkout, so a second call naming another root never reuses this launcher.
+    key = hashlib.sha256(str(root).encode("utf-8")).hexdigest()[:16]
+    path = Path(directory) / ".presence" / key / "present_cli.py"
     if not path.is_file():
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(LAUNCHER % {"lib": str(root / "lib"),
@@ -56,10 +59,13 @@ def serve_as_present(fixture) -> None:
     """Restart a `StudioSecurityFixture` Studio through `present_cli`, so its applies pass. The
     fixture's own `studio stop` cleanup still stops it."""
     launcher = present_cli(fixture)
-    subprocess.run(launcher + ["studio", "stop", "--json"], env=fixture.env,
-                   capture_output=True, text=True, timeout=15)
+    stopped = subprocess.run(launcher + ["studio", "stop", "--json"], env=fixture.env,
+                             capture_output=True, text=True, timeout=15)
     done = subprocess.run(launcher + ["studio", "--detach", "--no-open", "--json"],
                           env=fixture.env, capture_output=True, text=True, timeout=45)
     fixture.assertEqual(done.returncode, 0, done.stderr)
     fixture.started = json.loads(done.stdout)
+    # A reused instance is the old server, which never got the confirmation patch.
+    fixture.assertIs(fixture.started["reused"], False,
+                     "studio stop left the old Studio running: %s" % (stopped.stderr or stopped.stdout))
     fixture.record = json.loads((state_root(fixture.home) / "instance.json").read_text())

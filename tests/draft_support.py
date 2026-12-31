@@ -38,7 +38,8 @@ def new_run_token() -> str:
 
 def check_token(token: str) -> str:
     """``token`` if it has the minted shape; a ``ValueError`` otherwise."""
-    if not isinstance(token, str) or not _TOKEN.match(token):
+    # fullmatch: ``$`` alone also matches before a trailing newline, which no ref name may carry.
+    if not isinstance(token, str) or not _TOKEN.fullmatch(token):
         raise ValueError("not a draft run token: %r (mint one with new_run_token)" % (token,))
     return token
 
@@ -139,11 +140,15 @@ def discard_draft(
     # the reason for any other refusal from the assertion.
     env = {key: value for key, value in env.items() if key != "HARNESS_QUIET"}
     discarded = None
-    try:
-        if stop is not None:
+    # A stop that raises (a Studio that will not exit) must not leave the branch behind, and a
+    # discard that then fails must still be reported, alongside the stop's own failure.
+    stop_error: Optional[BaseException] = None
+    if stop is not None:
+        try:
             stop()
-    finally:
-        # A stop that raises (a Studio that will not exit) must not leave the branch behind.
+        except BaseException as error:
+            stop_error = error
+    try:
         for _ in range(attempts):
             discarded = subprocess.run(
                 [sys.executable, str(cli), "draft", "discard", name, "--json"],
@@ -152,10 +157,23 @@ def discard_draft(
             if discarded.returncode == 0 or '"code": "busy"' not in discarded.stdout:
                 break
             time.sleep(0.05)
+    except BaseException as error:
+        if stop_error is not None and error.__context__ is None:
+            error.__context__ = stop_error
+        raise
     assert discarded is not None
-    test.assertEqual(discarded.returncode, 0, discarded.stderr or discarded.stdout)
-    test.assertFalse(draft_branch_exists(name, repo), f"draft/{name} survived discard")
-    test.assertFalse(draft_worktree_registered(name, repo), f"draft-{name} worktree survived discard")
+    try:
+        test.assertEqual(discarded.returncode, 0, discarded.stderr or discarded.stdout)
+        test.assertFalse(draft_branch_exists(name, repo), f"draft/{name} survived discard")
+        test.assertFalse(draft_worktree_registered(name, repo),
+                         f"draft-{name} worktree survived discard")
+    except AssertionError as failed:
+        if stop_error is None:
+            raise
+        raise AssertionError("%s\n(and stopping the writer first failed: %r)"
+                             % (failed, stop_error)) from stop_error
+    if stop_error is not None:
+        raise stop_error
 
 
 def register_draft_cleanup(

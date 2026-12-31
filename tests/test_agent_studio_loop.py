@@ -162,6 +162,12 @@ class CommandShapeTests(unittest.TestCase):
                 self.assertEqual((code, status), (0, 200))
                 self.assertEqual(_stable(printed), _stable(sent))
 
+    def test_a_get_route_without_query_fields_refuses_any_as_http_does(self):
+        self.assertEqual(self.route("GET", "/api/runs/replay/catalog", {"days": "30"}),
+                         (400, {"error": "invalid_request"}))
+        status, _sent = self.route("GET", "/api/runs/replay/catalog", {})
+        self.assertEqual(status, 200)
+
     def test_doctor_json_is_the_overview_the_studio_shows(self):
         code, printed = self.cli("doctor", "--json")
         self.assertEqual(code, 0)
@@ -375,8 +381,14 @@ class StudioJsonTests(unittest.TestCase):
                                   cwd=REPO, env=env, capture_output=True, text=True, timeout=60)
             return done.returncode, json.loads(done.stdout.strip().splitlines()[-1])
 
+        def stop():
+            # Registered before the launch and parsing nothing, so a launch whose output does
+            # not parse still has its server stopped; with no instance it exits 1, harmlessly.
+            subprocess.run([sys.executable, str(REPO / "bin" / "harness"), "studio", "stop",
+                            "--json"], cwd=REPO, env=env, capture_output=True, timeout=60)
+
+        self.addCleanup(stop)
         code, launched = citizen("studio", "--detach", "--no-open", "--json")
-        self.addCleanup(citizen, "studio", "stop", "--json")
         self.assertEqual(code, 0, launched)
         url = urllib.parse.urlsplit(launched["url"])
         self.assertEqual(url.scheme, "http")

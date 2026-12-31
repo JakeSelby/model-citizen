@@ -79,6 +79,13 @@ class ApplicabilityTests(unittest.TestCase):
         self.assertTrue(found[LEAK]["error"].startswith("applicability unknown"))
         self.assertEqual(found["verification/no-verify"]["count"], 0)
 
+    def test_a_configured_harness_row_leaves_gated_detectors_unknown_not_defaulted(self):
+        found = rows_of({"task": "t", "arm": "harness", "rep": 1, "arm_configuration_sha256": "c" * 64})
+        self.assertIsNone(BENCH.recorded_stances({"arm": "harness", "arm_configuration_sha256": "c" * 64}))
+        self.assertIsNone(found[LEAK]["count"])
+        self.assertTrue(found[LEAK]["error"].startswith("applicability unknown"))
+        self.assertIsNotNone(BENCH.recorded_stances({"arm": "harness"}))
+
     def test_an_unread_stream_stays_unreadable_and_a_gated_row_still_says_not_applicable(self):
         rows = DETECT.missing_rows({"task": "t", "arm": "bare", "rep": 1}, "no raw output",
                                    DETECT.ungated(MODULE), MODULE, {})

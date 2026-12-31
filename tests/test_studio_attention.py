@@ -39,6 +39,16 @@ class AttentionTests(unittest.TestCase):
         ids = [i["id"] for i in attention.queue(self.home)["items"]]
         self.assertEqual(ids, ["a:new-high", "a:old-high", "a:medium", "a:low"])
 
+    def test_newest_is_judged_by_instant_across_offsets_and_precision(self):
+        attention.register_attention("a", lambda home: [
+            item("a", "offset", at="2026-12-01T10:00:00+02:00"),
+            item("a", "utc", at="2026-12-01T09:00:00Z"),
+            item("a", "coarse", at="2026-12-01T09:00:00.5Z"),
+            item("a", "fine", at="2026-12-01T09:00:00.4999Z"),
+            item("a", "none", at=None)])
+        ids = [i["id"] for i in attention.queue(self.home)["items"]]
+        self.assertEqual(ids, ["a:coarse", "a:fine", "a:utc", "a:offset", "a:none"])
+
     def test_a_raising_source_is_an_error_and_the_rest_still_show(self):
         def broken(home):
             raise RuntimeError("boom")
@@ -72,6 +82,7 @@ class AttentionTests(unittest.TestCase):
         attention.register_attention("a", lambda home: [item("a", "1", extra="x"), item("a", "1")])
         result = attention.queue(self.home)
         self.assertEqual(result["total"], 1)
+        self.assertEqual([i["id"] for i in result["items"]], ["a:1"])
         self.assertEqual(sorted(result["items"][0]), sorted(attention.FIELDS))
 
     def test_the_source_receives_the_home_it_was_asked_for(self):
@@ -85,10 +96,18 @@ class AttentionTests(unittest.TestCase):
             attention.register_attention("", lambda home: [])
 
     def test_sources_load_from_the_attention_sources_package(self):
+        # Fresh package state: an already-imported source module would not register again.
+        prefix = attention.__name__.rsplit(".", 1)[0] + ".attention_sources."
+        cached = {name: module for name, module in sys.modules.items() if name.startswith(prefix)}
+        for name in cached:
+            del sys.modules[name]
+        self.addCleanup(sys.modules.update, cached)
         attention._LOADED = False
         self.addCleanup(setattr, attention, "_LOADED", True)
-        attention.sources()
+        loaded = attention.sources()
         self.assertTrue(attention._LOADED)
+        self.assertTrue({"context", "drafts", "drift", "evals", "hooks", "routines", "rules"}
+                        <= set(loaded), loaded)
 
 
 if __name__ == "__main__":

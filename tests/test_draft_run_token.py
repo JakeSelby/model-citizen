@@ -83,7 +83,10 @@ class RunTokenTests(unittest.TestCase):
         self.assertEqual(shown.stdout.strip(), self.token)
 
     def test_a_fixed_or_foreign_inherited_token_is_refused(self):
-        for value in ("bad/token", "run1234abcd", "", "p1r0123abcd", "p%dr%s" % (1, "0" * 8)):
+        # 2**31 is past every platform's process ids, so it is never this child's parent.
+        foreign = 2 ** 31
+        for value in ("bad/token", "run1234abcd", "", "p%dr0123abcd" % foreign,
+                      "p%dr%s" % (foreign, "0" * 8)):
             with self.subTest(value=value):
                 shown = self._child_token(value)
                 self.assertNotEqual(shown.returncode, 0, shown.stdout)

@@ -116,6 +116,9 @@ class DraftTests(unittest.TestCase):
         )
         self.assertEqual(created["base"], "v0.1.0")
         self.assertEqual(created["base_revision"], drafts._revision(self.repo, "refs/tags/v0.1.0"))
+        # A second commit, so HEAD~1 resolves (to the tagged commit) and is refused as an expression.
+        self.git("commit", "-q", "--allow-empty", "-m", "second")
+        self.assertEqual(drafts._revision(self.repo, "HEAD~1"), created["base_revision"])
         with self.assertRaises(drafts.DraftError) as invalid:
             drafts.create(
                 self.repo, "escape", "HEAD~1", self.config,
@@ -356,11 +359,14 @@ class DraftTests(unittest.TestCase):
         created = self.create()
         path = Path(created["path"])
         original_git = drafts._git
+        fired = []
 
+        # The checkpoint takes effect when `update-ref` moves the branch; time out just after it.
         def commit_then_timeout(repo, *args, **kwargs):
-            if args and args[0] == "commit":
-                original_git(repo, *args, **kwargs)
-                raise subprocess.TimeoutExpired(["git", "commit"], 120)
+            if args and args[0] == "update-ref":
+                moved = original_git(repo, *args, **kwargs)
+                fired.append(moved.returncode)
+                raise subprocess.TimeoutExpired(["git", args[0]], 120)
             return original_git(repo, *args, **kwargs)
 
         with mock.patch.object(drafts, "_git", side_effect=commit_then_timeout):
@@ -369,7 +375,9 @@ class DraftTests(unittest.TestCase):
                 files={"README.md": b"committed\n"},
                 check_command=[sys.executable, "-c", "raise SystemExit(0)"],
             )
+        self.assertEqual(fired, [0], "the timeout was never injected after the ref moved")
         self.assertNotEqual(saved["revision"], created["revision"])
+        self.assertEqual(drafts._revision(path), saved["revision"])
         self.assertEqual((path / "README.md").read_text(encoding="utf-8"), "committed\n")
         self.assertEqual(drafts._read_state(path)["revision"], saved["revision"])
         self.assertFalse(drafts._paths(path)["journal"].exists())
@@ -388,6 +396,51 @@ class DraftTests(unittest.TestCase):
         self.assertEqual(drafts._revision(path), created["revision"])
         self.assertFalse(drafts._paths(path)["journal"].exists())
         self.assertEqual(drafts._paths(path)["config"].read_bytes(), self.config.read_bytes())
+
+    def test_a_config_write_that_fails_after_its_replace_restores_the_before_image(self):
+        created = self.create()
+        path = Path(created["path"])
+        config_path = drafts._paths(path)["config"]
+        real = drafts._atomic_bytes
+
+        def replace_then_fail(target, content, mode=0o600):
+            real(target, content, mode)
+            if target == config_path and content == b'{"rejected":true}\n':
+                raise OSError("directory sync failed")
+
+        with mock.patch.object(drafts, "_atomic_bytes", side_effect=replace_then_fail):
+            with self.assertRaises(OSError):
+                self.checkpoint("tone-down", created["revision"], "sync-fails",
+                                config=b'{"rejected":true}\n')
+        self.assertEqual(config_path.read_bytes(), self.config.read_bytes())
+        self.assertFalse(drafts._paths(path)["journal"].exists())
+        self.assertEqual(drafts._revision(path), created["revision"])
+
+    def test_a_save_of_a_non_ascii_path_commits_under_default_quoting(self):
+        created = self.create()
+        saved = self.checkpoint("tone-down", created["revision"], "accented",
+                                files={"caf\u00e9.md": b"accent\n"})
+        path = Path(created["path"])
+        self.assertEqual(drafts._revision(path), saved["revision"])
+        self.assertEqual(drafts._tree_entry(path, saved["revision"], "caf\u00e9.md")[0], "100644")
+
+    def test_diff_pairs_the_source_and_configuration_of_one_checkpoint(self):
+        created = self.create()
+        real = drafts._text_diff
+        raced = []
+
+        def save_between_reads(before, after, *names):
+            if not raced:
+                raced.append(self.checkpoint(
+                    "tone-down", created["revision"], "race", files={"race.txt": b"race\n"},
+                    config=b'{"identity":{"name":"Raced"}}\n'))
+            return real(before, after, *names)
+
+        with mock.patch.object(drafts, "_text_diff", side_effect=save_between_reads):
+            shown = drafts.diff(self.repo, "tone-down")
+        self.assertEqual(shown["draft"]["revision"], raced[0]["revision"])
+        self.assertIn("race.txt", shown["source_patch"])
+        self.assertIn("Raced", shown["config_patch"])
 
     def test_invalid_configuration_is_refused_before_the_draft_changes(self):
         created = self.create()
@@ -553,12 +606,14 @@ class DraftTests(unittest.TestCase):
             files={"readme-link": None}, safe_symlinks=["readme-link"],
             check_command=[sys.executable, "-c", "raise SystemExit(0)"],
         )
+        self.assertFalse((path / "readme-link").is_symlink())
         self.assertFalse((path / "readme-link").exists())
+        self.assertEqual((path / "README.md").read_text(encoding="utf-8"), "base\n")
         self.assertNotEqual(saved["revision"], created["revision"])
 
     def test_create_failure_removes_worktree_branch_and_private_config(self):
-        secret = b'{"token":"not-a-real-secret-marker"}\n'
-        self.config.write_bytes(secret)
+        private_config = b'{"token":"not-a-real-secret-marker"}\n'
+        self.config.write_bytes(private_config)
         original = drafts._atomic_json
 
         def fail_state(path, value):
@@ -576,7 +631,7 @@ class DraftTests(unittest.TestCase):
         if admin.exists():
             for candidate in admin.rglob("*"):
                 if candidate.is_file():
-                    self.assertNotIn(secret, candidate.read_bytes())
+                    self.assertNotIn(private_config, candidate.read_bytes())
 
     def test_prunable_registered_worktree_does_not_break_valid_draft_lookup(self):
         created = self.create()
@@ -639,6 +694,44 @@ class DraftTests(unittest.TestCase):
         self.assertEqual(raced.exception.code, "discard-failed")
         self.assertEqual(self.git("rev-parse", "draft/tone-down").stdout.strip(), moved)
         self.assertTrue(path.exists())
+
+    def test_discard_refuses_a_locked_worktree_before_touching_its_branch(self):
+        created = self.create()
+        path = Path(created["path"])
+        self.git("worktree", "lock", str(path))
+        with self.assertRaises(drafts.DraftError) as locked:
+            drafts.discard(self.repo, "tone-down", self.remove_worktree)
+        self.assertEqual(locked.exception.code, "discard-failed")
+        self.assertIn("locked", str(locked.exception))
+        self.assertEqual(self.git("rev-parse", "draft/tone-down").stdout.strip(), created["revision"])
+        self.assertEqual(self.git("symbolic-ref", "--short", "HEAD", cwd=path).stdout.strip(),
+                         "draft/tone-down")
+        self.git("worktree", "unlock", str(path))
+        drafts.discard(self.repo, "tone-down", self.remove_worktree)
+        self.assertFalse(path.exists())
+        self.assertNotEqual(self.git("rev-parse", "--verify", "--quiet", "draft/tone-down",
+                                     check=False).returncode, 0)
+
+    def test_a_failed_worktree_removal_restores_the_branch_so_discard_can_retry(self):
+        created = self.create()
+        path = Path(created["path"])
+        original_git = harness._git
+
+        def refuse_removal(repo, *args, **kwargs):
+            if args[:2] == ("worktree", "remove"):
+                return subprocess.CompletedProcess(args, 128, "", "fatal: simulated refusal")
+            return original_git(repo, *args, **kwargs)
+
+        with mock.patch.object(harness, "_git", side_effect=refuse_removal):
+            with self.assertRaises(drafts.DraftError) as failed:
+                drafts.discard(self.repo, "tone-down", self.remove_worktree)
+        self.assertEqual(failed.exception.code, "discard-failed")
+        self.assertEqual(str(failed.exception), "fatal: simulated refusal")
+        self.assertEqual(self.git("rev-parse", "draft/tone-down").stdout.strip(), created["revision"])
+        self.assertEqual(self.git("symbolic-ref", "--short", "HEAD", cwd=path).stdout.strip(),
+                         "draft/tone-down")
+        drafts.discard(self.repo, "tone-down", self.remove_worktree)
+        self.assertFalse(path.exists())
 
     def test_discard_is_serialized_by_the_draft_writer_lock(self):
         created = self.create()

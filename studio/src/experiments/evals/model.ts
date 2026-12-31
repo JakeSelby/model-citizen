@@ -127,3 +127,16 @@ export function evalTierRefusal(error: unknown, fallback: string): string {
   if (typeof reason === "string" && reason) return reason;
   return TIER_REFUSALS[error.message] ?? error.message;
 }
+
+/** Orders a form's requests: each edit invalidates every request still in flight, so an answer
+ * lands only when nothing changed since it was asked. */
+export type RequestGeneration = { begin: () => number; invalidate: () => void; isCurrent: (id: number) => boolean };
+
+export function requestGeneration(): RequestGeneration {
+  let generation = 0;
+  return {
+    begin: () => ++generation,
+    invalidate: () => { generation += 1; },
+    isCurrent: (id) => id === generation,
+  };
+}

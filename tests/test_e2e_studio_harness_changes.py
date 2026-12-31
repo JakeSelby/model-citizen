@@ -527,8 +527,10 @@ class HarnessEmptyAndLogFlows(HarnessChangesBase):
         modules = "document.querySelectorAll('.library-module')"
         self.wait(modules + ".length > 0", "the module browser listed nothing", seconds=120)
         self.choose_aria("Filter by kind", "rules")
-        self.wait("[...%s].every(m => m.closest('[aria-label]')?.getAttribute('aria-label') === 'rules modules')"
-                  % modules, "the kind filter left another kind listed")
+        # Nonempty first: every() holds for an empty list, which would pass a filter hiding all.
+        self.wait("%s.length > 0 && [...%s].every(m => m.closest('[aria-label]')"
+                  "?.getAttribute('aria-label') === 'rules modules')"
+                  % (modules, modules), "the kind filter left another kind listed, or none")
         self.type_aria("Search modules", "no-module-matches-this")
         self.wait_text("No modules match", "a search matching nothing showed no empty state")
         self.type_aria("Search modules", RULE)
@@ -932,12 +934,21 @@ class OpenItemFlows(HarnessChangesBase):
         self.clear_aria("Filter by state")
         self.wait(modules + ".length === %d" % total, "clearing the filters did not widen the list")
 
-        self.choose_aria("Filter by cost", "1,000+")
-        self.wait("%s.length < %d" % (modules, total), "the cost filter did not narrow the list")
+        # The 100-999 band, because no module in this fixture reaches 1,000 tokens: that band
+        # empties the list, and an empty list passed a check that only counted and compared.
+        # The expected modules come from the library route, and must be nonempty.
+        banded = sorted(m["name"] for m in library["modules"]
+                        if 100 <= m["context_cost"]["tokens"] < 1000)
+        self.assertTrue(banded, "the fixture has no module of 100-999 tokens to filter for")
+        self.choose_aria("Filter by cost", "100\u2013999")
+        self.wait("JSON.stringify(%s.sort()) === %s" % (names, json.dumps(json.dumps(
+            banded, separators=(",", ":")))), "the cost filter did not keep exactly its band")
+        self.assertLess(len(banded), total)
         tokens = self.js("[...document.querySelectorAll('.library-module .mantine-Badge-root')]"
                          ".map(b => b.textContent).filter(text => text.endsWith(' tokens'))"
                          ".map(text => Number(text.replace(/[^0-9]/g, '')))")
-        self.assertTrue(all(value >= 1000 for value in tokens), tokens)
+        self.assertEqual(len(tokens), len(banded), tokens)
+        self.assertTrue(all(100 <= value < 1000 for value in tokens), tokens)
         self.type_aria("Search modules", "fixture-rule")
         self.wait_text("No modules match", "a cost and search with nothing in common showed no empty state")
 
