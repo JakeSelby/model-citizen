@@ -62,7 +62,7 @@ class ReadmeTests(unittest.TestCase):
         self.assertIn("`0.16.0` is a release candidate", prose)
         self.assertIn("`0.15.0` is the current stable release", prose)
         self.assertIn("two required Claude Code CLI targets", prose)
-        self.assertIn("#741 were explicitly deferred to v0.16.0", prose)
+        self.assertIn("#741 were explicitly deferred, now to v0.17.0", prose)
         # The page must name the last qualified release rather than leave a reader to infer one.
         self.assertIn("`0.11.1` remains the last release qualified", prose)
         # A candidate carries no evidence for its own source, so no client reads qualified.

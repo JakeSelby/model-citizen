@@ -196,7 +196,7 @@ trust if prompted. [Start with the full guide](docs/getting-started.md).
 required Claude Code CLI targets, macOS and Linux, listed below. `0.15.0` is the current stable
 release; its shared engine, adapters, configuration and hook decisions are qualified from complete
 scripted records on those same two targets. The independent hand comparisons tracked by #741 were
-explicitly deferred to v0.16.0 and remain a stated limitation. The Codex CLI is outside the 0.15.0
+explicitly deferred, now to v0.17.0, and remain a stated limitation. The Codex CLI is outside the 0.15.0
 contract and the 0.16.0 candidate's until a scripted qualification round agrees with a hand-driven
 one; `0.11.1` remains the last release qualified on the Codex CLI for macOS and Linux, so if you
 need a qualified Codex floor, install that tag.

@@ -12,8 +12,8 @@ and **unsupported** means a combination explicitly outside the integration contr
 Claude Code and Codex are this release's integration targets. The v0.16.0 candidate awaits
 native qualification on the Claude Code CLI for macOS and Linux; until each carries evidence for
 its source, neither reads qualified. The v0.15.0 stable floor qualifies those two targets from
-complete scripted records. The first-live hand comparisons tracked by #741 were explicitly deferred
-to v0.16.0 and remain a catalog limitation. The Codex CLI is
+complete scripted records. The first-live hand comparisons tracked by #741 were explicitly deferred,
+now to v0.17.0, and remain a catalog limitation. The Codex CLI is
 outside that contract until a
 scripted qualification round agrees with a hand-driven one, so the v0.11.1 stable floor remains
 the last one qualifying the Codex CLI on macOS and Linux. The Claude Code and Codex VS Code surfaces, Codex Desktop on macOS and the Claude Code
