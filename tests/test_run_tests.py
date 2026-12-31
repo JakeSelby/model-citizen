@@ -4,7 +4,9 @@
 `scripts/run_tests.py` runs each test file in a process of its own. These checks hold it to
 that: every file is scheduled exactly once, a file that asserts a time limit has declared the
 serial lane, the serial lane starts only after the pool has drained, each lane starts its longest
-file first, and a file that fails, crashes, hangs or runs nothing fails the run.
+file first, heavy files keep to their share of the pool, a long file run in parts runs each of its
+tests once, a file that fails, crashes, hangs or runs nothing fails the run, and `--clone` runs the
+HEAD commit in a temporary clone that it always removes.
 
 Run: python3 -m unittest discover -s tests -p test_run_tests.py
 """
@@ -13,6 +15,8 @@ import inspect
 import io
 import os
 import re
+import signal
+import subprocess
 import sys
 import tempfile
 import time
@@ -157,8 +161,8 @@ class MarkerTests(unittest.TestCase):
 
 
 class JudgeTests(unittest.TestCase):
-    def judged(self, code, output):
-        return runner.judge("test_x.py", "pool", code, output, 0.0)
+    def judged(self, code, output, **part):
+        return runner.judge("test_x.py", "pool", code, output, 0.0, **part)
 
     def test_a_clean_run_counts_its_tests_and_skips(self):
         outcome = self.judged(0, "...s\n-----\nRan 4 tests in 0.010s\n\nOK (skipped=1)\n")
@@ -184,6 +188,54 @@ class JudgeTests(unittest.TestCase):
         self.assertEqual(self.judged(None, "Ran 2 tests in 0.1s\n\nOK\n").why, "timed out")
         # The last result line wins: a test may print one of its own first.
         self.assertEqual(self.judged(0, "Ran 9 tests in 1s\nRan 2 tests in 0.1s\n\nOK\n").tests, 2)
+
+
+    def test_a_part_that_runs_any_number_of_tests_but_its_own_fails(self):
+        ran_two = "Ran 2 tests in 0.1s\n\nOK\n"
+        self.assertEqual(self.judged(0, ran_two, expected=2).why, "")
+        for expected in (1, 3):
+            with self.subTest(expected=expected):
+                self.assertEqual(self.judged(0, ran_two, expected=expected).why,
+                                 "ran 2 of its %d tests" % expected)
+        # Only a class with a fixture can be skipped whole, which unittest counts as none run.
+        skipped = "s\nRan 0 tests in 0.000s\n\nOK (skipped=1)\n"
+        self.assertEqual(self.judged(0, skipped, expected=3, fixture=True).why, "")
+        self.assertEqual(self.judged(0, skipped, expected=3).why, "ran 0 of its 3 tests")
+
+
+def listed(*classes):
+    """Tests as a listing gives them: (class, how many, has a fixture) in running order."""
+    return [runner.Listed("test_x.%s.test_%d" % (group, number), "test_x." + group, fixed)
+            for group, count, fixed in classes for number in range(count)]
+
+
+class PartsTests(unittest.TestCase):
+    def test_every_test_lands_in_one_part_in_its_running_order(self):
+        tests = listed(("A", 5, False), ("B", 1, False), ("C", 4, True), ("D", 3, False))
+        divided = runner.parts(tests, lambda group: 100.0, target=60.0)
+        self.assertEqual([item for part in divided for item in part], tests)
+        self.assertGreater(len(divided), 3)
+
+    def test_a_class_is_divided_by_its_seconds_and_small_ones_share_a_part(self):
+        tests = listed(("A", 4, False), ("B", 2, False), ("C", 2, False))
+        seconds = {"test_x.A": 120.0, "test_x.B": 10.0, "test_x.C": 10.0}
+        divided = runner.parts(tests, seconds.__getitem__, target=60.0)
+        self.assertEqual([[item.test.split(".", 1)[1] for item in part] for part in divided],
+                         [["A.test_0", "A.test_1"], ["A.test_2", "A.test_3"],
+                          ["B.test_0", "B.test_1", "C.test_0", "C.test_1"]])
+
+    def test_a_class_with_a_fixture_is_one_part_alone_however_long(self):
+        tests = listed(("A", 2, False), ("B", 6, True), ("C", 2, True), ("D", 2, False))
+        seconds = {"test_x.A": 2.0, "test_x.B": 900.0, "test_x.C": 1.0, "test_x.D": 2.0}
+        divided = runner.parts(tests, seconds.__getitem__, target=60.0)
+        self.assertEqual([sorted({item.group[-1] for item in part}) for part in divided],
+                         [["A"], ["B"], ["C"], ["D"]])
+        self.assertEqual([len(part) for part in divided], [2, 6, 2, 2])
+
+    def test_one_test_longer_than_the_target_is_a_part_of_its_own(self):
+        tests = listed(("A", 3, False))
+        divided = runner.parts(tests, lambda group: 600.0, target=60.0)
+        self.assertEqual([len(part) for part in divided], [1, 1, 1])
 
 
 PASSING = """
@@ -219,6 +271,45 @@ class T(unittest.TestCase):
         with open(os.environ[%(env)r], "a") as trace:
             trace.write("start %(name)s\\nend %(name)s\\n")
 """
+
+# Holds its place for a moment, so a second heavy file would be seen starting inside it.
+HELD = """
+import os, time, unittest
+class T(unittest.TestCase):
+    def test_holds(self):
+        path = os.environ[%(env)r]
+        with open(path, "a") as trace:
+            trace.write("start %(name)s\\n")
+        time.sleep(0.6)
+        with open(path, "a") as trace:
+            trace.write("end %(name)s\\n")
+"""
+
+# Two plain classes and one whose fixture every one of its tests reads.
+LONG = """
+import os, unittest
+def note(text):
+    with open(os.environ[%(env)r], "a") as trace:
+        trace.write(text + "\\n")
+class Alpha(unittest.TestCase):
+    def test_1(self): note("ran " + self.id())
+    def test_2(self): note("ran " + self.id())
+    def test_3(self): note("ran " + self.id())
+    def test_4(self): note("ran " + self.id())
+class Shared(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        note("fixture")
+        cls.made = True
+    def test_1(self): note("ran " + self.id()); self.assertTrue(self.made)
+    def test_2(self): note("ran " + self.id()); self.assertTrue(self.made)
+    def test_3(self): note("ran " + self.id()); self.assertTrue(self.made)
+class Zeta(unittest.TestCase):
+    def test_1(self): note("ran " + self.id())
+"""
+BROKEN = "import unittest\nimport no_such_module_anywhere\n" \
+         "class T(unittest.TestCase):\n    def test_a(self):\n        pass\n" \
+         "    def test_b(self):\n        pass\n"
 
 FAILING = "import unittest\nclass T(unittest.TestCase):\n    def test_no(self):\n" \
           "        self.fail('the planted failure')\n"
@@ -257,10 +348,10 @@ class RunTests(unittest.TestCase):
         (self.tests / name).write_text(template % values if "%(" in template else template,
                                        encoding="utf-8")
 
-    def run_all(self, jobs=4, timeout=120.0, serial_jobs=1):
+    def run_all(self, jobs=4, timeout=120.0, serial_jobs=1, **options):
         out = io.StringIO()
         outcomes = runner.run(self.tests, runner.discover(self.tests), jobs, timeout, out=out,
-                              serial_jobs=serial_jobs)
+                              serial_jobs=serial_jobs, **options)
         return {outcome.name: outcome for outcome in outcomes}, out.getvalue()
 
     def events(self):
@@ -299,6 +390,105 @@ class RunTests(unittest.TestCase):
         self.assertGreater(min(events.index("start test_y.py"), events.index("start test_z.py")),
                            max(events.index("end test_a.py"), events.index("end test_b.py")))
 
+    def heavy_and_light(self, template, **values):
+        """Three files recorded as heavy and one as quick, none long enough to run in parts."""
+        for name in ("test_h1.py", "test_h2.py", "test_h3.py", "test_light.py"):
+            self.write(name, template, **values.get(name, {}))
+        (self.tests / runner.DURATIONS).write_text(
+            "test_h1.py\t%(heavy).1f\ntest_h2.py\t%(heavy).1f\ntest_h3.py\t%(heavy).1f\n"
+            "test_light.py\t%(light).1f\n" % {"heavy": runner.HEAVY_OVER + 1,
+                                              "light": runner.HEAVY_OVER}, encoding="utf-8")
+
+    def test_heavy_files_keep_to_their_share_while_others_run_beside_them(self):
+        self.heavy_and_light(HELD)
+        outcomes, _printed = self.run_all(jobs=4, heavy_jobs=1)
+        self.assertEqual({outcome.passed for outcome in outcomes.values()}, {True})
+        self.assertEqual({outcome.lane for outcome in outcomes.values()}, {"pool"})
+        events = [event for event in self.events() if event and "light" not in event]
+        # One at a time: each heavy file ends before the next starts.
+        self.assertEqual([event.split()[0] for event in events], ["start", "end"] * 3)
+        # And the pool is not held to that: the quick file started beside the first heavy one.
+        everything = self.events()
+        first_end = min(index for index, event in enumerate(everything)
+                        if event.startswith("end test_h"))
+        self.assertLess(everything.index("start test_light.py"), first_end)
+
+    def test_a_wider_heavy_share_runs_heavy_files_at_once(self):
+        self.heavy_and_light(PAIRED, **{"test_h1.py": {"partner": "test_h2.py"},
+                                        "test_h2.py": {"partner": "test_h3.py"},
+                                        "test_h3.py": {"partner": "test_h1.py"},
+                                        "test_light.py": {"partner": "test_h1.py"}})
+        outcomes, _printed = self.run_all(jobs=4, heavy_jobs=3)
+        self.assertEqual({outcome.passed for outcome in outcomes.values()}, {True})
+
+    def long_file(self, seconds="400.0"):
+        self.write("test_long.py", LONG)
+        self.write("test_ok.py", PASSING)
+        (self.tests / runner.DURATIONS).write_text(
+            "test_long.py\t%s\ntest_ok.py\t1.0\n" % seconds, encoding="utf-8")
+
+    def test_a_long_file_runs_in_parts_and_each_test_once(self):
+        self.long_file()
+        outcomes, _printed = self.run_all()
+        parts = sorted(name for name in outcomes if name.startswith("test_long.py"))
+        # 50 seconds a test: Alpha one by one, Shared whole behind its fixture, Zeta alone.
+        self.assertEqual(parts, ["test_long.py[%d/6]" % number for number in range(1, 7)])
+        self.assertEqual({outcomes[name].file for name in parts}, {"test_long.py"})
+        self.assertEqual({outcome.why for outcome in outcomes.values()}, {""})
+        self.assertEqual(sum(outcomes[name].tests for name in parts), 8)
+        self.assertEqual(sorted(outcomes[name].tests for name in parts), [1, 1, 1, 1, 1, 3])
+        ran = sorted(event for event in self.events() if event.startswith("ran test_long"))
+        self.assertEqual(ran, sorted("ran test_long.%s.test_%d" % (group, number)
+                                     for group, count in (("Alpha", 4), ("Shared", 3), ("Zeta", 1))
+                                     for number in range(1, count + 1)))
+        self.assertEqual(self.events().count("fixture"), 1)
+
+    def test_a_file_under_the_limit_or_told_whole_is_one_job(self):
+        self.long_file(seconds="%.1f" % runner.SHARD_OVER)
+        outcomes, _printed = self.run_all()
+        self.assertEqual(sorted(outcomes), ["test_long.py", "test_ok.py"])
+        self.long_file()
+        outcomes, _printed = self.run_all(shard=False)
+        self.assertEqual(sorted(outcomes), ["test_long.py", "test_ok.py"])
+        self.assertEqual((outcomes["test_long.py"].tests, outcomes["test_long.py"].file), (8, ""))
+
+    def test_a_long_file_that_does_not_load_runs_whole_and_fails_as_itself(self):
+        self.write("test_broken.py", BROKEN)
+        (self.tests / runner.DURATIONS).write_text("test_broken.py\t400.0\n", encoding="utf-8")
+        self.assertIsNone(runner.list_tests(self.tests, "test_broken.py"))
+        outcomes, printed = self.run_all()
+        self.assertEqual({name: outcome.why for name, outcome in outcomes.items()},
+                         {"test_broken.py": "exit 1"})
+        self.assertIn("no_such_module_anywhere", printed)
+
+    def test_a_part_that_loses_a_test_fails_the_run(self):
+        self.long_file()
+        tests = runner.list_tests(self.tests, "test_long.py")
+        self.assertEqual(len(tests), 8)
+        ghost = runner.Listed("test_long.Alpha.test_gone", "test_long.Alpha", False)
+        job = runner.Job("test_long.py[1/1]", "test_long.py", "pool", False, 1.0,
+                         tuple(tests[:2]) + (ghost,))
+        outcome = runner.run_file(self.tests, job.name, "pool", 120.0, job=job)
+        self.assertEqual((outcome.passed, outcome.why), (False, "ran 2 of its 3 tests"))
+
+    def test_a_file_in_parts_is_recorded_by_class_and_summed_for_the_order(self):
+        self.long_file()
+        with mock.patch.object(sys, "stdout", io.StringIO()) as stdout:
+            self.assertEqual(runner.main(["--tests-dir", str(self.tests),
+                                          "--record-durations"]), 0)
+        self.assertIn("Ran 10 tests (0 skipped) in 2 files", stdout.getvalue())
+        self.assertIn("1 of the files ran in 6 parts", stdout.getvalue())
+        recorded = runner.read_durations(self.tests)
+        self.assertEqual(sorted(recorded), [
+            "test_long.py::test_long.Alpha", "test_long.py::test_long.Shared",
+            "test_long.py::test_long.Zeta", "test_ok.py"])
+        self.assertEqual(sorted(runner.file_seconds(recorded)), ["test_long.py", "test_ok.py"])
+        # Now far under the limit, it is one job again and recorded as one line.
+        with mock.patch.object(sys, "stdout", io.StringIO()):
+            self.assertEqual(runner.main(["--tests-dir", str(self.tests),
+                                          "--record-durations"]), 0)
+        self.assertEqual(sorted(runner.read_durations(self.tests)), ["test_long.py", "test_ok.py"])
+
     def test_files_start_longest_first(self):
         for name in ("test_a.py", "test_b.py", "test_c.py"):
             self.write(name, PASSING)
@@ -314,7 +504,7 @@ class RunTests(unittest.TestCase):
         self.write("test_other.py", PASSING)
         record = self.tests / runner.DURATIONS
         before = "".join("%s\t%s\n" % row for row in (
-            ("test_fails.py", "500.0"), ("test_gone.py", "9.0"), ("test_ok.py", "600.0"),
+            ("test_fails.py", "50.0"), ("test_gone.py", "9.0"), ("test_ok.py", "60.0"),
             ("test_other.py", "7.0")))
         record.write_text(before, encoding="utf-8")
         command = ["--tests-dir", str(self.tests), "test_ok.py", "test_fails.py"]
@@ -328,8 +518,8 @@ class RunTests(unittest.TestCase):
         self.assertEqual([row.split("\t")[0] for row in rows],
                          ["test_fails.py", "test_ok.py", "test_other.py"])
         recorded = runner.read_durations(self.tests)
-        self.assertEqual((recorded["test_fails.py"], recorded["test_other.py"]), (500.0, 7.0))
-        self.assertLess(recorded["test_ok.py"], 600.0)
+        self.assertEqual((recorded["test_fails.py"], recorded["test_other.py"]), (50.0, 7.0))
+        self.assertLess(recorded["test_ok.py"], 60.0)
 
     def test_a_run_without_the_flag_creates_no_durations_file(self):
         self.write("test_ok.py", PASSING)
@@ -376,11 +566,12 @@ class RunTests(unittest.TestCase):
         self.write("test_fails.py", FAILING)
         with mock.patch.object(sys, "stdout", io.StringIO()) as stdout:
             status = runner.main(["--tests-dir", str(self.tests), "--jobs", "2",
-                                  "--serial-jobs", "3"])
+                                  "--heavy-jobs", "1", "--serial-jobs", "3"])
         printed = stdout.getvalue()
         self.assertEqual(status, 1)
         self.assertRegex(printed, r"Ran 4 tests \(0 skipped\) in 3 files in \d+m\d\ds: "
-                                  r"2 in a pool of 2, 1 serial, 3 at a time\n")
+                                  r"2 in a pool of 2 with 1 heavy at a time, 1 serial, "
+                                  r"3 at a time\n")
         self.assertIn("FAILED: 1 file\n  test_fails.py (exit 1)\n", printed)
         self.assertRegex(printed, r"Rerun them: python3 scripts/run_tests.py \S*test_fails\.py\n")
 
@@ -396,6 +587,7 @@ class RunTests(unittest.TestCase):
         with mock.patch.object(sys, "stderr", io.StringIO()):
             self.assertEqual(runner.main(["--tests-dir", str(self.tests), "test_absent.py"]), 2)
             self.assertEqual(runner.main(["--tests-dir", str(self.tests), "--serial-jobs", "0"]), 2)
+            self.assertEqual(runner.main(["--tests-dir", str(self.tests), "--heavy-jobs", "0"]), 2)
 
     def test_list_prints_the_lanes_and_runs_nothing(self):
         self.write("test_ok.py", PASSING)
@@ -405,6 +597,198 @@ class RunTests(unittest.TestCase):
         self.assertEqual(stdout.getvalue(), "pool    test_ok.py\n"
                                             "serial  test_alone.py  (needs the machine)\n")
         self.assertEqual(self.trace.read_text(encoding="utf-8"), "")
+
+
+# Says where it ran, so a test can tell a clone from the checkout.
+WHERE = """
+import os, unittest
+class T(unittest.TestCase):
+    def test_where(self):
+        with open(os.environ[%(env)r], "a") as trace:
+            trace.write("cwd " + os.getcwd() + "\\n" + "file " + os.path.abspath(__file__) + "\\n")
+"""
+RAISING = """
+import unittest
+def helper():
+    raise RuntimeError("the planted error")
+class T(unittest.TestCase):
+    def test_raises(self):
+        helper()
+"""
+WAITING = """
+import os, time, unittest
+class T(unittest.TestCase):
+    def test_waits(self):
+        with open(os.environ[%(env)r], "a") as trace:
+            trace.write("cwd " + os.getcwd() + "\\npid %%d\\n" %% os.getpid())
+        time.sleep(300)
+"""
+
+
+class CloneTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.repo = Path(folder.name).resolve() / "project"
+        self.tests = self.repo / "tests"
+        self.tests.mkdir(parents=True)
+        self.trace = Path(folder.name).resolve() / "trace"
+        self.trace.write_text("", encoding="utf-8")
+        patched = mock.patch.dict(os.environ, {TRACE_ENV: str(self.trace)})
+        patched.start()
+        self.addCleanup(patched.stop)
+        self.git("init", "-q", "-b", "main")
+        self.git("config", "user.name", "Test")
+        self.git("config", "user.email", "test" + "@" + "example.invalid")
+
+    def git(self, *arguments):
+        return subprocess.run(["git", "-C", str(self.repo)] + list(arguments), check=True,
+                              capture_output=True, text=True).stdout
+
+    def write(self, name, template):
+        (self.tests / name).write_text(template % {"env": TRACE_ENV} if "%(" in template
+                                       else template, encoding="utf-8")
+
+    def commit(self, message="work"):
+        self.git("add", "-A")
+        self.git("commit", "-qm", message)
+
+    def main(self, *arguments):
+        with mock.patch.object(sys, "stdout", io.StringIO()) as stdout, \
+                mock.patch.object(sys, "stderr", io.StringIO()) as stderr:
+            status = runner.main(["--tests-dir", str(self.tests), "--clone"] + list(arguments))
+        return status, stdout.getvalue(), stderr.getvalue()
+
+    def traced(self, key):
+        return [line.split(" ", 1)[1] for line in self.trace.read_text(encoding="utf-8").split("\n")
+                if line.startswith(key + " ")]
+
+    def test_it_runs_the_head_commit_in_a_clone_and_removes_the_clone(self):
+        self.write("test_where.py", WHERE)
+        self.commit()
+        status, printed, _errors = self.main()
+        self.assertEqual(status, 0, printed)
+        self.assertIn("Ran 1 tests (0 skipped) in 1 files", printed)
+        ran_in = Path(self.traced("cwd")[0])
+        self.assertNotEqual(ran_in, self.repo)
+        self.assertEqual(ran_in.name, self.repo.name)
+        self.assertFalse(str(ran_in).startswith(str(self.repo.parent)))
+        self.assertEqual(Path(self.traced("file")[0]), ran_in / "tests" / "test_where.py")
+        # Nothing of it is left, in the temporary folder or in the checkout.
+        self.assertFalse(ran_in.parent.exists())
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.assertEqual(len(self.git("worktree", "list").splitlines()), 1)
+
+    def test_what_runs_is_the_commit_checked_out_not_the_newest_one(self):
+        self.write("test_where.py", WHERE)
+        self.commit("passes")
+        passing = self.git("rev-parse", "HEAD").strip()
+        self.write("test_where.py", FAILING)
+        self.commit("fails")
+        self.assertEqual(self.main()[0], 1)
+        self.git("checkout", "-q", "--detach", passing)
+        status, printed, _errors = self.main()
+        self.assertEqual(status, 0, printed)
+
+    def test_tracked_changes_are_refused_and_named_before_anything_is_cloned(self):
+        self.write("test_where.py", WHERE)
+        self.commit()
+        self.write("test_where.py", WHERE + "# edited\n")
+        with mock.patch.object(runner, "clone_head") as cloned:
+            status, _printed, errors = self.main()
+        self.assertEqual(status, 2)
+        cloned.assert_not_called()
+        self.assertIn("tracked files differ from HEAD", errors)
+        self.assertIn("tests/test_where.py", errors)
+        self.assertIn("leave out --clone", errors)
+        self.assertEqual(self.trace.read_text(encoding="utf-8"), "")
+
+    def test_an_untracked_test_file_is_named_as_not_run_and_cannot_be_asked_for(self):
+        self.write("test_where.py", WHERE)
+        self.commit()
+        self.write("test_new.py", FAILING)
+        status, printed, _errors = self.main()
+        self.assertEqual(status, 0, printed)
+        self.assertIn("not run, untracked and so not in the commit: test_new.py", printed)
+        self.assertIn("Ran 1 tests (0 skipped) in 1 files", printed)
+        status, _printed, errors = self.main(str(self.tests / "test_new.py"))
+        self.assertEqual(status, 2)
+        self.assertIn("test_new.py", errors)
+
+    def test_a_failure_shows_the_callers_paths_and_the_rerun_keeps_the_mode(self):
+        self.write("test_where.py", WHERE)
+        self.write("test_raises.py", RAISING)
+        self.commit()
+        status, printed, _errors = self.main()
+        self.assertEqual(status, 1)
+        ran_in = Path(self.traced("cwd")[0])
+        self.assertIn('File "%s", line 4, in helper' % (self.tests / "test_raises.py"), printed)
+        self.assertNotIn(str(ran_in.parent), printed)
+        self.assertRegex(printed, r"Rerun them: python3 scripts/run_tests.py --clone "
+                                  r"\S*test_raises\.py\n")
+        # The one named file reruns in the same mode.
+        status, printed, _errors = self.main(str(self.tests / "test_where.py"))
+        self.assertEqual(status, 0, printed)
+        self.assertNotEqual(Path(self.traced("cwd")[-1]), self.repo)
+
+    def test_durations_are_recorded_in_the_checkout_not_the_clone(self):
+        self.write("test_where.py", WHERE)
+        self.commit()
+        status, printed, _errors = self.main("--record-durations")
+        self.assertEqual(status, 0, printed)
+        self.assertIn("test_where.py", runner.read_durations(self.tests))
+
+    def test_a_folder_that_is_no_checkout_is_refused(self):
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(sys, "stderr", io.StringIO()) as stderr:
+            (Path(folder) / "test_a.py").write_text(PASSING % {"env": TRACE_ENV, "name": "a"},
+                                                   encoding="utf-8")
+            self.assertEqual(runner.main(["--tests-dir", folder, "--clone"]), 2)
+        self.assertIn("needs a git checkout", stderr.getvalue())
+
+    def test_the_clone_is_removed_when_the_run_is_interrupted_or_breaks(self):
+        self.write("test_where.py", WHERE)
+        self.commit()
+        made = []
+        real = runner.clone_head
+
+        def cloning(root):
+            made.append(real(root))
+            return made[-1]
+
+        for error in (KeyboardInterrupt, RuntimeError("the run broke")):
+            with self.subTest(error=error), \
+                    mock.patch.object(runner, "clone_head", side_effect=cloning), \
+                    mock.patch.object(runner, "run", side_effect=error):
+                if error is KeyboardInterrupt:
+                    self.assertEqual(self.main()[0], 1)
+                else:
+                    with self.assertRaises(RuntimeError):
+                        self.main()
+                self.assertTrue(made)
+                self.assertFalse(made[-1].parent.exists())
+
+    def test_a_stop_request_ends_the_tests_and_removes_the_clone(self):
+        self.write("test_waits.py", WAITING)
+        self.commit()
+        process = subprocess.Popen(
+            [sys.executable, str(REPO / "scripts" / "run_tests.py"), "--tests-dir",
+             str(self.tests), "--clone"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.addCleanup(process.stdout.close)
+        self.addCleanup(process.kill)
+        deadline = time.monotonic() + 60
+        while not self.traced("pid"):
+            self.assertIsNone(process.poll(), "the runner ended before its test started")
+            if time.monotonic() > deadline:
+                self.fail("the test never started")
+            time.sleep(0.05)
+        ran_in, child = Path(self.traced("cwd")[0]), int(self.traced("pid")[0])
+        self.assertTrue(ran_in.is_dir())
+        process.send_signal(signal.SIGTERM)
+        self.assertEqual(process.wait(timeout=60), 1)
+        self.assertFalse(ran_in.parent.exists())
+        with self.assertRaises(ProcessLookupError):
+            os.kill(child, 0)
 
 
 if __name__ == "__main__":

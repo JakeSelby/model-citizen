@@ -22,10 +22,12 @@ repository, on their first file read; every other session and tool must read it.
 python3 bin/harness lint
 python3 scripts/bmad_issue_sync.py sprint-status --check
 python3 scripts/bmad_issue_sync.py audit
-python3 scripts/run_tests.py
+python3 scripts/run_tests.py --clone
 ```
 
-This block is the gate run before every push. The full suite takes longer than a Stop hook may
+This block is the gate run before every push. Its last line runs the suite on a clone of the
+`HEAD` commit, in a temporary folder it removes, and refuses when tracked files differ from
+`HEAD`: commit first. The full suite takes longer than a Stop hook may
 run, so the `stop-gate` hook runs the subset below instead: the lint, the BMad checks and the
 hook suites, in about 80 seconds on an idle machine and two minutes under heavy load.
 

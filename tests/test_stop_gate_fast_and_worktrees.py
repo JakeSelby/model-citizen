@@ -242,9 +242,10 @@ class RepositoryStopGateTests(unittest.TestCase):
             self.assertIn(command, self.commands)
 
     def test_it_never_runs_the_full_suite_and_the_push_gate_still_does(self):
-        for suite in ("python3 scripts/run_tests.py", "python3 -m unittest discover -s tests"):
+        for suite in ("python3 scripts/run_tests.py", "python3 scripts/run_tests.py --clone",
+                      "python3 -m unittest discover -s tests"):
             self.assertNotIn(suite, self.commands)
-        self.assertIn("python3 scripts/run_tests.py", self.full)
+        self.assertIn("python3 scripts/run_tests.py --clone", self.full)
 
     def test_every_test_selection_matches_a_test_file(self):
         selections = [c for c in self.commands if "unittest" in c]

@@ -10,6 +10,7 @@ paths:
 ```sh
 bin/harness lint                          # personal strings and secret patterns; must be clean
 python3 scripts/run_tests.py              # the suite, one process per test file
+python3 scripts/run_tests.py --clone      # the same on a clone of HEAD, as the Gate runs it
 bin/harness sync --dry-run                # what a sync would do from this checkout
 bin/harness doctor                        # versions, logins, links, drift
 ```
