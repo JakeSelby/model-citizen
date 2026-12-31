@@ -354,14 +354,14 @@ development_status:
   ah-t036-record-the-studio-s-architecture-decisions-in: ready-for-dev
 
   ah-e023-tune-in-the-studio-drafts-for-every-change: in-progress
-  ah-b195-a-resolved-rebase-conflict-leaves-a-draft: ready-for-dev
   ah-b197-discard-and-worktree-remove-can-delete-ignored: ready-for-dev
   ah-b198-draft-creation-holds-the-studio-s-shared: ready-for-dev
   ah-b199-review-and-apply-refuse-a-new-personal-rule-when: ready-for-dev
   ah-b200-rollback-and-recovery-restore-over-a-changed: ready-for-dev
   ah-b201-recovery-can-undo-a-different-interrupted-apply: ready-for-dev
-  ah-b203-apply-and-rollback-report-success-when-the: ready-for-dev
-  ah-b205-a-draft-test-start-that-fails-after-its-run-is: ready-for-dev
+  ah-b208-a-resolved-rebase-conflict-leaves-a-draft: ready-for-dev
+  ah-b209-apply-and-rollback-report-success-when-the: ready-for-dev
+  ah-b210-a-draft-test-start-that-fails-after-its-run-is: ready-for-dev
   ah-s290-drafts-create-list-diff-and-discard-a-draft-from: ready-for-dev
   ah-s291-change-mode-stance-variants-and-switches-in-a: done
   ah-s292-edit-identity-preferences-and-integrations-in-a: ready-for-dev

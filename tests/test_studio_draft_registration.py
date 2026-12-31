@@ -698,7 +698,7 @@ def chained(run_id):
 
 
 class PersistedStartTests(unittest.TestCase):
-    """A start whose run was queued before it failed keeps its registration bound (AH-B205, #1399)."""
+    """A start whose run was queued before it failed keeps its registration bound (AH-B210, #1399)."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
