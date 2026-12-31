@@ -6,6 +6,50 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Listing and finding drafts reads draft state from the repository's git directory instead of
+  running a git process in every registered worktree, so `citizen draft list` and the Studio's
+  Changes inbox cost the same however many worktrees exist; a broken checkout that holds no draft
+  no longer fails the listing, while a draft whose checkout git refuses still does. (#1370)
+- A draft rebase that stops on a conflict can now be finished with `citizen draft rebase NAME
+  --continue`, which also adopts a rebase finished by hand, or abandoned with `--abort`; until then
+  saving, rebasing again and discarding the draft are refused with that guidance. (#1373)
+- `citizen draft discard` and `citizen worktree remove` delete only what their check saw: tracked
+  files through Git's own up-to-date check and the cache directories it found, each deleted whole,
+  refusing a locked worktree or one holding an initialised submodule; a file that appeared outside
+  those directories after the check is kept and named while the worktree is still unregistered.
+  (#1380)
+- Draft creation takes a repository-wide create lock and the Studio runs it on the request thread,
+  so a slow create no longer holds every queued save, preview and run start, two creates of one
+  name yield one draft and one refusal, a discard waits for the same lock, and the cleanup of a
+  half-created draft leaves one alone while a create is still building it. (#1384)
+
+### Fixed
+
+- A Studio draft test start that fails after its run was queued now binds its pre-registration to
+  that run, records the test with a deviation and names the run in its 500 answer, instead of
+  releasing the registration for reuse. (#1399)
+- Review and apply no longer refuse a draft's new personal rule when the checkout's
+  `personal-primitives` is already registered: the apply now moves that registration to the
+  destination it writes the files to, and a rollback restores it. When that checkout folder holds
+  files, both refuse `root-in-checkout` and ask you to move them to the destination first. (#1388)
+- Rollback and `citizen draft recover` no longer restore over a file whose permissions were changed
+  after the apply: each apply and rollback journal row now records the mode it wrote as
+  `applied_mode`, and a file with the written content but another mode is reported as a conflict.
+  A file still at its prior content keeps a mode set since, while one still at the applied mode
+  gets its prior mode back, so a rollback of a mode-only apply restores the bit. A row recorded
+  before this change restores as before. (#1391)
+- `citizen draft recover`, `citizen draft apply` and the Studio's recover no longer undo a different
+  interrupted apply than the one confirmed: one opened since is refused as `recovery-changed`,
+  naming it, and nothing changes. `citizen draft recover` gains `--apply-id` and `--revision`, the
+  Studio's recover request carries both, and the review's `interrupted` object now has `revision`.
+  (#1395)
+- An apply or rollback whose finished row the apply journal could not record no longer reports
+  success: it answers `unrecorded` (`journal-unavailable`, exit 1), and the new
+  `citizen draft recover --complete` records it once every key and file it wrote still holds,
+  refusing `not-fully-applied` otherwise. The Studio shows the `unrecorded` message. (#1398)
+
 ## [0.15.0] — 2026-10-12
 
 ### Added

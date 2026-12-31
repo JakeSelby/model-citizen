@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# test-lane: serial (wall-clock limit)
 """A subagent whose stop fires before one word of it has been written to its transcript.
 
 Measured on a native qualification run from a clean home: `SubagentStop` summed the agent's

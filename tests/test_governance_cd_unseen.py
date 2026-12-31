@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# test-lane: serial (wall-clock limit)
 """A directory change the walk cannot see leaves the directory unknown, and a line the grader
 cannot read is graded, never passed.
 

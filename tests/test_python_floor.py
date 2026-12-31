@@ -90,31 +90,56 @@ class FloorJobTests(unittest.TestCase):
         self.assertRegex(setup.group(0), r"(?m)^          update-environment: false$")
         self.assertIn("FLOOR_PYTHON: ${{ steps.floor.outputs.python-path }}", job)
         self.assertIn('run: \'"$FLOOR_PYTHON" -m unittest tests.test_python_floor -v\'', job)
-        self.assertLess(job.index("tests.test_python_floor"), job.index("name: Unit tests"))
 
     def test_the_job_runs_the_suite_under_the_floor_interpreter(self):
-        _, job = self.job()
-        self.assertIn("    name: test-py39\n", job)
+        _, job = self.job("test-py39-slices")
+        self.assertIn("    name: test-py39 (", job)
         self.assertRegex(job, r'(?m)^          python-version: "3\.9"$')
-        self.assertRegex(job, r"(?m)^        run: python -m unittest discover -s tests -v$")
+        self.assertRegex(job, r"(?m)^        run: python scripts/run_tests\.py --slice \S.*/\d+$")
 
     def test_both_floor_jobs_run_on_a_pinned_image(self):
         # `ubuntu-latest` moved to an image with no Python 3.9 build and both jobs went red on
         # every pull request; a named image only changes when this file does.
-        for name in ("test", "test-py39"):
+        for name in ("test", "test-slices", "test-py39", "test-py39-slices"):
             with self.subTest(job=name):
                 _, job = self.job(name)
                 self.assertRegex(job, r"(?m)^    runs-on: ubuntu-\d\d\.\d\d$")
 
     def test_the_required_job_runs_the_suite_on_a_current_python(self):
         # The pinned image's system Python is old; the suite has to run on a current one too.
-        _, job = self.job("test")
+        _, job = self.job("test-slices")
         current = job.index('          python-version: "3.x"\n')
-        self.assertLess(job.index("tests.test_python_floor"), current)
         self.assertLess(current, job.index("name: Unit tests"))
+        self.assertRegex(job, r"(?m)^        run: python3 scripts/run_tests\.py --slice \S.*/\d+$")
+
+    def test_every_share_in_a_matrix_is_run_and_none_is_left_out(self):
+        # The suite is dealt across runners. A share the matrix does not name would never run,
+        # and its tests would be missing from a run that still reads as green.
+        for name in ("test-slices", "test-py39-slices"):
+            with self.subTest(job=name):
+                _, job = self.job(name)
+                listed = re.search(r"(?m)^        slice: \[([0-9, ]+)\]$", job)
+                self.assertIsNotNone(listed, "no slice matrix")
+                shares = [int(item) for item in listed.group(1).split(",")]
+                count = re.search(r"--slice \$\{\{ matrix\.slice \}\}/(\d+)$", job, re.MULTILINE)
+                self.assertIsNotNone(count, "the suite step names no share")
+                self.assertEqual(shares, list(range(1, int(count.group(1)) + 1)))
+                self.assertRegex(job, r"(?m)^      fail-fast: false$")
+
+    def test_a_summary_check_fails_unless_every_share_passed(self):
+        # A job skipped because one it needs failed reads as a pass to a ruleset, so the summary
+        # job runs always and fails itself by hand.
+        for name, shares in (("test", "test-slices"), ("test-py39", "test-py39-slices")):
+            with self.subTest(job=name):
+                _, job = self.job(name)
+                self.assertIn("    name: {}\n".format(name), job)
+                self.assertIn("    needs: {}\n".format(shares), job)
+                self.assertIn("    if: ${{ always() }}\n", job)
+                self.assertIn("          SHARES: ${{ needs.%s.result }}\n" % shares, job)
+                self.assertTrue(job.rstrip().endswith('run: test "$SHARES" = success'), job[-80:])
 
     def test_the_interpreter_action_is_pinned_by_full_sha(self):
-        _, job = self.job()
+        _, job = self.job("test-py39-slices")
         self.assertRegex(job, r"(?m)^      - uses: actions/setup-python@[0-9a-f]{40} # v\d")
 
     def test_the_workflow_reaches_pull_requests_and_the_merge_queue(self):

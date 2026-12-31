@@ -192,6 +192,18 @@ class TagScheduleTests(unittest.TestCase):
             for tag in ("v1", "v2"):
                 self.assertTrue((Path(tmp) / "out" / tag / BENCH.RESULTS).exists(), tag)
 
+    def test_a_task_subset_never_writes_a_history_row(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            harness_repo(Path(tmp) / "repo")
+            args = replay_args(tmp, task=["demo"])
+            other = dict(TASK, id="other")
+            Path(args.tasks).write_text(json.dumps({"tasks": [TASK, other]}), encoding="utf-8")
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                code, _, _ = self.run_replay(tmp, args)
+            self.assertEqual(code, 0)
+            self.assertFalse((Path(tmp) / "history" / "history.jsonl").exists())
+            self.assertIn("a partial set is not a history row", err.getvalue())
 
 if __name__ == "__main__":
     unittest.main()

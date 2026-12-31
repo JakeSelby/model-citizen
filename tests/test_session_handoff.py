@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""The hand-off point: a Stop past it is blocked once with the instruction to save before the reset.
+"""The hand-off point: a Stop past it is blocked once with the hand-off instruction.
 
 On a 1M-token window a soft line at the context size where the per-call cost curve leaves its floor
 was not enough on its own (#1197), so each cost variant names a soft and a hard threshold and a
@@ -59,10 +59,9 @@ class Handoff(Fixture):
 
 class ShippedThresholds(Handoff):
     def test_each_variant_carries_its_soft_and_hard_threshold(self):
-        # The soft threshold is where the curve leaves its floor; the hard one is nine tenths of
-        # the posture's context reset point.
+        # The soft threshold is where the curve leaves its floor; the hard one is the variant's own.
         module = load_feed()
-        for name, soft, hard in (("balanced", [160000], 360000), ("frugal", [160000], 180000),
+        for name, soft, hard in (("balanced", [160000], 400000), ("frugal", [160000], 200000),
                                  ("max", [], None)):
             self.variant(name)
             table = module.settings(self.env())[0]
@@ -86,16 +85,12 @@ class SoftLine(Handoff):
     def test_the_soft_line_names_the_threshold_and_the_cost_multiple(self):
         self.grow("m1", 172000)
         said = [line for line in self.submit() if NUDGE in line]
-        # The shipped variant may name its reset point; test_the_soft_line_names_the_reset_point
-        # holds that wording.
-        self.assertEqual(len(said), 1)
-        self.assertTrue(said[0].startswith(
-            "usage-feed: session context 172,000 tokens, past the nudge point of 160,000, where a "
-            "call costs about 1.3× one under 160,000; it resets automatically"), said[0])
-        self.assertTrue(said[0].endswith(", so keep the task store and progress.md current"))
-        self.assertNotIn("fresh session", said[0])
+        self.assertEqual(said, ["usage-feed: session context 172,000 tokens, past the "
+                                "fresh-session threshold of 160,000, where a call costs about "
+                                "1.3× one under 160,000; finish the task, write the handoff, "
+                                "start a fresh session"])
 
-    def test_the_soft_line_names_the_reset_point_when_the_posture_projects_one(self):
+    def test_the_soft_line_names_the_reset_point_when_the_posture_opts_in(self):
         table = {"switches": {"context_reset_at": 400000,
                               "context_cost_curve": [[160000, 1.3]]}}
         line = load_feed().session_line({"context": 172000}, [160000], table)
@@ -116,18 +111,33 @@ class StopBlock(Handoff):
         self.grow("m1", 310000)
         answer = self.stop_answer()
         self.assertEqual(answer["decision"], "block")
-        self.assertIn("past the hand-off point of 300,000; it resets automatically",
-                      answer["reason"])
+        self.assertIn("past the hard fresh-session threshold of 300,000", answer["reason"])
         self.assertIn("1.7× one under 160,000", answer["reason"])
+        self.assertIn("write the handoff", answer["reason"])
+        self.assertIn("start a fresh session", answer["reason"])
+        self.assertIn("This stop is blocked once; the next one is released", answer["reason"])
+        self.assertNotIn("resets automatically", answer["reason"])
+
+    def test_opting_into_the_reset_still_hands_off_before_it(self):
+        self.variant("handed", {"schema_version": 1, "extends": "balanced",
+                                "switches": {"context_reset_at": 300000}})
+        self.grow("m1", 269999)
+        self.assertIsNone(self.stop_answer())
+        self.grow("m2", 270000)
+        answer = self.stop_answer()
+        self.assertEqual(answer["decision"], "block")
+        self.assertIn("past the hand-off point of 270,000; it resets automatically at about "
+                      "300,000", answer["reason"])
         self.assertIn("save the task store (`harness task save`) and progress.md: the state, "
                       "the next step, the open decisions. Then carry on with the work.",
                       answer["reason"])
         self.assertIn("This stop is blocked once; the next one is released", answer["reason"])
         # The reset is automatic: nothing tells the user to start another session.
         self.assertNotIn("fresh session", answer["reason"])
-        self.assertNotIn("start a", answer["reason"])
+        self.assertEqual([row["recommendation"] for row in self.emitted()],
+                         ["context-reset-handoff"])
 
-    def test_the_block_names_the_reset_point_when_the_posture_projects_one(self):
+    def test_the_block_names_the_reset_point_when_the_posture_opts_in(self):
         # The resolved table's `context_reset_at`; read directly, since the sidecar schema that
         # carries it is the posture's to validate.
         table = {"switches": {"session_handoff_at": 300000, "context_reset_at": 333333,
@@ -138,17 +148,7 @@ class StopBlock(Handoff):
         for unusable in (0, -1, True, "333333", 1.5):
             with self.subTest(unusable=unusable):
                 table["switches"]["context_reset_at"] = unusable
-                self.assertNotIn("at about", load_feed().handoff_reason(310000, 300000, table))
-
-    def test_without_a_reset_point_the_block_names_no_number_for_it(self):
-        # Explicitly none, so a base variant that projects one is not inherited.
-        self.variant("handed", {"schema_version": 1, "extends": "balanced",
-                                "switches": {"session_handoff_at": 300000,
-                                             "context_reset_at": None}})
-        self.grow("m1", 310000)
-        reason = self.stop_answer()["reason"]
-        self.assertIn("it resets automatically, where a call costs", reason)
-        self.assertNotIn("at about", reason)
+                self.assertNotIn("resets", load_feed().handoff_reason(310000, 300000, table))
 
     def test_the_next_stop_is_released_whatever_the_turn_did(self):
         # Never a trap: the block is spent, so the next stop ends the turn even when the context
@@ -176,7 +176,7 @@ class StopBlock(Handoff):
         self.hard(at=200000)
         self.grow("m1", 210000)
         self.assertEqual(self.stop_answer()["decision"], "block")
-        self.hard(at=400000, extends="max")  # under balanced's reset point it would not stand
+        self.hard(at=400000)
         self.grow("m2", 310000)
         self.assertIsNone(self.stop_answer())
         self.assertIsNone(self.state()["handed_off"])
@@ -247,7 +247,18 @@ class Logged(Handoff):
         rows = self.emitted()
         self.assertEqual([(r["recommendation"], r["module"], r["session_id"], r["turn"])
                           for r in rows],
-                         [("context-reset-handoff", "hooks/usage-feed", self.SESSION, 1)])
+                         [("fresh-session-handoff", "hooks/usage-feed", self.SESSION, 1)])
+
+    def test_the_soft_line_is_recorded_by_what_it_asks_for(self):
+        for reset, kind in ((None, "fresh-session"), (300000, "context-reset-nudge")):
+            with self.subTest(reset=reset):
+                self.variant("handed", {"schema_version": 1, "extends": "balanced",
+                                        "switches": {"context_reset_at": reset}})
+                self.grow("m1" if reset is None else "m3", 172000)
+                self.submit()
+                self.assertEqual(self.emitted()[-1]["recommendation"], kind)
+                self.grow("m2", 90000)      # back under the threshold, which re-arms the line
+                self.submit()
 
     def test_a_block_before_any_prompt_is_recorded_and_answerable(self):
         # A headless stop can block before a prompt is counted; its emission is turn 0.
@@ -260,18 +271,16 @@ class Logged(Handoff):
         def observed(*events):
             return [{"event": event, "session_id": self.SESSION, "runtime": "claude-code",
                      "ts": "t"} for event in events]
-        self.assertEqual(adherence.respond(rows[0], observed("Stop", "TaskSave", "PreCompact")),
-                         ("followed", "TaskSave", 0))
+        self.assertEqual(adherence.respond(rows[0], observed("Stop", "Stop", "SessionEnd")),
+                         ("followed", "SessionEnd", 0))
+        prompt = "UserPromptSubmit"
+        self.assertEqual(adherence.respond(rows[0], observed("Stop", prompt, prompt, prompt)),
+                         ("not_followed", prompt, 2))
         self.assertEqual(adherence.respond(rows[0], []), ("unknown", "unobserved", 0))
         # Every other recommendation still starts at the first prompt.
         self.assertIsNone(adherence.emission("fresh-session", self.SESSION, 0))
 
-    def test_the_old_name_is_read_but_never_emitted(self):
-        adherence = load_adherence()
-        self.assertIsNone(adherence.emission("fresh-session-handoff", self.SESSION, 1))
-        self.assertNotIn("fresh-session-handoff", adherence.KINDS)
-
-    def test_an_old_row_is_judged_by_its_own_rule_and_counted_under_the_new_name(self):
+    def test_a_fresh_session_block_is_judged_and_counted_apart_from_the_reset_one(self):
         adherence = load_adherence()
         row = {"kind": "emitted", "adherence_id": "h1", "recommendation": "fresh-session-handoff",
                "module": "hooks/usage-feed", "session_id": "s-1", "turn": 1,
@@ -290,10 +299,9 @@ class Logged(Handoff):
         rows = [row, {"kind": "response", "adherence_id": "h1", "outcome": "followed"},
                 dict(row, adherence_id="h2", recommendation="context-reset-handoff")]
         rates = adherence.rates(rows)
-        self.assertEqual(sorted(rates), ["context-reset-handoff"])
-        self.assertEqual((rates["context-reset-handoff"]["emitted"],
-                          rates["context-reset-handoff"]["followed"],
-                          rates["context-reset-handoff"]["pending"]), (2, 1, 1))
+        self.assertEqual(sorted(rates), ["context-reset-handoff", "fresh-session-handoff"])
+        self.assertEqual((rates["fresh-session-handoff"]["followed"],
+                          rates["context-reset-handoff"]["pending"]), (1, 1))
 
 
 class SavedBeforeTheReset(unittest.TestCase):

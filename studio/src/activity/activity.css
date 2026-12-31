@@ -1,0 +1,84 @@
+/* One entry is one hairline row; its outcome badge carries the status. */
+.activity-row { background: transparent; }
+
+.activity-row h2 {
+  font-size: var(--studio-text-md);
+}
+
+.activity-meta {
+  font-variant-numeric: tabular-nums;
+}
+
+.activity-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--studio-space-1) var(--studio-space-4);
+  margin: var(--studio-space-2) 0;
+  font-size: var(--studio-text-sm);
+}
+
+.activity-facts dt {
+  color: var(--studio-ink-secondary);
+  font-weight: 500;
+}
+
+.activity-facts dd {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.activity-files {
+  margin-top: var(--studio-space-2);
+}
+
+.activity-files ul {
+  margin: var(--studio-space-2) 0 0;
+  padding-left: var(--studio-space-5);
+}
+
+.activity-files li {
+  margin-block: var(--studio-space-1);
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 480px) {
+  .activity-facts {
+    grid-template-columns: 1fr;
+    gap: var(--studio-space-1);
+  }
+
+  .activity-facts dd:not(:last-child) {
+    margin-bottom: var(--studio-space-2);
+  }
+}
+
+.activity-row-focused {
+  outline: var(--studio-focus-width) solid var(--studio-primary);
+  outline-offset: var(--studio-focus-offset);
+}
+
+/* A finished rollback stays above the list until dismissed: a hairline section, its edge in the
+   outcome's tone, never a boxed card. */
+.activity-rollback-result {
+  min-width: 0;
+  padding: var(--studio-space-3) var(--studio-space-4);
+  border-block: var(--studio-border-width) solid var(--studio-border-default);
+  border-left: calc(2 * var(--studio-border-width)) solid var(--studio-neutral-mark);
+  overflow-wrap: anywhere;
+}
+
+.activity-rollback-result[data-tone="success"] { border-left-color: var(--studio-success-mark); }
+.activity-rollback-result[data-tone="warning"] { border-left-color: var(--studio-warning-mark); }
+.activity-rollback-result[data-tone="danger"] { border-left-color: var(--studio-danger-mark); }
+
+.activity-rollback-result h2 {
+  margin: 0;
+  font-size: var(--studio-text-md);
+}
+
+.activity-list:focus { outline: none; }
+.activity-list:focus-visible {
+  outline: var(--studio-focus-width) solid var(--studio-primary);
+  outline-offset: var(--studio-focus-offset);
+}

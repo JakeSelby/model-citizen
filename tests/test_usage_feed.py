@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# test-lane: serial (wall-clock limit)
 """The usage feed: what a turn cost, what each finished subagent cost, and how many are running.
 
 Four things these tests exist to hold. The figure: a tool response reports only the subagent's
