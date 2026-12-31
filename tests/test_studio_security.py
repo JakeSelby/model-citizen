@@ -18,6 +18,9 @@ from unittest import mock
 
 REPO = Path(__file__).resolve().parent.parent
 CLI = REPO / "bin" / "harness"
+# How long this client waits for a route to answer. Only a guard against a server that hangs: no
+# test asserts on it, and a route that runs a real apply or lint takes as long as the machine does.
+REQUEST_HANG_GUARD_SECONDS = 120
 sys.path.insert(0, str(REPO / "lib"))
 
 from harness_core.studio import auth  # noqa: E402
@@ -61,7 +64,8 @@ class StudioSecurityFixture(unittest.TestCase):
                        timeout=draft_support.STUDIO_STOP_HANG_GUARD_SECONDS)
 
     def request(self, method, path, headers=None, body=None, host=None):
-        connection = http.client.HTTPConnection("127.0.0.1", self.started["port"], timeout=15)
+        connection = http.client.HTTPConnection("127.0.0.1", self.started["port"],
+                                                timeout=REQUEST_HANG_GUARD_SECONDS)
         request_headers = {"Host": self.record["host"] if host is None else host}
         request_headers.update(headers or {})
         connection.request(method, path, body=body, headers=request_headers)

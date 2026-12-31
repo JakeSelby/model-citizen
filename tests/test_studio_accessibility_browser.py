@@ -347,12 +347,10 @@ class StudioAccessibilityBrowserTests(unittest.TestCase):
             "name": name, "value": value, "url": self.started["url"],
             "httpOnly": True, "sameSite": "Strict",
         })
+        # The old page goes before the resize: relaying out a populated Evals page at a new width can
+        # hold the renderer, and so the DevTools answer, for longer than the socket's hang guard.
+        self.devtools.call("Page.navigate", {"url": "about:blank"})
         self._viewport(width, scheme)
-        # Navigating to `#/` from another route stays in the page, so the old page is marked first.
-        try:
-            self.devtools.evaluate(LEAVE)
-        except RuntimeError:
-            pass
         self.devtools.call("Page.navigate", {"url": self.started["url"] + "#/"})
         self.devtools.call("Page.bringToFront")
         self._wait_for_shell()
@@ -578,7 +576,9 @@ class StudioAccessibilityBrowserTests(unittest.TestCase):
                     self._visit(route, scheme)
                     result = self._audit()
                     audits += 1
-                    self.assertEqual(result["width"], width)
+                    # The emulated viewport, which media queries match on. The root's clientWidth is
+                    # narrower by a classic scrollbar, as it is for a Linux or Windows user.
+                    self.assertEqual(self.devtools.evaluate("innerWidth"), width)
                     self.assertGreater(result["checked"]["text"], 0, route)
                     self.assertGreater(result["checked"]["controls"], 0, route)
                     for violation in result["violations"]:
