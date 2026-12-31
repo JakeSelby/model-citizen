@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# test-lane: serial (wall-clock limit)
 """A Claude worker launched from inside a token-only Claude Code session is refused up front.
 
 Claude Code strips `CLAUDE_CODE_OAUTH_TOKEN` from its tool subprocesses, so `harness role run` run

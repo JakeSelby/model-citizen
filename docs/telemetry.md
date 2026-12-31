@@ -182,7 +182,8 @@ the CLI and the hook each load rather than either one reimplementing it.
 
 - **A list-price API equivalent, fixed at export time.** It is what the tokens would cost at the
   published rates on the date stamped beside them — not an invoice, and not what a subscription
-  charged. A replay after a price change re-stamps both attributes at the new rates, so read the
+  charged. A Studio run's row exports the spend its runner recorded instead, the cost its
+  sessions reported at the same list prices; see [usage.md](usage.md#what-it-cost). A replay after a price change re-stamps both attributes at the new rates, so read the
   newest record per key rather than an average across replays.
 - **An unpriced row carries neither attribute** — never a zero. A row with an unknown model, a
   session that switched models with no `by_model` breakdown, or a `partial` row is priced by

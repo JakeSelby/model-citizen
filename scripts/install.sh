@@ -28,6 +28,15 @@ fail() {
     exit 1
 }
 
+# One word a shell reads back as $1: single-quoted when it holds anything beyond plain path text.
+shell_word() {
+    case $1 in
+        '' | *[!A-Za-z0-9_./:@%+=,-]*)
+            printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")" ;;
+        *) printf '%s' "$1" ;;
+    esac
+}
+
 # 1. Requirements. Both are hard: the harness runs from a git checkout, with python3.
 command -v git >/dev/null 2>&1 ||
     fail "requirements: git is not installed; install it and run this again"
@@ -90,4 +99,6 @@ Model Citizen is checked out at $CHECKOUT and configured. Nothing is installed y
 
 Set who you are and what you prefer with \`$CHECKOUT/bin/citizen config set\`; the fields still at their
 example value are listed above.
+
+After install, finish setting up step by step in the browser:  $(shell_word "$CHECKOUT/bin/citizen") studio
 EOF

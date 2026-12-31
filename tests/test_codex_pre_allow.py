@@ -10,6 +10,7 @@ Claude Code's envelope is unchanged.
 Run: python3 -m unittest discover tests
 """
 import unittest
+from test_harness import REPO  # noqa: F401 - adds lib/ to the test import path
 from harness_core import lifecycle
 
 

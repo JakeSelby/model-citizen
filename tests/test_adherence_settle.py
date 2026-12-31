@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# test-lane: serial (wall-clock limit)
 """A live session settles due adherence emissions: the session-start hook answers each one once.
 
 Driven through the Claude Code and Codex lifecycle entry points as their own processes, the way

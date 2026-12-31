@@ -14,6 +14,7 @@ from contextlib import redirect_stderr
 from pathlib import Path
 from unittest.mock import patch
 
+from test_harness import REPO  # noqa: F401 - adds lib/ to the test import path
 from harness_core import credentials
 
 # Not a credential: the shape is assembled here so the fixture is not itself a secret-shaped

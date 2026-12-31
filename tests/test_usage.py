@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# test-lane: serial (wall-clock limit)
 """Unit tests for the usage-log hook and `harness usage`. Run: python3 -m unittest discover tests"""
 import contextlib
 import importlib.machinery

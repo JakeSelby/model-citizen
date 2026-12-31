@@ -72,7 +72,18 @@ an appended entry in the deviation log, never an edit above it.
 - **Fallback rate:** <the share of trials on an unpinned model above which the run is reported as
   compromised>
 - **Spend:** <the per-trial budget and the whole-run cap>
+- **Definitive budget:** none, as this is not the definitive evaluation. <Only the definitive
+  evaluation's plan replaces this whole value with `per_run_usd=AMOUNT, whole_run_cap_usd=AMOUNT`,
+  each a positive USD amount, such as `per_run_usd=2.50, whole_run_cap_usd=570`>
 - **Other:** <each further guardrail metric and its bound, or "none">
+
+**Definitive budget** is the one structured spend field, read by machine and never inferred from
+the Spend prose. A value starting with "none" marks a plan that is not the definitive evaluation's.
+The Studio's definitive launch takes its caps from the one plan committed under
+`benchmarks/preregistrations/` that declares this field, refuses a launch that names any other
+plan, and refuses a per-run budget or spend cap above it. The runner's check refuses a declared
+value with a missing key, an unknown or repeated one, or an amount that is not a positive decimal;
+the per-run budget may not exceed the whole-run cap.
 
 ## Sample size
 

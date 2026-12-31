@@ -12,6 +12,8 @@ call, no service, no account, and nothing beyond the session id, the repository 
 the branch, model ids and token counts. Sending those rows to an observability backend is
 opt-in, off by default and described in [telemetry.md](telemetry.md); the ledger stays the
 record and the backend is a copy that `bin/citizen usage export --since` can rebuild.
+The [Studio](studio.md#the-pages) reads the same ledger for its Roles and Workflows pages; its
+Sessions page prices each call from the transcripts themselves.
 
 ## Machine-readable reports
 
@@ -32,6 +34,23 @@ The JSON and text renderers share the aggregation that assigns Workflow-tool run
 `(unknown)`. An empty window succeeds with `groups: []`. Invalid option combinations fail on
 stderr without printing a success document. `usage export` is a separate OTLP action and rejects
 `--json` rather than silently ignoring it.
+
+Every report that prices tokens (`usage` in each token grouping, `--by role`, `--by provider`,
+`--by rebuild` and `--by adherence`) also carries `cost_basis: "list_price_equivalent"` and
+`price_as_of`: the oldest `as_of` among the price entries its figures were priced from, so no figure
+is newer than the date it carries. It is `"unknown"` when one of those entries has no date or comes
+from a `prices` override in `config.json` that names no `as_of` of its own, and `null` when nothing
+in the window was priced from the table; an entry read for a row that ended unpriced does not count.
+A Studio run's dollars are the spend its runner recorded, not a table price, so each group and the
+totals of a token grouping also carry `actual_spend_runs` and `actual_spend_usd`, the share of `usd`
+under `actual_spend_basis: "actual_spend"`. A run that left no spend result was charged its whole
+spend cap, an upper bound rather than a spend, so its row carries `spend_basis: "cap"` and its
+dollars go to `assumed_spend_runs` and `assumed_spend_usd` under `assumed_spend_basis:
+"spend_cap"`, beside `usd` and never in it. Both pairs are `0` and `0.0` where a group has none.
+`--by rebuild` also carries `unpriced`, the window's unpriced breaks, and `unpriced_calls`; both
+are the `all` scope's, which holds every `long` session.
+The Studio's spend report is these documents as `citizen usage --json` prints them, so a dollar
+figure there and here comes from one computation and one pricing date.
 
 ## The loaded instruction surface
 
@@ -823,6 +842,7 @@ bin/citizen usage --by model           # a session using two models groups under
 bin/citizen usage --by role            # per agent type: runs, p50/p75/p90 output, p50/p75 usd
 bin/citizen usage --by stance --stance cost   # tokens per variant of one stance dimension
 bin/citizen usage --by profile         # tokens per profile fingerprint; older rows unattributed
+bin/citizen usage --by session         # tokens and dollars per session, a Codex session with its subagents
 bin/citizen usage --by decision        # hook decisions and their outcomes, above
 bin/citizen usage --by provider        # decision-provider calls, priced, above
 bin/citizen usage --by adherence       # advice followed, and a soft if-followed estimate, above
@@ -862,7 +882,12 @@ two different reports and guessing between them would be worse than asking.
 rows alone. A row that carries none groups under `(unattributed)` and is counted there. The
 fingerprint is 64 characters and the label column 34, which still tells profiles apart.
 
-The token groupings — `day`, `repo`, `model`, `stance`, `profile` — sum session and worker rows and never a
+`--by session` groups by `session_id`. A Codex subagent row carries its parent thread there, so a
+Codex session groups with its children, which together are its bill; a role-run worker is a
+session of its own, and a Studio run, which has no session, groups under its run id. `--rules`
+refuses it, as it refuses `model`, `role` and `profile`.
+
+The token groupings — `day`, `repo`, `model`, `stance`, `profile`, `session` — sum session and worker rows and never a
 subagent's. A subagent's tokens are already inside its session's total; a role-run worker has
 no session row at all, so leaving it out would hide its spend in every report there is.
 
@@ -879,7 +904,11 @@ beside its output percentiles.
 
 These figures are list-price API equivalents computed from token counts, not an invoice: a
 subscription plan pays differently, and fast-mode and data-residency multipliers are not
-modelled.
+modelled. A Studio run's `usd` is the spend its runner recorded instead: the cost each Claude Code
+session reported for itself, which is the same list-price figure whether the run was billed to API
+credit or ran against a subscription. It stays in `usd` because it is that kind of figure, and the
+table says how much of TOTAL it is on a `studio:` line. Spend assumed at a run's cap is not a
+figure of that kind, so it is left out of `usd` and printed on an `assumed:` line below TOTAL.
 
 The rates are in [`policy/prices.json`](../policy/prices.json): USD per million tokens for input,
 output, cache read and cache write, per model id, each entry carrying the `as_of` date it was
