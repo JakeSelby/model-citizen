@@ -150,6 +150,16 @@ export function groupRows(rows: PeriodRow[]): Array<{ item_id: string; item_labe
   }));
 }
 
+/**
+ * The period that began with one item's last real switch, from that item's rows. Its first period
+ * starts at the window's edge, and a recorded baseline starts one that keeps the setting; neither
+ * is a change.
+ */
+export function lastSwitch(rows: PeriodRow[]): PeriodRow | undefined {
+  return [...rows].sort((a, b) => a.period.start.localeCompare(b.period.start))
+    .filter((row, index, sorted) => index > 0 && row.setting_label !== sorted[index - 1].setting_label).at(-1);
+}
+
 /** "Before" for a period followed by a measuring one, "After" for the measuring one, else none. */
 export function periodRole(rows: PeriodRow[], index: number): "Before" | "After" | null {
   if (rows[index].status === "measuring") return rows.length > 1 ? "After" : null;
