@@ -212,12 +212,24 @@ def stamp(value):
     return moment.timestamp()
 
 
+def only_results(record):
+    """Whether a transcript record carries nothing but the results of calls already made."""
+    message = record.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    return (isinstance(content, list) and bool(content)
+            and all(isinstance(part, dict) and part.get("type") == "tool_result"
+                    for part in content))
+
+
 def continued(stop):
     """Whether the subagent's transcript gained a turn after this journalled stop.
 
     Only a turn timestamped after the stop counts: the final response a stop can fire ahead of
-    lands in the transcript later, but carries an earlier timestamp. An unreadable transcript
-    reads as no turn, so the guard never holds a slot it cannot account for.
+    lands in the transcript later, but carries an earlier timestamp. So does the result of the
+    call a subagent hands its report back with, written a moment after the stop under a later
+    timestamp: a record holding only results answers a call made before the stop and is no
+    turn, while a subagent that does run on writes a turn of its own after it. An unreadable
+    transcript reads as no turn, so the guard never holds a slot it cannot account for.
     """
     path, size, at = stop.get("path"), stop.get("size"), stop.get("at")
     if not isinstance(path, str) or not isinstance(at, (int, float)) or isinstance(at, bool):
@@ -243,6 +255,8 @@ def continued(stop):
                 except ValueError:
                     continue
                 if not isinstance(record, dict) or record.get("type") not in TRANSCRIPT_TURNS:
+                    continue
+                if only_results(record):
                     continue
                 when = stamp(record.get("timestamp"))
                 if when is not None and when > at:
