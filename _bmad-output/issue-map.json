@@ -10050,6 +10050,19 @@
       "provenance": "authored"
     },
     {
+      "bmad_id": "AH-B193",
+      "github_number": 1367,
+      "github_url": "https://github.com/JakeSelby/model-citizen/issues/1367",
+      "title": "Compare treats unrecorded price tables as matching",
+      "type": "bug",
+      "native_type": "Bug",
+      "artifact_path": "_bmad-output/implementation-artifacts/AH-B193.md",
+      "parent_bmad_id": null,
+      "parent_github_number": null,
+      "lifecycle": "active",
+      "provenance": "authored"
+    },
+    {
       "bmad_id": "AH-B195",
       "github_number": 1372,
       "github_url": "https://github.com/JakeSelby/model-citizen/issues/1372",
