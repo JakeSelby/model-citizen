@@ -172,8 +172,9 @@ def _median(values: List[int]) -> Optional[int]:
 def digest(home: Path, *, now: Optional[dt.datetime] = None) -> Dict[str, Any]:
     """The last day of sessions as the index already holds it; never parses on this thread."""
     snap = transcripts.snapshot(home, days=DIGEST_DAYS, now=now)
-    # As the Sessions page counts them: a transcript with no call is not a session.
-    sessions = [session for session in snap["sessions"] if session.get("calls")]
+    # As the Sessions page counts them, a transcript with no call is not a session; and only
+    # calls stamped inside the last day count, whenever their file last changed.
+    sessions = transcripts.recent(snap["sessions"], days=DIGEST_DAYS, now=now)
     calls = [call for session in sessions for call in session.get("calls") or ()]
     contexts = [int(call.get("context_tokens") or 0) for call in calls if not call.get("sidechain")]
     priced = [session["cost"] for session in sessions if isinstance(session.get("cost"), (int, float))]
@@ -191,7 +192,7 @@ def digest(home: Path, *, now: Optional[dt.datetime] = None) -> Dict[str, Any]:
     }
 
 
-def report(home: Path, *, wait: bool = True) -> Dict[str, Any]:
+def report(home: Path, *, wait: bool = True, now: Optional[dt.datetime] = None) -> Dict[str, Any]:
     """`{"schema_version", "generated_at", "digest", "drift", "queue"}`; one failing part never
     costs Home the others. With `wait=False` no slow read runs on this thread: see the module."""
     home = Path(home)
@@ -203,7 +204,7 @@ def report(home: Path, *, wait: bool = True) -> Dict[str, Any]:
             for name in sorted(_READS):
                 _cached_quietly(name, home)
         try:
-            summary = digest(home)
+            summary = digest(home, now=now)
         except Exception as exc:
             summary = {"status": "unavailable", "message": str(exc) or exc.__class__.__name__}
         try:
