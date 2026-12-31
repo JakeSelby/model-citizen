@@ -7,7 +7,7 @@ its rollback.
 page's two tabs, a rule edit saved into a new draft and with none, a draft tested, applied and
 rolled back. This module covers what they leave out, a control or a refusal at a time: the
 switch and list controls of Roles, Workflows, Stances, Hooks and Sources saved into a chosen
-draft; Discard and leaving a page with unsent edits; an edit sent with no draft where one is
+draft; Discard, and unsent edits kept while another page is open; an edit sent with no draft where one is
 required; draft names refused as invalid or taken; the empty states; the Safety log's filters
 and its link into Sources; the module browser's filters and "Test this rule"; a draft test's
 field checks and caps, planned and never started; an apply or rollback with a wrong or missing
@@ -32,10 +32,12 @@ import draft_support
 import studio_e2e_support as support
 from harness_core import reconcile
 from harness_core.studio import drafts, periods
+from test_studio_periods import usage_row
 from test_studio_surface_hooks import decision
 
 RULE = "cache-hygiene"
 OTHER_RULE = "secrets"
+CONFIGURED_VOICE = "scannable"
 HELD = "e2e held lock"
 PERSONAL_ROOT = "personal-e2e"
 
@@ -242,11 +244,11 @@ class HarnessSettingsFlows(HarnessChangesBase):
             self.assertTrue(self.js(_control("On: " + rule) + ".checked"), rule + " stayed off")
             self.assertIsNone(self.js(_row("Rules: settings", rule) + ".dataset.draft"))
         self.assertFalse(self.has("unsent change"))
-        self.assertFalse(self.has("Draft, not applied"))
+        self.assertFalse(self.has("Not sent yet"))
         self.assertEqual(self.draft_names(), before, "Discard made a draft")
         self.assertEqual(self.config_path.read_bytes(), live_before)
 
-    def test_leaving_a_page_with_unsent_edits_changes_nothing(self):
+    def test_unsent_edits_outlive_another_page_and_change_nothing(self):
         live_before = self.config_path.read_bytes()
         before = self.draft_names()
         self.open_settings("rules", "Rules", "On: " + RULE)
@@ -255,9 +257,9 @@ class HarnessSettingsFlows(HarnessChangesBase):
         self.nav("Stances")
         self.nav("Rules")
         self.js("location.hash = '#/harness/rules?tab=settings'")
-        self.wait(_control("On: " + RULE) + "?.checked === true",
-                  "the unsent edit outlived the page", seconds=60)
-        self.assertFalse(self.has("unsent change"))
+        self.wait(_control("On: " + RULE) + "?.checked === false",
+                  "the unsent edit was lost with the page", seconds=60)
+        self.assertTrue(self.has("1 unsent change"))
         self.assertEqual(self.draft_names(), before, "leaving the page made a draft")
         self.assertEqual(self.config_path.read_bytes(), live_before)
 
@@ -1076,6 +1078,166 @@ class OpenItemFlows(HarnessChangesBase):
         self.wait(panel + " == null", "the rolled-back draft still offered its rollback panel",
                   seconds=60)
         self.assertEqual([entry["kind"] for entry in self.history()], ["rollback", "apply"])
+
+
+class PageStateFlows(HarnessChangesBase):
+    """What a page says is what is so: the configured stance, a draft's real steps, one editor and
+    one set of panels for the open draft, and edits and keyboard focus that are never dropped."""
+
+    def prepare_home(self):
+        if self._testMethodName == "test_stances_settings_shows_the_configured_variant":
+            config = json.loads(self.config_path.read_text(encoding="utf-8"))
+            config.setdefault("stances", {})["voice"] = CONFIGURED_VOICE
+            self.config_path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+            # Configured after the last session, which still ran the variant switched to before it.
+            now = datetime.datetime.now(datetime.timezone.utc)
+            ledger = periods.state_dir(self.home) / "usage.jsonl"
+            ledger.parent.mkdir(parents=True, exist_ok=True)
+            ledger.write_text("".join(json.dumps(usage_row(
+                now - datetime.timedelta(days=days), voice=voice)) + "\n" for days, voice in
+                ((18, "answer-card"), (11, "answer-card"), (3, "concise"), (1, "concise"))),
+                encoding="utf-8")
+
+    def press_enter(self, text: str) -> None:
+        """Focus the button reading ``text`` and press the real Enter key on it."""
+        self.wait("__buttonReady(%s)" % json.dumps(text), "%s never became ready" % text)
+        self.js("__button(%s).focus()" % json.dumps(text))
+        key = {"key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13}
+        self.devtools.call("Input.dispatchKeyEvent", dict(key, type="keyDown", text="\r"))
+        self.devtools.call("Input.dispatchKeyEvent", dict(key, type="keyUp"))
+
+    def wait_focus(self, text: str) -> None:
+        self.wait("document.activeElement !== document.body && document.activeElement.id !=="
+                  " 'main-content' && document.activeElement.textContent.includes(%s)"
+                  % json.dumps(text), "focus did not move to %r" % text, seconds=120)
+
+    def headings(self, text: str) -> int:
+        return self.js("[...document.querySelectorAll('h2')].filter(h => h.textContent === %s).length"
+                       % json.dumps(text))
+
+    def duplicate_ids(self) -> list:
+        return self.js("(ids => ids.filter((id, index) => ids.indexOf(id) !== index))"
+                       "([...document.querySelectorAll('[id]')].map(item => item.id))")
+
+    def test_stances_settings_shows_the_configured_variant(self):
+        self.open("#/harness/stances?tab=settings")
+        self.wait(_row("Stances: settings", "voice") + " != null", "Stances listed no voice",
+                  seconds=120)
+        voice = self.js(_row("Stances: settings", "voice") + ".textContent")
+        self.assertIn(CONFIGURED_VOICE, voice)
+        self.assertNotIn("concise", voice)
+        self.assertIsNone(self.js(_control("Variant: Voice")), "a variant was editable with no draft")
+
+    def test_an_applied_draft_that_was_never_tested_says_so(self):
+        draft = self.try_without()
+        self.apply_from_cli(draft)
+        self.open_in_changes(draft)
+        steps = "document.querySelector('[data-draft=%s] .change-steps')" % json.dumps(draft)
+        self.wait("[...%s.querySelectorAll('li[data-reached]')].map(li => li.textContent).join() ==="
+                  " 'Drafted,Applied'" % steps, "an untested draft's Tested step read as reached")
+        self.assertEqual(self.js("[...%s.children].map(li => li.textContent)" % steps),
+                         ["Drafted", "Not tested", "Applied"])
+        self.assertEqual(self.js(steps + ".getAttribute('aria-label')"),
+                         draft + ": Applied, not tested")
+
+    def test_the_editor_holds_the_open_draft_and_a_discard_clears_the_page(self):
+        draft, other = self.create_draft("e2e-gone-"), self.create_draft("e2e-stays-")
+        live_before = self.config_path.read_bytes()
+        self.open_in_changes(draft)
+        self.wait("__labelled('Draft name').value === %s" % json.dumps(draft),
+                  "the editor ignored the open draft")
+        self.wait_text("Selection controls are ready.", "the editor did not load the open draft",
+                       seconds=120)
+        self.assertEqual([self.headings(text) for text in
+                          ("Test this draft", "Review and apply this draft")], [1, 1])
+        self.assertEqual(self.duplicate_ids(), [])
+
+        # Loading another draft by name opens it, so one draft is on the page however it was picked.
+        self.type_into("Draft name", other)
+        self.click("Load draft")
+        self.wait("location.hash === %s" % json.dumps("#/changes?draft=" + other),
+                  "loading a draft in the editor did not open it", seconds=60)
+        self.wait("document.getElementById('change-detail-title')?.textContent === %s"
+                  % json.dumps(other), "the loaded draft's panels did not follow", seconds=60)
+        self.assertEqual(self.headings("Test this draft"), 1)
+        self.click("Open " + draft)
+        self.wait("__labelled('Draft name').value === %s" % json.dumps(draft),
+                  "the editor did not follow the open draft")
+
+        stray = drafts.find(self.checkout.root, draft)[0] / "unsaved-note.txt"
+        stray.write_text("keep me\n", encoding="utf-8")
+        ask, confirm = "Discard %s\u2026" % draft, "Yes, discard " + draft
+        self.click(ask)
+        self.wait_text("cannot be undone")
+        self.click("Keep " + draft)
+        self.wait("__button(%s) === undefined" % json.dumps(confirm), "Keep left the confirmation")
+        self.assertEqual(self.draft_names(), sorted([draft, other]))
+
+        self.click(ask)
+        self.press_enter(confirm)
+        self.wait_focus("The draft was not discarded")
+        self.assertIn("unsaved-note.txt", self.js("document.activeElement.textContent"))
+        self.assertTrue(stray.exists())
+        self.assertEqual(self.draft_names(), sorted([draft, other]), "a refused discard discarded")
+
+        stray.unlink()
+        self.press_enter(confirm)
+        self.wait_focus("Discarded " + draft)
+        self.wait("document.querySelector('[data-draft=%s]') === null" % json.dumps(draft),
+                  "the discarded draft kept its card", seconds=60)
+        self.wait("__labelled('Draft name').value === ''", "the editor kept the discarded draft")
+        self.assertEqual([self.headings(text) for text in
+                          ("Test this draft", "Review and apply this draft", "Edit module text")],
+                         [0, 0, 0])
+        self.assertEqual(self.duplicate_ids(), [])
+        self.assertEqual(self.draft_names(), [other])
+        self.assertEqual(self.config_path.read_bytes(), live_before, "a discard changed live")
+
+    def test_an_unsent_edit_keeps_its_footer_in_view_and_its_draft_across_pages(self):
+        draft = self.create_draft("e2e-kept-")
+        self.viewport(1280, 800)
+        self.open_settings("rules", "Rules", "On: " + RULE, draft)
+        self.toggle("On: " + RULE)
+        self.wait_text("1 change in draft")
+        self.js("window.scrollTo(0, 0)")
+        self.wait("(box => box.top >= 0 && box.bottom <= innerHeight)"
+                  "(__button('Send to Changes').getBoundingClientRect())",
+                  "the unsent change's footer is below the fold")
+        self.nav("Hooks")
+        self.nav("Rules")
+        self.wait("new URLSearchParams(location.hash.split('?')[1]).get('draft') === %s"
+                  % json.dumps(draft), "the edit came back without its draft")
+        self.wait("document.querySelector('.harness-tabs [role=tablist]').textContent"
+                  ".includes('1 change in draft')", "the Settings tab does not say an edit waits")
+        self.js("[...document.querySelectorAll('[role=tab]')].find(tab =>"
+                " tab.textContent.startsWith('Settings')).click()")
+        self.wait(_control("On: " + RULE) + "?.checked === false", "the unsent edit was lost")
+        self.send_and_wait_saved(draft)
+        self.assertEqual(self.selection(draft)["rules." + RULE], "off")
+
+    def test_sending_from_the_keyboard_moves_focus_to_the_outcome(self):
+        self.open_settings("rules", "Rules", "On: " + RULE)
+        self.toggle("On: " + RULE)
+        self.press_enter("Send to Changes")
+        self.wait_focus("1 draft made; nothing live changed.")
+        made = self.draft_names()
+        self.assertEqual(len(made), 1, made)
+        self.discard_after(made[0])
+
+        draft = self.create_draft("e2e-focus-")
+        self.js("location.hash = %s" % json.dumps("#/harness/rules?tab=settings&draft=" + draft))
+        self.wait_text("Edits save into draft %s." % draft)
+        self.toggle("On: " + OTHER_RULE)
+        self.press_enter("Send to Changes")
+        self.wait_focus("Saved to draft %s." % draft)
+
+        self.js("location.hash = '#/harness/roles?tab=settings'")
+        self.wait(_control("Enabled: builder") + " != null", "Roles showed no switch", seconds=120)
+        self.toggle("Enabled: builder")
+        self.press_enter("Send to Changes")
+        self.wait_text("Pick or create a draft above before saving.")
+        self.assertNotEqual(self.js("document.activeElement.tagName"), "BODY",
+                            "a refused save dropped the focus")
 
 
 if __name__ == "__main__":

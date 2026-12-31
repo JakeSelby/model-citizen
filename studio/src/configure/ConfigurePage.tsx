@@ -2,13 +2,10 @@ import {
   Alert, Badge, Button, Checkbox, Code, Group, MultiSelect, NumberInput,
   Paper, Select, Stack, Text, Textarea, TextInput, Title,
 } from "@mantine/core";
-import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { loadDraft, loadSchema, previewDraft, saveDraft, type Preview } from "./api";
 import { CommandChip } from "../components/StudioKit";
-import { DraftApply } from "./DraftApply";
-import { DraftTest } from "./DraftTest";
 import { DraftSelectionEditor } from "./DraftSelectionEditor";
 import { ModuleAuthoring } from "./ModuleAuthoring";
 import { ModuleEditor } from "./ModuleEditor";
@@ -17,6 +14,8 @@ import {
   AUTOSAVE_DELAY_MS, errorMap, fieldEnabled, hydrateValues, parseJsonObject,
   remainingChanges, commandFor, type ConfigureSchema, type FieldDescriptor, type ReferenceValue,
 } from "./model";
+
+const NO_DRAFT = "Enter an existing draft name to load its configuration.";
 
 type FieldProps = {
   field: FieldDescriptor;
@@ -127,9 +126,20 @@ function Field({ field, value, error, disabled, onChange }: FieldProps) {
   );
 }
 
-/** The draft settings editor. `embedded` is its place inside Changes, under that page's own title. */
-export function ConfigurePage({ embedded = false }: { embedded?: boolean } = {}) {
-  const queryClient = useQueryClient();
+type ConfigureProps = {
+  /** The draft open on Changes, which the editor loads; "" closes the one it holds. */
+  selected?: string;
+  /** Another draft was loaded by name here, for Changes to open. */
+  onLoaded?: (name: string) => void;
+  /** A checkpoint was saved into the loaded draft. */
+  onSaved?: (name: string, revision: string) => void;
+};
+
+/**
+ * The draft settings editor inside Changes, bound to the draft open there. Changes owns that
+ * draft's test and apply panels, so each is on the page once.
+ */
+export function ConfigurePage({ selected = "", onLoaded, onSaved }: ConfigureProps = {}) {
   const [schema, setSchema] = useState<ConfigureSchema | null>(null);
   const [draft, setDraft] = useState("");
   const [loadedDraft, setLoadedDraft] = useState("");
@@ -140,6 +150,8 @@ export function ConfigurePage({ embedded = false }: { embedded?: boolean } = {})
   const [warnings, setWarnings] = useState<string[]>([]);
   const saving = useRef(false);
   const draftLoadGeneration = useRef(0);
+  // The draft last asked for, so the selection it leads to does not load it twice.
+  const requested = useRef("");
   const [retryAvailable, setRetryAvailable] = useState(false);
   const [retryNonce, setRetryNonce] = useState(0);
   const [status, setStatus] = useState<"idle" | "loading" | "ready" | "unavailable" | "error">("loading");
@@ -149,7 +161,7 @@ export function ConfigurePage({ embedded = false }: { embedded?: boolean } = {})
     loadSchema().then((next) => {
       setSchema(next);
       setStatus("idle");
-      setMessage("Enter an existing draft name to load its configuration.");
+      setMessage(NO_DRAFT);
     }).catch((error: unknown) => {
       setStatus("error");
       setMessage(error instanceof Error ? error.message : "Configuration schema is unavailable.");
@@ -161,6 +173,7 @@ export function ConfigurePage({ embedded = false }: { embedded?: boolean } = {})
   useEffect(() => {
     if (!baseRevision || !loadedDraft || !Object.keys(changes).length || saving.current) return;
     const snapshot = changes;
+    const generation = draftLoadGeneration.current;
     let cancelled = false;
     const timer = window.setTimeout(async () => {
       setStatus("loading");
@@ -185,6 +198,12 @@ export function ConfigurePage({ embedded = false }: { embedded?: boolean } = {})
         saving.current = true;
         setMessage("Saving a validated draft checkpoint…");
         const saved = await saveDraft(loadedDraft, baseRevision, snapshot);
+        if (generation !== draftLoadGeneration.current) {
+          // The editor holds another draft now, whose own edits waited for this save.
+          saving.current = false;
+          setRetryNonce((current) => current + 1);
+          return;
+        }
         setPreview(saved);
         setWarnings(saved.warnings);
         if (!saved.saved) {
@@ -194,13 +213,13 @@ export function ConfigurePage({ embedded = false }: { embedded?: boolean } = {})
           return;
         }
         saving.current = false;
-        setBaseRevision(saved.result?.revision ?? baseRevision);
+        revised(saved.result?.revision ?? baseRevision);
         setChanges((current) => remainingChanges(current, snapshot));
         setRetryNonce((current) => current + 1);
         setStatus("ready");
         setMessage("Draft checkpoint saved. Nothing was applied to the installed harness.");
       } catch (error) {
-        if (!cancelled || saving.current) {
+        if (generation === draftLoadGeneration.current && (!cancelled || saving.current)) {
           setStatus("error");
           setRetryAvailable(true);
           setMessage(error instanceof Error ? error.message : "Autosave failed.");
@@ -215,34 +234,68 @@ export function ConfigurePage({ embedded = false }: { embedded?: boolean } = {})
     };
   }, [baseRevision, changes, loadedDraft, retryNonce]);
 
-  async function openDraft() {
-    if (!schema || !draft.trim()) return;
-    const loadGeneration = ++draftLoadGeneration.current;
-    const requestedDraft = draft.trim();
+  function closeDraft(): number {
+    const generation = ++draftLoadGeneration.current;
     setLoadedDraft("");
     setBaseRevision("");
     setChanges({});
     setPreview(null);
+    setWarnings([]);
+    setRetryAvailable(false);
+    return generation;
+  }
+
+  async function openDraft(name: string): Promise<boolean> {
+    if (!schema || !name) return false;
+    requested.current = name;
+    const generation = closeDraft();
     setStatus("loading");
     setMessage("Loading draft…");
     try {
-      const result = await loadDraft(requestedDraft);
-      if (draftLoadGeneration.current !== loadGeneration) return;
+      const result = await loadDraft(name);
+      if (draftLoadGeneration.current !== generation) return false;
       setStatus(result.status === "ready" ? "ready" : result.status);
       setMessage(result.message);
       setValues(hydrateValues(schema, result.values));
-      setChanges({});
-      setPreview(null);
       setWarnings(result.warnings);
       setBaseRevision(result.draft.revision ?? "");
-      setLoadedDraft(result.draft.name ?? requestedDraft);
-      setRetryAvailable(false);
+      setLoadedDraft(result.draft.name ?? name);
+      return result.status === "ready";
     } catch (error) {
-      if (draftLoadGeneration.current !== loadGeneration) return;
+      if (draftLoadGeneration.current !== generation) return false;
       setStatus("error");
       setMessage(error instanceof Error ? error.message : "Draft could not be loaded.");
+      return false;
     }
   }
+
+  async function loadNamed() {
+    const name = draft.trim();
+    if (await openDraft(name) && name !== selected) onLoaded?.(name);
+  }
+
+  // Stable, since ModuleEditor reads its module again when this changes. Each editor drops a save
+  // that lands after another draft was opened, so the name is the draft held now.
+  const latest = useRef({ loadedDraft, baseRevision, onSaved });
+  latest.current = { loadedDraft, baseRevision, onSaved };
+  const revised = useCallback((revision: string) => {
+    const now = latest.current;
+    setBaseRevision(revision);
+    if (now.loadedDraft && revision !== now.baseRevision) now.onSaved?.(now.loadedDraft, revision);
+  }, []);
+
+  useEffect(() => {
+    if (!schema || selected === requested.current) return;
+    setDraft(selected);
+    if (selected) {
+      void openDraft(selected);
+      return;
+    }
+    requested.current = "";
+    closeDraft();
+    setStatus("idle");
+    setMessage(NO_DRAFT);
+  }, [schema, selected]);
 
   function change(path: string, value: unknown) {
     setValues((current) => ({ ...current, [path]: value }));
@@ -270,9 +323,7 @@ export function ConfigurePage({ embedded = false }: { embedded?: boolean } = {})
     <Stack gap="xl">
       <Group align="flex-end" className="page-heading" justify="space-between">
         <div>
-          {embedded
-            ? <Title id="configure-embedded-title" order={2}>Edit a draft's settings</Title>
-            : <><Text className="eyebrow">Studio / Changes</Text><Title order={1}>See what is in force. Change it in a draft.</Title></>}
+          <Title id="configure-embedded-title" order={2}>Edit a draft's settings</Title>
           <Text c="dimmed" mt="xs">Trace every selected value to its layer, then preview and validate changes before a checkpoint is written.</Text>
         </div>
         <Badge color={status === "ready" ? "teal" : status === "error" ? "red" : "gray"} variant="light">{status}</Badge>
@@ -290,7 +341,7 @@ export function ConfigurePage({ embedded = false }: { embedded?: boolean } = {})
             value={draft}
             onChange={(event) => setDraft(event.currentTarget.value)}
           />
-          <Button disabled={!schema || !draft.trim()} loading={status === "loading"} onClick={openDraft}>Load draft</Button>
+          <Button disabled={!schema || !draft.trim()} loading={status === "loading"} onClick={() => void loadNamed()}>Load draft</Button>
         </Group>
         <Text aria-live="polite" c={status === "error" || status === "unavailable" ? "red" : "dimmed"} mt="md" size="sm">{message}</Text>
       </Paper>
@@ -302,22 +353,15 @@ export function ConfigurePage({ embedded = false }: { embedded?: boolean } = {})
       )}
 
       {loadedDraft && baseRevision && (
-        <DraftSelectionEditor draft={loadedDraft} revision={baseRevision} onRevision={setBaseRevision} />
+        <DraftSelectionEditor draft={loadedDraft} revision={baseRevision} onRevision={revised} />
       )}
 
       {loadedDraft && baseRevision && (
-        <ModuleEditor draft={loadedDraft} revision={baseRevision} onRevision={setBaseRevision} />
+        <ModuleEditor draft={loadedDraft} revision={baseRevision} onRevision={revised} />
       )}
 
       {loadedDraft && baseRevision && (
-        <ModuleAuthoring draft={loadedDraft} revision={baseRevision} onRevision={setBaseRevision} />
-      )}
-
-      {loadedDraft && baseRevision && <DraftTest draft={loadedDraft} revision={baseRevision} />}
-
-      {loadedDraft && baseRevision && (
-        <DraftApply draft={loadedDraft} revision={baseRevision}
-          onApplied={() => { void queryClient.invalidateQueries({ queryKey: ["overview"] }); }} />
+        <ModuleAuthoring draft={loadedDraft} revision={baseRevision} onRevision={revised} />
       )}
 
       <GovernedSyncReview />

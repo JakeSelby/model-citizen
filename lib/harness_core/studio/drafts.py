@@ -1542,7 +1542,5 @@ def discard(
                 kept = remove_worktree(repo, worktree, state["branch"], state["revision"])
             except SystemExit as exc:
                 raise DraftError("discard-failed", str(exc)) from exc
-    result = {"discarded": state["name"], "draft_id": state["draft_id"], "branch": state["branch"]}
-    if kept:
-        result["kept"] = list(kept)
-    return result
+    return {"discarded": state["name"], "draft_id": state["draft_id"], "branch": state["branch"],
+            "kept": list(kept or [])}

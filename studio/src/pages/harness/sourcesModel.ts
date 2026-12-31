@@ -1,5 +1,5 @@
 import { saveDraft, type Save } from "../../configure/api";
-import { groupRows, measuringText, type DraftChange, type MetricColumn, type PeriodRow, type SettingField, type SettingRow } from "../../harness/model";
+import { groupRows, lastSwitch, measuringText, type DraftChange, type MetricColumn, type PeriodRow, type SettingField, type SettingRow } from "../../harness/model";
 
 export const SOURCES_SURFACE = "sources";
 
@@ -37,7 +37,7 @@ export function settingRowsFromPeriods(rows: PeriodRow[]): SettingRow[] {
   return groupRows(rows).map((group) => {
     const latest = group.rows[group.rows.length - 1];
     const source = text(latest.metrics.source, "Core");
-    const changed = group.rows.length > 1;
+    const changed = lastSwitch(group.rows);
     return {
       item_id: group.item_id,
       item_label: group.item_label,
@@ -48,8 +48,8 @@ export function settingRowsFromPeriods(rows: PeriodRow[]): SettingRow[] {
         on: text(latest.metrics.enabled, "on"),
         editing: READ_ONLY[source as keyof typeof READ_ONLY] ?? PERSONAL_EDITING,
       },
-      last_changed: changed ? latest.period.start : null,
-      last_change_note: changed ? `harness ${latest.setting_label} · ${measuringText(latest)}` : undefined,
+      last_changed: changed?.period.start ?? null,
+      last_change_note: changed ? `harness ${changed.setting_label} · ${measuringText(changed)}` : undefined,
     };
   });
 }

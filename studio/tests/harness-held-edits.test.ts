@@ -1,0 +1,52 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import { createElement as h } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { MantineProvider } from "@mantine/core";
+
+import { focusLost } from "../src/components/focus.ts";
+import { SettingsTable } from "../src/harness/SettingsTable.tsx";
+import { heldEdits, holdEdits, releaseDraft } from "../src/harness/unsentEdits.ts";
+
+const EDITS = { voice: { on: "off" } };
+
+test("each page's unsent edits are held with their draft until none are left", () => {
+  holdEdits("rules", EDITS, "tuned");
+  assert.deepEqual(heldEdits("rules"), { edits: EDITS, draft: "tuned" });
+  assert.deepEqual(heldEdits("hooks"), { edits: {}, draft: "" }, "another page holds none of them");
+  releaseDraft("other");
+  assert.equal(heldEdits("rules").draft, "tuned");
+  releaseDraft("tuned");
+  assert.deepEqual(heldEdits("rules"), { edits: EDITS, draft: "" }, "a discarded draft leaves the edits");
+  holdEdits("rules", {}, "");
+  assert.deepEqual(heldEdits("rules"), { edits: {}, draft: "" });
+});
+
+test("an edited row names a draft only once one is chosen", () => {
+  const table = (draftChosen: boolean) => renderToStaticMarkup(h(MantineProvider, {}, h(SettingsTable, {
+    caption: "Rules: settings", fields: [{ key: "on", heading: "On" }], edits: EDITS, draftChosen,
+    rows: [{ item_id: "voice", item_label: "Voice", values: { on: "on" }, options: { on: ["on", "off"] }, last_changed: null }],
+    onEdit: () => undefined, onDiscard: () => undefined, onDraft: () => undefined,
+  })));
+  assert.match(table(false), />Not sent yet</);
+  assert.doesNotMatch(table(false), /Draft, not applied/);
+  assert.match(table(true), />Draft, not applied</);
+  assert.match(table(false), /class="harness-footer" data-pending="true"/);
+});
+
+test("the pending footer can stick: its panel is no scroll container", () => {
+  const css = readFileSync(new URL("../src/harness/harness.css", import.meta.url), "utf8");
+  assert.match(css, /\.harness-footer\[data-pending\] \{ position: sticky;[^}]*bottom: 0; \}/);
+  assert.doesNotMatch(/\.harness-panel \{[^}]*\}/.exec(css)?.[0] ?? "", /overflow: hidden/);
+});
+
+test("focus counts as lost when its control is gone, disabled or the body", () => {
+  const body = { isConnected: true } as Element;
+  const element = (extra: object) => ({ isConnected: true, ...extra }) as unknown as Element;
+  assert.equal(focusLost(null, body), true);
+  assert.equal(focusLost(body, body), true);
+  assert.equal(focusLost(element({ isConnected: false }), body), true);
+  assert.equal(focusLost(element({ disabled: true }), body), true);
+  assert.equal(focusLost(element({}), body), false, "a control the person moved to keeps focus");
+});

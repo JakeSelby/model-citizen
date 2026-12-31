@@ -1,7 +1,8 @@
-// The Stances page's data: period rows from the `stances` surface, settings from a draft's
-// selection controls, and edits saved as `stances.<name>` changes through selection editing.
+// The Stances page's data: period rows from the `stances` surface, settings from
+// the selection in force or a draft's controls, and edits saved as `stances.<name>` changes through selection editing.
 import { saveDraftSelection, type DraftSelectionSave, type SelectionControls } from "../../configure/api";
 import type { DraftChange, MetricColumn, PeriodRow, SettingField, SettingRow } from "../../harness/model";
+import type { SelectionReport } from "../../selection/model";
 
 export const STANCES_SURFACE = "stances";
 
@@ -40,21 +41,16 @@ export function lastChanges(rows: PeriodRow[]): Record<string, Change> {
   return out;
 }
 
-/** The variant each stance runs now, read-only, before a draft is loaded to edit it. */
-export function settingRowsFromPeriods(rows: PeriodRow[]): SettingRow[] {
-  const current: Record<string, PeriodRow> = {};
-  for (const row of rows) {
-    const seen = current[row.item_id];
-    if (!seen || (row.period.end === null && seen.period.end !== null)
-      || (seen.period.end !== null && row.period.start > seen.period.start)) current[row.item_id] = row;
-  }
+/** The variant each stance is configured to, read-only, before a draft is loaded to edit it. */
+export function settingRowsFromSelection(selection: SelectionReport, rows: PeriodRow[] = []): SettingRow[] {
   const changes = lastChanges(rows);
-  return Object.values(current).map((row) => ({
-    item_id: row.item_id,
-    item_label: row.item_label,
-    values: { [VARIANT_FIELD]: row.setting_label === "(unset)" ? "" : row.setting_label },
-    last_changed: changes[row.item_id]?.at ?? null,
-    last_change_note: changes[row.item_id]?.note,
+  const group = selection.groups.find((item) => item.kind === "stances");
+  return (group?.rows ?? []).map((row) => ({
+    item_id: row.unit,
+    item_label: stanceLabel(row.unit),
+    values: { [VARIANT_FIELD]: typeof row.value === "string" ? row.value : "" },
+    last_changed: changes[row.unit]?.at ?? null,
+    last_change_note: changes[row.unit]?.note,
   }));
 }
 

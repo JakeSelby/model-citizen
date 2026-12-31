@@ -28,6 +28,8 @@ export type ChangesDraft = {
   created_at: string;
   source: string;
   status: DraftStatus;
+  /** A test run of the current revision succeeded, whatever the status. */
+  tested: boolean;
   tests: number;
   applied: ChangeEntry | null;
   rolled_back: ChangeEntry | null;
@@ -43,6 +45,37 @@ export const STEPS: ReadonlyArray<{ status: DraftStatus; label: string }> = [
   { status: "applied", label: "Applied" },
   { status: "rolled back", label: "Rolled back" },
 ];
+
+/** A checkpoint saved from this page, and the revisions the draft had before it. */
+export type SavedRevision = { name: string; revision: string; before: string[] };
+
+/** `draft` was just saved at `revision`; an earlier save the list has not shown yet is kept in mind. */
+export function savedRevision(draft: ChangesDraft, revision: string, prior: SavedRevision | null): SavedRevision {
+  const earlier = prior?.name === draft.name ? [...prior.before, prior.revision] : [];
+  return { name: draft.name, revision, before: [...earlier, draft.revision].filter((item) => item !== revision) };
+}
+
+/** The draft's revision now: the one just saved until the list has caught up with it, then the list's. */
+export function currentRevision(draft: ChangesDraft, saved: SavedRevision | null): string {
+  return saved?.name === draft.name && saved.before.includes(draft.revision) ? saved.revision : draft.revision;
+}
+
+export type DraftStep = { label: string; reached: boolean; current: boolean };
+
+/** The draft's steps so far. A test is optional, so a draft past it says when none ran. */
+export function draftSteps(draft: ChangesDraft): DraftStep[] {
+  const at = STEPS.findIndex((step) => step.status === draft.status);
+  return (draft.status === "rolled back" ? STEPS : STEPS.slice(0, 3)).map((step, index) => {
+    const skipped = step.status === "tested" && index < at && !draft.tested;
+    return { label: skipped ? "Not tested" : step.label, reached: index <= at && !skipped, current: index === at };
+  });
+}
+
+/** The steps' accessible name: the status, and that nothing tested a draft that went past it. */
+export function stepsLabel(draft: ChangesDraft): string {
+  const untested = draftSteps(draft).some((step) => step.label === "Not tested");
+  return `${draft.name}: ${statusLabel(draft.status)}${untested ? ", not tested" : ""}`;
+}
 
 const TONES: Record<DraftStatus, EvidenceTone> = {
   open: "neutral", tested: "info", applied: "success", "rolled back": "warning",

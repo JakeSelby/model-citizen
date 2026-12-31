@@ -2,14 +2,15 @@ import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-quer
 
 import { useLiveUpdates } from "../live/LiveUpdates";
 
+import { selectionQuery } from "../selection/api";
 import type { ChangesDraft, DraftsResponse, HistoryResponse } from "./model";
 
 async function json<T>(response: Response): Promise<T> {
-  let body: (T & { error?: string }) | null = null;
+  let body: (T & { error?: string; reason?: string }) | null = null;
   try {
-    body = await response.json() as T & { error?: string };
+    body = await response.json() as T & { error?: string; reason?: string };
   } catch { /* A non-JSON body is reported by status below. */ }
-  if (!response.ok || body === null) throw new Error(body?.error ?? `Request failed (${response.status}).`);
+  if (!response.ok || body === null) throw new Error(body?.reason ?? body?.error ?? `Request failed (${response.status}).`);
   return body;
 }
 
@@ -23,15 +24,32 @@ export async function loadHistory(signal?: AbortSignal): Promise<HistoryResponse
   return json<HistoryResponse>(await fetch("/api/changes/history", { credentials: "same-origin", signal }));
 }
 
-/** `citizen draft create NAME --source PAGE`: a new managed draft from the installed version. */
-export async function createDraft(name: string, source = ""): Promise<ChangesDraft> {
+async function post<T>(path: string, body: Record<string, unknown>): Promise<T> {
   const session = await json<{ csrf_token: string }>(await fetch("/api/session", { credentials: "same-origin" }));
-  return json<ChangesDraft>(await fetch("/api/changes/drafts/create", {
+  return json<T>(await fetch(path, {
     method: "POST",
     credentials: "same-origin",
     headers: { "Content-Type": "application/json", "X-Studio-CSRF": session.csrf_token },
-    body: JSON.stringify({ draft: name.trim(), source }),
+    body: JSON.stringify(body),
   }));
+}
+
+/** `citizen draft create NAME --source PAGE`: a new managed draft from the installed version. */
+export async function createDraft(name: string, source = ""): Promise<ChangesDraft> {
+  return post<ChangesDraft>("/api/changes/drafts/create", { draft: name.trim(), source });
+}
+
+export type DiscardedDraft = {
+  discarded: string;
+  draft_id: string;
+  branch: string;
+  /** Files that appeared during the removal, left on disk. */
+  kept: string[];
+};
+
+/** `citizen draft discard NAME`; a refusal rejects with the CLI's own reason. */
+export async function discardDraft(name: string): Promise<DiscardedDraft> {
+  return post<DiscardedDraft>("/api/changes/drafts/discard", { draft: name });
 }
 
 export const draftsQuery = {
@@ -53,11 +71,12 @@ export const historyQuery = {
  */
 export const CHANGES_LIVE_TOPICS = ["configure"];
 
-/** Mark the drafts and history stale: a mounted list reads again, any other on its next mount. */
+/** Mark the drafts, the history and the selection in force stale: a mounted list reads again, any other on its next mount. */
 export async function refreshChanges(queries: QueryClient): Promise<void> {
   await Promise.all([
     queries.invalidateQueries({ queryKey: draftsQuery.queryKey }),
     queries.invalidateQueries({ queryKey: historyQuery.queryKey }),
+    queries.invalidateQueries({ queryKey: selectionQuery.queryKey }),
   ]);
 }
 

@@ -9,7 +9,7 @@ import type { DraftChange, PeriodRow } from "../../harness/model";
 import { loadRuleHealth, tryWithout } from "../../reports/rules/api";
 import type { RuleHealth, TryWithoutResult } from "../../reports/rules/model";
 import { TriedDraft } from "../../reports/rules/TriedDraft";
-import { loadSelection } from "../../selection/api";
+import { selectionQuery } from "../../selection/api";
 import type { SelectionReport } from "../../selection/model";
 import { saveSelectionToDraft } from "../../harness/selectedDraft";
 import { draftRuleChanges, ruleSelectionChanges, HITS_NOTE, RULE_FIELDS, RULE_METRICS, RULES_SURFACE, ruleSettingRows } from "./rulesModel";
@@ -17,13 +17,6 @@ import { draftRuleChanges, ruleSelectionChanges, HITS_NOTE, RULE_FIELDS, RULE_ME
 export const ruleHealthQuery = {
   queryKey: ["rule-health"] as const,
   queryFn: () => loadRuleHealth(),
-  staleTime: 30_000,
-};
-
-/** The selection in force, read from the directory the Studio was started in. */
-export const ruleSelectionQuery = {
-  queryKey: ["selection", "", ""] as const,
-  queryFn: () => loadSelection("", ""),
   staleTime: 30_000,
 };
 
@@ -42,7 +35,7 @@ export function ruleSettingsState(selection: Read<SelectionReport>, health: Read
 export function TriedDrafts({ results }: { results: TryWithoutResult[] }) {
   if (!results.length) return null;
   return <Stack gap="md">
-    <Text aria-live="polite" role="status" size="sm">
+    <Text aria-live="polite" data-save-result role="status" size="sm" tabIndex={-1}>
       {results.length === 1 ? "1 draft made" : `${results.length} drafts made`}; nothing live changed.
     </Text>
     {results.map((result) => <TriedDraft key={result.draft.name} result={result} />)}
@@ -51,7 +44,7 @@ export function TriedDrafts({ results }: { results: TryWithoutResult[] }) {
 
 export function RulesPage() {
   const health = useQuery(ruleHealthQuery);
-  const selection = useQuery(ruleSelectionQuery);
+  const selection = useQuery(selectionQuery);
   const periods = usePeriods(RULES_SURFACE);
   const [tried, setTried] = useState<TryWithoutResult[]>([]);
   const queries = useQueryClient();
