@@ -408,27 +408,31 @@ class SupervisorAdmission:
         return self.target_service, target["kind"], target["ref"]
 
     def _validate_target(self, service: Any, kind: str, ref: str,
-                         expected: Any) -> None:
+                         expected: Any) -> Optional[Dict[str, str]]:
+        """Build the target once and return the content identity the launch must match."""
         temporary = Path(tempfile.mkdtemp(prefix="native-target-",
                                           dir=str(self.identities)))
         try:
             resolved = service.build(kind, ref, temporary / "target")
+            identity = runs.built_target_identity(resolved)
         finally:
             shutil.rmtree(str(temporary), ignore_errors=True)
         if expected and resolved.get("revision") != expected:
             raise targets.TargetError("native acceptance target commit changed")
+        return identity
 
     def preview(self, *, target: Mapping[str, Any], spend: Mapping[str, str],
                 parameters: Mapping[str, str], case_identities: Sequence[str],
                 **unused: Any) -> Dict[str, Any]:
         service, kind, ref = self._execution_target(target)
         try:
-            self._validate_target(service, kind, ref, target.get("source_commit"))
-        except targets.TargetError as exc:
+            identity = self._validate_target(service, kind, ref, target.get("source_commit"))
+        except (targets.TargetError, runs.RunError) as exc:
             raise NativeAcceptanceError(str(exc)) from exc
+        bound = {} if identity is None else {"target_identity": identity}
         value = self.supervisor.spend_preview(
             self.SUITE_ID, parameters, kind, ref,
-            spend["max_budget_usd"], spend["spend_cap_usd"], spend["pricing_source"])
+            spend["max_budget_usd"], spend["spend_cap_usd"], spend["pricing_source"], **bound)
         value["estimate"] = native_estimate(self.evidence_directory, len(case_identities))
         value["case_identities"] = list(case_identities)
         return value
