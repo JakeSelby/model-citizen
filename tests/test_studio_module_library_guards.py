@@ -41,6 +41,26 @@ class ModuleLibraryGuardTests(unittest.TestCase):
         self.assertIsNone(module_library.module_files(primitives, "rules", "large"))
         self.assertIsNone(module_library.module_bytes(primitives, "rules", "large"))
 
+    def test_a_module_file_removed_during_the_read_is_a_missing_module(self):
+        primitives = self.base / "primitives"
+        rule = primitives / "rules" / "gone.md"
+        asset = primitives / "skills" / "going" / "asset.txt"
+        for path in (rule, asset, asset.with_name("SKILL.md")):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("text\n", encoding="utf-8")
+        real = Path.is_file
+
+        def removed_once_seen(path):
+            seen = real(path)
+            if path in (rule, asset):
+                path.unlink()
+            return seen
+
+        with mock.patch.object(Path, "is_file", removed_once_seen):
+            self.assertIsNone(module_library.module_bytes(primitives, "rules", "gone"))
+            self.assertIsNone(module_library.module_bytes(primitives, "skills", "going"))
+        self.assertFalse(rule.exists() or asset.exists())
+
     def test_metadata_only_inventory_does_not_read_hook_source(self):
         home = self.base / "home"
         path = home / ".config" / "agent-harness" / "config.json"

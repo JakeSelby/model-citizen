@@ -4124,7 +4124,10 @@ def main(argv=None):
     if args.command == "detect":
         return cmd_detect(args)
     if args.command == "replay":
-        return cmd_replay(args)
+        try:
+            return cmd_replay(args)
+        except arms.ConfigurationRefused as exc:  # uncaught, it exits printing only the code
+            raise SystemExit("cost-bench: refusing the harness configuration (%s): %s" % (exc.code, exc.reason))
     if args.command == "backfill":
         return cmd_backfill(args)
     if args.command == "check-config":

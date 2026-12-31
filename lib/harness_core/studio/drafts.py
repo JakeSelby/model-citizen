@@ -315,17 +315,20 @@ def _state_path(worktree: Path) -> Optional[Path]:
 SCAN_WORKERS = 8
 
 
-def _state_paths(worktrees: List[Path]) -> List[Optional[Path]]:
-    """Each worktree's draft state path, in the order given, resolved a few at a time.
+def _state_paths(worktrees: List[Path]) -> Iterable[Optional[Path]]:
+    """Yield each worktree's draft state path, in the order given, resolved a few at a time.
 
     Resolving one costs a git process, and a shared repository can register hundreds of worktrees
-    that are not drafts, so the processes overlap instead of queueing. The first failure in
-    listing order is the one raised, as it would be one at a time.
+    that are not drafts, so the processes overlap instead of queueing. A failure is raised when its
+    own entry is reached, as it would be one at a time, so a lookup that ends earlier succeeds.
     """
     if len(worktrees) < 2:
-        return [_state_path(worktree) for worktree in worktrees]
+        yield from map(_state_path, worktrees)
+        return
     with concurrent.futures.ThreadPoolExecutor(max_workers=min(SCAN_WORKERS, len(worktrees))) as pool:
-        return list(pool.map(_state_path, worktrees))
+        resolved = [pool.submit(_state_path, worktree) for worktree in worktrees]
+    for outcome in resolved:
+        yield outcome.result()
 
 
 def _draft_worktrees(repo: Path) -> Iterable[Path]:

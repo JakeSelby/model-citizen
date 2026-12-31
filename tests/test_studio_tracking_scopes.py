@@ -45,6 +45,24 @@ class TrackingScopeTests(unittest.TestCase):
             wait_dead(self, server.pid, "the server in the child's scope")
             self.assertEqual(os.listdir(parent), [])
 
+    def test_a_scope_its_child_removes_mid_cleanup_does_not_stop_the_cleanup(self):
+        server = self.sleeper()
+        listing = Path.iterdir
+        with tempfile.TemporaryDirectory() as parent:
+            child = Path(MODULE.scope(parent))
+            MODULE.track(server.pid, parent)
+
+            def iterdir(path):
+                if path == child:
+                    child.rmdir()  # the child finishes between the check and the listing
+                    return listing(path)
+                return iter(sorted(listing(path), key=lambda entry: entry.name.isdigit()))
+
+            with patch.object(Path, "iterdir", iterdir):
+                MODULE.kill_tracked(parent)
+            wait_dead(self, server.pid, "the server listed after the removed scope")
+            self.assertEqual(os.listdir(parent), [])
+
     def test_a_lifecycle_run_under_a_supervisor_kills_only_what_it_started(self):
         supervisor, started = self.sleeper(), self.sleeper()
 

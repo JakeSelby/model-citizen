@@ -1523,13 +1523,36 @@ def _save_run_progress(server: Server, run_id: str, saved: Dict[str, object],
 LINT_CARRY_MAX = 64 * 1024
 
 
+def _lint_tail(supervisor: runs.RunSupervisor, run_id: str, stream: str, cursor: int) -> str:
+    """The unfinished line before `cursor`, from the stored output: the carry of a read ending there."""
+    if not cursor:
+        return ""
+    first = max(0, cursor - LINT_CARRY_MAX)
+    for start in range(first, first + 4):  # the window may open inside a code point
+        try:
+            before = supervisor.read_output(run_id, stream, start, cursor - start)
+            break
+        except runs.RunError:
+            if not first or start == first + 3:
+                raise
+    if before["next_cursor"] != cursor:
+        return ""
+    _head, newline, tail = before["chunk"].rpartition("\n")
+    return tail if newline or not first else ""
+
+
 def _lint_lines(server: Server, run_id: str, request: Dict[str, Any],
                 reads: Dict[str, Dict[str, Any]], terminal: bool) -> Dict[str, str]:
     """Each stream's complete lines for the lint parser. A line split across reads is carried, per
-    stream, to the next read that continues at the same cursors, and flushed at the stream's EOF."""
+    stream, to the next read that continues at the same cursors, and flushed at the stream's EOF.
+    Another reader of the run may have moved or dropped the saved carry; it is then read back."""
     cursors = (request["stdout_cursor"], request["stderr_cursor"])
     saved = server.run_progress.get(run_id)
-    carry = saved["carry"] if saved is not None and saved.get("lint_cursors") == cursors else {}
+    if saved is not None and saved.get("lint_cursors") == cursors:
+        carry = saved["carry"]
+    else:
+        carry = {name: _lint_tail(server.run_supervisor, run_id, name, cursor)
+                 for name, cursor in zip(("stdout", "stderr"), cursors)}
     texts, kept = {}, {}
     for name in ("stdout", "stderr"):
         text = carry.get(name, "") + reads[name]["chunk"]

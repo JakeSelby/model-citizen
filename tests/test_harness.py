@@ -600,6 +600,21 @@ class LintTests(TempHome):
         self.assertIn("primitives/skills/My Skill/SKILL.md:1: broken local link missing.md",
                       harness.lint_staged(root))
 
+    def test_staged_lint_reads_past_a_file_name_that_is_not_text(self):
+        root = self._fixture()
+        subprocess.run(["git", "-C", str(root), "init", "-q"], check=True)
+        skill = root / "primitives" / "skills" / "日本 Skill" / "SKILL.md"
+        skill.parent.mkdir(parents=True)
+        skill.write_text("See [the guide](missing.md).\n")
+        subprocess.run(["git", "-C", str(root), "add", "primitives"], check=True)
+        # Into the index only: not every file system can hold the name.
+        blob = subprocess.run(["git", "-C", str(root), "hash-object", "-w", "--stdin"],
+                              input=b"text\n", capture_output=True, check=True).stdout.strip()
+        subprocess.run(["git", "-C", str(root), "update-index", "-z", "--index-info"],
+                       input=b"100644 " + blob + b"\tdocs/bad-\xff.md\0", check=True)
+        self.assertIn("primitives/skills/日本 Skill/SKILL.md:1: broken local link missing.md",
+                      harness.lint_staged(root))
+
     def test_terms_file_and_maintainer_name_rules(self):
         root = self._fixture()
         (root / "claude" / "bad.md").write_text("Hand this to Ada; ship to Example Corp; see Widgetron docs.\n")

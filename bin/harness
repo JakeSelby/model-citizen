@@ -3429,11 +3429,12 @@ def check_context_cap(root: Path, config: Optional[Dict[str, Any]] = None) -> Li
 
 
 def lint_staged(root: Path) -> List[str]:
-    # NUL-delimited and unquoted, so a path holding a space or a non-ASCII name stays whole.
+    # NUL-delimited and unquoted, so a path holding a space or a non-ASCII name stays whole. Read
+    # as bytes, because a file name need not be valid text.
     out = subprocess.run(["git", "-C", str(root), "diff", "--cached", "--name-only", "-z",
                           "--diff-filter=ACMR"],
-                         capture_output=True, text=True, timeout=10)
-    files = [root / f for f in out.stdout.split("\0")
+                         capture_output=True, timeout=10)
+    files = [root / f for f in map(os.fsdecode, out.stdout.split(b"\0"))
              if f and (root / f).is_file()
              and not any(f.startswith(prefix) for prefix in LINT_SKIP_PREFIXES)]
     return lint_files(root, files)

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
 """Draft listing resolves the registered worktrees a few at a time, not one after another."""
+import json
 import subprocess
 import sys
 import tempfile
@@ -47,8 +48,9 @@ class DraftListingScaleTests(unittest.TestCase):
 
     def test_state_paths_come_back_in_the_order_given(self):
         worktrees = [self.repo] + self.linked
-        self.assertEqual(drafts._state_paths(worktrees), [drafts._state_path(item) for item in worktrees])
-        self.assertEqual(drafts._state_paths(list(reversed(worktrees))),
+        self.assertEqual(list(drafts._state_paths(worktrees)),
+                         [drafts._state_path(item) for item in worktrees])
+        self.assertEqual(list(drafts._state_paths(list(reversed(worktrees)))),
                          [drafts._state_path(item) for item in reversed(worktrees)])
 
     def test_worktrees_are_resolved_at_the_same_time(self):
@@ -65,7 +67,7 @@ class DraftListingScaleTests(unittest.TestCase):
             return real(worktree)
 
         with mock.patch.object(drafts, "_state_path", waiting), mock.patch.object(drafts, "SCAN_WORKERS", 2):
-            resolved = drafts._state_paths(worktrees[:4])
+            resolved = list(drafts._state_paths(worktrees[:4]))
         self.assertFalse(overlap.broken)
         self.assertEqual(resolved, [real(item) for item in worktrees[:4]])
 
@@ -77,14 +79,25 @@ class DraftListingScaleTests(unittest.TestCase):
     def test_a_single_worktree_starts_no_thread(self):
         with mock.patch.object(drafts.concurrent.futures, "ThreadPoolExecutor",
                                side_effect=AssertionError("no pool for one worktree")):
-            self.assertEqual(drafts._state_paths([self.repo]), [drafts._state_path(self.repo)])
-            self.assertEqual(drafts._state_paths([]), [])
+            self.assertEqual(list(drafts._state_paths([self.repo])), [drafts._state_path(self.repo)])
+            self.assertEqual(list(drafts._state_paths([])), [])
 
     def test_a_checkout_git_refuses_still_fails_the_scan(self):
         (self.linked[1] / ".git").write_text("gitdir: " + str(self.root / "missing") + "\n", encoding="utf-8")
         self.add_state(self.linked[3])
         with self.assertRaises(drafts.DraftError) as raised:
             list(drafts._draft_worktrees(self.repo))
+        self.assertEqual(raised.exception.code, "git-failed")
+
+    def test_a_draft_listed_before_a_broken_checkout_is_still_found(self):
+        self.add_state(self.linked[0])
+        state = drafts._admin_dir(self.linked[0]) / drafts.STATE_DIR / "state.json"
+        state.write_text(json.dumps({"schema_version": drafts.SCHEMA_VERSION, "name": "good"}),
+                         encoding="utf-8")
+        (self.linked[1] / ".git").write_text("gitdir: " + str(self.root / "missing") + "\n", encoding="utf-8")
+        self.assertEqual(drafts.find(self.repo, "good")[0], self.linked[0])
+        with self.assertRaises(drafts.DraftError) as raised:
+            drafts.find(self.repo, "absent")
         self.assertEqual(raised.exception.code, "git-failed")
 
     def test_the_first_failure_in_listing_order_is_the_one_raised(self):
@@ -97,7 +110,7 @@ class DraftListingScaleTests(unittest.TestCase):
 
         with mock.patch.object(drafts, "_state_path", failing):
             with self.assertRaises(drafts.DraftError) as raised:
-                drafts._state_paths(worktrees)
+                list(drafts._state_paths(worktrees))
         self.assertEqual(str(raised.exception), self.linked[1].name)
 
     def test_the_scan_opens_no_file_itself(self):

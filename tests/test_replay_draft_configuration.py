@@ -417,6 +417,17 @@ class ReviewRoundTests(unittest.TestCase):
             got, out = self.main(["check-config", "--tag", head, "--harness-config", write(tmp, {}, "e.json")])
             self.assertEqual((got, json.loads(out)["code"]), (0, None))
 
+    replay = CommandTests.replay
+
+    def test_the_replay_names_the_file_it_could_not_read_and_why(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = str(Path(tmp) / "missing.json")
+            with self.assertRaises(SystemExit) as caught:
+                self.replay("--harness-config", missing)
+        # The interpreter prints `code` on exit, not `str` of the exception.
+        for part in (ARMS.CONFIG_INVALID, "--harness-config", missing, "No such file"):
+            self.assertIn(part, caught.exception.code)
+
     def test_snapshot_config_answers_the_other_inputs_when_one_file_is_missing(self):
         head = BENCH._git_required(REPO, "rev-parse", "HEAD").stdout.strip()
         with tempfile.TemporaryDirectory() as tmp:

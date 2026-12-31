@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """The transcript index on malformed content, unreadable files, same-second turns and warms."""
 import datetime as dt
+import json
 import sys
 import threading
 import unittest
@@ -56,6 +57,20 @@ class RobustnessTests(unittest.TestCase):
         self.assertEqual([t["calls"] for t in found["turns"]], [1, 1])
         self.assertNotIn("_at", found["calls"][0])
         self.assertEqual(found["calls"][0]["ts"], at_ms(0)[:-5] + "Z")
+
+    def test_an_index_cached_before_the_turn_correction_is_built_again(self):
+        entries = [prompt(0), reply(0, "m1"), prompt(0), reply(0, "m2")]
+        for entry, ms in zip(entries, (100, 200, 300, 400)):
+            entry["timestamp"] = at_ms(ms)
+        self.files.write("s1", entries)
+        with mock.patch.object(transcripts, "CACHE_VERSION", 1):
+            self.sessions()
+        cached, = transcripts.cache_dir(self.home.root).glob("*.json")
+        data = json.loads(cached.read_text(encoding="utf-8"))
+        for call in data["session"]["calls"]:
+            call["turn"] = 1  # what version 1 stored for this transcript
+        cached.write_text(json.dumps(data), encoding="utf-8")
+        self.assertEqual([c["turn"] for c in self.sessions()[0]["calls"]], [0, 1])
 
 
 class WarmQueueTests(unittest.TestCase):

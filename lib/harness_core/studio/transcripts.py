@@ -41,7 +41,7 @@ from . import periods
 
 CONTEXT_WARN = 160000
 CONTEXT_LIMIT = 400000
-CACHE_VERSION = 1
+CACHE_VERSION = 2  # raise it whenever `build` answers differently for the same transcript
 # The opening of `RESET_LINE` in `policy/hooks/harness-session.py`; a test keeps the two in step.
 RESET_MARK = "[harness: Your context was reset automatically"
 SYNTHETIC = "<synthetic>"

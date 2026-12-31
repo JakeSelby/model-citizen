@@ -113,7 +113,11 @@ def kill_tracked(directory):
     """
     if not directory or not Path(directory).is_dir():
         return
-    for entry in Path(directory).iterdir():
+    try:
+        entries = list(Path(directory).iterdir())
+    except FileNotFoundError:  # a child that is still running removed its own scope
+        return
+    for entry in entries:
         if entry.is_dir() and not entry.is_symlink():
             kill_tracked(entry)
             try:

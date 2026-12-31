@@ -183,6 +183,13 @@ def _inside(base: Path, path: Path) -> bool:
         return False
 
 
+def _over_fork_limit(path: Path) -> bool:
+    try:
+        return path.stat().st_size > MAX_FORK_FILE_BYTES
+    except OSError:  # removed since it was found, so there is nothing to fork
+        return True
+
+
 def module_files(primitives: Path, kind: str, name: str) -> Optional[Dict[str, Path]]:
     """The regular files one forkable module is made of, keyed by path inside the module.
 
@@ -194,7 +201,7 @@ def module_files(primitives: Path, kind: str, name: str) -> Optional[Dict[str, P
     if kind == "rules":
         path = primitives / "rules" / (name + ".md")
         if (not path.is_file() or path.is_symlink() or not _inside(primitives, path)
-                or path.stat().st_size > MAX_FORK_FILE_BYTES):
+                or _over_fork_limit(path)):
             return None
         return {name + ".md": path}
     directory = primitives / "skills" / name
@@ -207,7 +214,7 @@ def module_files(primitives: Path, kind: str, name: str) -> Optional[Dict[str, P
             return None
         if path.is_dir():
             continue
-        if not path.is_file() or path.stat().st_size > MAX_FORK_FILE_BYTES:
+        if not path.is_file() or _over_fork_limit(path):
             return None
         found[path.relative_to(directory).as_posix()] = path
         if len(found) > MAX_FORK_FILES:

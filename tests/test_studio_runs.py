@@ -559,6 +559,27 @@ class StudioRunTests(unittest.TestCase):
         with self.assertRaisesRegex(runs.RunError, "UTF-8 boundary"):
             supervisor.read_output(created["run_id"], "stdout", cursor=2, limit=2)
 
+    def finished_run_writing(self, literal):
+        """A finished run whose stdout is the bytes `literal` spells."""
+        self.write_catalog([self.suite(
+            script="import sys; sys.stdout.buffer.write(%s); sys.stdout.flush()" % literal)])
+        supervisor = self.supervisor()
+        created = self.start(supervisor)
+        wait_for(lambda: supervisor.show(created["run_id"]),
+                 lambda item: item["status"] in runs.TERMINAL)
+        return supervisor, created["run_id"]
+
+    def test_a_cursor_before_a_stray_continuation_byte_is_a_boundary(self):
+        supervisor, run_id = self.finished_run_writing(r"b'A\x80B'")
+        read = supervisor.read_output(run_id, "stdout", cursor=1)
+        self.assertEqual((read["chunk"], read["next_cursor"], read["eof"]), ("\ufffdB", 3, True))
+
+    def test_a_cursor_inside_an_unfinished_sequence_is_refused(self):
+        supervisor, run_id = self.finished_run_writing(r"b'A\xe2\x82'")
+        self.assertEqual(supervisor.read_output(run_id, "stdout", cursor=1)["next_cursor"], 3)
+        with self.assertRaisesRegex(runs.RunError, "UTF-8 boundary"):
+            supervisor.read_output(run_id, "stdout", cursor=2)
+
     def test_cli_list_and_validation_share_the_core_json_contract(self):
         self.write_catalog([])
         self.assertEqual(self.cli_json(["runs", "list"]), [])
