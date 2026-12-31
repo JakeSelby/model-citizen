@@ -28,6 +28,7 @@ import { version } from "../package.json";
 import { saveColorScheme, savedSchemeRead, type ColorScheme } from "./preferences";
 import { LiveUpdateControls, LiveUpdatesProvider } from "./live/LiveUpdates";
 import { EvalsPage } from "./evals/EvalsPage";
+import { useHeaderHeight } from "./shell/headerHeight";
 import { StudioNav } from "./shell/StudioNav";
 import { RoutinesPage } from "./routines/RoutinesPage";
 import { StancesPage } from "./pages/harness/StancesPage";
@@ -46,6 +47,8 @@ function StudioFrame() {
   const command = pageCommand(location.pathname);
   const { colorScheme, setColorScheme } = useMantineColorScheme();
   const [themeReady, setThemeReady] = useState(false);
+  const header = useRef<HTMLElement>(null);
+  useHeaderHeight(header);
   useChangesLiveRefresh();
 
   function skipNavigation(event: MouseEvent<HTMLAnchorElement>) {
@@ -92,7 +95,7 @@ function StudioFrame() {
       <AppShell.Navbar aria-label="Studio" className="studio-navbar">
         <StudioNav />
       </AppShell.Navbar>
-      <AppShell.Header className="studio-header">
+      <AppShell.Header className="studio-header" ref={header}>
         <div className="header-title">
           <Text className="header-page" component="span">{title}</Text>
           <Text className="header-context" component="span">

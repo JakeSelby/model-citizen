@@ -142,6 +142,12 @@ PHONE = 320
 WIDE_PHONE = 390
 DESKTOP = 1280
 WIDTHS = (PHONE, WIDE_PHONE, DESKTOP)
+# A width where the pinned header wraps to a second line, and the narrowest one that pins it.
+WRAPPED_HEADER = 900
+NARROWEST_PINNED = 768
+HEIGHT = 800
+# A laptop window with the browser's own bars open: the Harness pages scroll before their tabs.
+SHORT_HEIGHT = 640
 
 # The controls a Tab walk must reach: one stop per radio group, since Tab enters a group once and
 # the arrows move within it. Each is marked so the walk can say which control it never reached.
@@ -156,6 +162,20 @@ MARK_EXPECTED = """
     .filter(node => node.type !== 'radio' || !groups.has(node.name) && groups.add(node.name));
   nodes.forEach(node => { node.dataset.a11yExpected = node.type === 'radio' ? 'radio:' + node.name : '1'; });
   return nodes.length;
+})()
+"""
+
+# Focuses the control before the selected tab, then scrolls that tab wholly under the pinned header.
+PLACE_TAB_UNDER_HEADER = """
+(() => {
+  const tab = document.querySelector('.harness-tabs [role=tab][aria-selected=true]');
+  const stops = [...document.querySelectorAll('[data-a11y-expected]')];
+  const header = document.querySelector('.studio-header');
+  stops[stops.indexOf(tab) - 1].focus({ preventScroll: true });
+  window.scrollTo(0, scrollY + tab.getBoundingClientRect().bottom - header.getBoundingClientRect().height + 1);
+  return JSON.stringify({ tabBottom: tab.getBoundingClientRect().bottom,
+    headerBottom: header.getBoundingClientRect().bottom, position: getComputedStyle(header).position,
+    token: parseFloat(getComputedStyle(header).getPropertyValue('--studio-header-height')) });
 })()
 """
 
@@ -339,7 +359,7 @@ class StudioAccessibilityBrowserTests(unittest.TestCase):
         self.devtools.call("Page.addScriptToEvaluateOnNewDocument", {"source": TRACK_READS})
 
     # Driving.
-    def _open(self, width: int, scheme: str) -> None:
+    def _open(self, width: int, scheme: str, height: int = HEIGHT) -> None:
         name, value = self.cookie.split("=", 1)
         self.devtools.call("Network.enable")
         self.devtools.call("Page.enable")
@@ -350,7 +370,7 @@ class StudioAccessibilityBrowserTests(unittest.TestCase):
         # The old page goes before the resize: relaying out a populated Evals page at a new width can
         # hold the renderer, and so the DevTools answer, for longer than the socket's hang guard.
         self.devtools.call("Page.navigate", {"url": "about:blank"})
-        self._viewport(width, scheme)
+        self._viewport(width, scheme, height)
         self.devtools.call("Page.navigate", {"url": self.started["url"] + "#/"})
         self.devtools.call("Page.bringToFront")
         self._wait_for_shell()
@@ -359,13 +379,13 @@ class StudioAccessibilityBrowserTests(unittest.TestCase):
         self._wait("document.documentElement.dataset.mantineColorScheme === %s" % json.dumps(scheme),
                    "the shell did not switch to the %s scheme" % scheme)
 
-    def _viewport(self, width: int, scheme: str) -> None:
+    def _viewport(self, width: int, scheme: str, height: int = HEIGHT) -> None:
         self.devtools.call("Emulation.setEmulatedMedia", {"features": [
             {"name": "prefers-color-scheme", "value": scheme},
             {"name": "prefers-reduced-motion", "value": "reduce"},
         ]})
         self.devtools.call("Emulation.setDeviceMetricsOverride", {
-            "width": width, "height": 800, "deviceScaleFactor": 1, "mobile": width < 600,
+            "width": width, "height": height, "deviceScaleFactor": 1, "mobile": width < 600,
         })
 
     def _wait(self, expression: str, message: str, seconds: float = 20.0) -> Any:
@@ -1011,6 +1031,36 @@ class StudioAccessibilityBrowserTests(unittest.TestCase):
                 self._visit(route, scheme)
                 failures.extend(self._tab_walk("%s @%dpx %s" % (route, width, scheme)))
         self._report(failures)
+
+    def test_focus_that_scrolls_the_page_up_stops_below_the_pinned_header_in_a_short_window(self):
+        # Tab leaves the last control of the page scrolled down and reaches one above it, so the
+        # page scrolls up to it: it must stop below the header, not at the top of the window.
+        # At the narrower widths the header wraps and grows past the height its token gives it.
+        route = "/harness/rules"
+        failures: List[str] = []
+        for width, wraps in ((DESKTOP, False), (WRAPPED_HEADER, True), (NARROWEST_PINNED, True)):
+            label = "%s @%dx%d dark" % (route, width, SHORT_HEIGHT)
+            self._open(width, "dark", SHORT_HEIGHT)
+            self._visit(route, "dark")
+            failures.extend(self._tab_walk(label))
+            self.assertEqual(self.devtools.evaluate("innerHeight"), SHORT_HEIGHT)
+            self.assertTrue(self.devtools.evaluate("document.documentElement.scrollHeight > innerHeight"),
+                            "%s fits the window, so no focus move scrolls it" % label)
+            # Where the walk leaves the page depends on the platform's scrollbars and fonts, so the
+            # selected tab is also put under the header, on the control before it, and reached by Tab.
+            self.devtools.evaluate(MARK_EXPECTED)
+            placed = json.loads(self.devtools.evaluate(PLACE_TAB_UNDER_HEADER))
+            self.assertIn(placed["position"], ("sticky", "fixed"), label)
+            self.assertEqual(placed["headerBottom"] > placed["token"], wraps, "%s: %r" % (label, placed))
+            self.assertLessEqual(placed["tabBottom"], placed["headerBottom"], "%s: %r" % (label, placed))
+            self._press_tab()
+            time.sleep(0.05)
+            state = json.loads(self.devtools.evaluate(FOCUS_STATE))
+            self.assertIn("-tab-", state["node"] or "", label)
+            if state["obscured"]:
+                failures.append("%s [focus-not-obscured] %s under %s" % (label, state["node"], state["cover"]))
+        self._report(failures)
+
 
 if __name__ == "__main__":
     unittest.main()

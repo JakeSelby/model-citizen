@@ -8,6 +8,10 @@
 
 * { box-sizing: border-box; }
 
+/* The header stays pinned over the page, so a control scrolled up to on focus stops below it. The
+   shell measures the header (shell/headerHeight.ts); its token holds until then. */
+html { scroll-padding-top: var(--studio-header-measured-height, var(--studio-header-height)); }
+
 /* Focus moved by Tab stops clear of Configure's sticky save bar, which wraps to about 200 px tall
    on a phone. */
 html:has(.save-bar) { scroll-padding-bottom: 8rem; }

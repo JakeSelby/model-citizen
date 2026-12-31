@@ -117,7 +117,9 @@ test("reduced motion jumps instead of animating, and a missing panel moves nothi
 
 test("the run panel starts below the fixed header when revealed", () => {
   const css = readFileSync(new URL("../src/experiments/experiments.css", import.meta.url), "utf8");
-  assert.match(css, /\.reveal-target \{ scroll-margin-top: calc\(var\(--studio-header-height\) \+ var\(--studio-space-4\)\); \}/);
+  const shell = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
+  assert.match(shell, /^html \{ scroll-padding-top: var\(--studio-header-measured-height, var\(--studio-header-height\)\); \}/m);
+  assert.match(css, /\.reveal-target \{ scroll-margin-top: var\(--studio-space-4\); \}/);
 });
 
 const REPLAY_ID = "0123abcd-4567-89ab-cdef-0123456789ab";
