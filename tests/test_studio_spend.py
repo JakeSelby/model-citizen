@@ -35,6 +35,11 @@ def fixture_as_of():
     return min(models[name]["as_of"] for name in ("claude-opus-5", "claude-sonnet-5"))
 
 
+# `citizen --version` on the machines the one-second budget was set on: 0.18 s on the current
+# Python and 0.27 s on the 3.9 floor.
+REFERENCE_START_SECONDS = 0.3
+
+
 def write_year(path):
     """A year of sessions, 20 a day with one subagent each: 14,600 ledger rows."""
     now = time.time()
@@ -159,9 +164,21 @@ class SpendReportTests(unittest.TestCase):
 
         Best of three, so one scheduling stall on a loaded machine is not read as the report.
         The route test below adds the HTTP path under a looser ceiling.
+
+        The second is a second on a machine that starts the CLI in `REFERENCE_START_SECONDS` or
+        less. The report is one `citizen usage` child, and starting it is most of the wait; a
+        machine that starts it slower gets the budget scaled by how much slower, so a slow
+        runner is not read as a slow report while a report that grew still fails everywhere.
         """
         write_year(self.home / "year.jsonl")
         install_ledger(self.home, self.home / "year.jsonl")
+        starts = []
+        for _ in range(3):
+            started = time.monotonic()
+            subprocess.run([sys.executable, str(ROOT / "bin" / "harness"), "--version"],
+                           check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            starts.append(time.monotonic() - started)
+        budget = 1.0 * max(1.0, min(starts) / REFERENCE_START_SECONDS)
         for by in ("day", "session"):
             elapsed = []
             for _ in range(3):
@@ -170,7 +187,7 @@ class SpendReportTests(unittest.TestCase):
                 elapsed.append(time.monotonic() - started)
             with self.subTest(by=by):
                 self.assertEqual(payload["ledger"]["totals"]["runs"], 365 * 20)
-                self.assertLess(min(elapsed), 1.0, elapsed)
+                self.assertLess(min(elapsed), budget, (elapsed, starts))
 
     def test_an_empty_ledger_answers_with_empty_groups(self):
         (self.home / ".local" / "state" / "agent-harness" / "usage.jsonl").unlink()
