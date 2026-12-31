@@ -608,6 +608,7 @@ development_status:
   ah-b195-a-paid-run-that-ends-with-no-readable-spend: ready-for-dev
   ah-b213-a-paid-native-acceptance-launch-can-run-a: ready-for-dev
   ah-b214-an-orphaned-run-loses-its-capacity-reservation: ready-for-dev
+  ah-b215-a-start-error-raised-after-the-run-is-persisted: ready-for-dev
   ah-c001-refactor-rules-cap-always-loaded-context-at-200: done
   ah-c002-docs-positioning-line-comparison-rows-and: done
   ah-c003-docs-no-prerequisites-no-platform-statement-and: done

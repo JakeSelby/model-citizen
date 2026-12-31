@@ -1406,6 +1406,10 @@ class RunSupervisor:
               estimate_ceiling_usd: Any = None,
               expected_argv: Optional[Sequence[str]] = None,
               expected_cases: Optional[Sequence[str]] = None) -> Dict[str, Any]:
+        """Queue a run and return its public record.
+
+        An error raised once the run exists carries the run's id as `run_id`, so a caller can
+        bind to the run instead of treating the error as a refusal; an earlier error has none."""
         suite, argv, cases = self._start_request(suite_id, parameters, target_kind, target_ref,
                                                  case_identities, expected_argv, expected_cases)
         if (suite.cost_class != "spends_usage"
@@ -1512,9 +1516,9 @@ class RunSupervisor:
                 reserved = False
                 self._admit_locked()
                 return self._public(self._read(run_id))
-        finally:
+        except BaseException as exc:
+            committed = persisted
             if not persisted:
-                committed = False
                 if reserved:
                     with self.lock():
                         # The authority ledger is the commit point: once it names the run,
@@ -1527,6 +1531,9 @@ class RunSupervisor:
                 if not committed:
                     shutil.rmtree(str(target_directory), ignore_errors=True)
                     shutil.rmtree(str(run_directory), ignore_errors=True)
+            if committed:
+                setattr(exc, "run_id", run_id)
+            raise
 
     def spend_preview(self, suite_id: str, parameters: Mapping[str, str], target_kind: str,
                       target_ref: str, max_budget_usd: Any, spend_cap_usd: Any,
