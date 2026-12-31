@@ -5,7 +5,7 @@ import { CommandChip, StatusBadge } from "../components/StudioKit";
 import { EngineMessage } from "../configure/EngineMessage";
 import { previewRollback, rollBack } from "./api";
 import {
-  noticeHeadline, noticeTone, restoredChanges, rollbackBlocker, rollbackNotice, shownValue,
+  noticeHeadline, noticeTone, restoredChanges, rollbackBlocker, rollbackLanded, rollbackNotice, shownValue,
   type RollbackNotice, type RollbackPreview,
 } from "./rollbackModel";
 
@@ -154,9 +154,9 @@ export function RollbackPanel({ applyId, onChanged, onResult }: Props) {
     try {
       const outcome = await rollBack(applyId, confirmation);
       setConfirmation("");
-      if (outcome.status === "rolled-back") setPreview(null);
+      if (rollbackLanded(outcome)) setPreview(null);
       finish(rollbackNotice(applyId, draft, outcome));
-      if (outcome.status === "rolled-back") onChanged?.();
+      if (rollbackLanded(outcome)) onChanged?.();
     } catch (reason) {
       finish(rollbackNotice(applyId, draft, null, reason instanceof Error ? reason.message : ""));
     } finally {

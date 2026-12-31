@@ -195,7 +195,7 @@ def _abandoned_holds(home: Path, target: Mapping[str, Any], entry: Mapping[str, 
         path = str(item.get("path"))
         if path not in target_files and not registered:
             continue
-        live, _mode = draft_apply._live_file(draft_apply._contained(dest, path), path)
+        live, mode = draft_apply._live_file(draft_apply._contained(dest, path), path)
         digest = draft_apply._digest(live)
         if digest != item.get("applied_sha256") or digest is None:
             continue
@@ -203,8 +203,11 @@ def _abandoned_holds(home: Path, target: Mapping[str, Any], entry: Mapping[str, 
             held.append("%s (in the personal root this rollback un-registers; move it out or "
                         "delete it)" % (dest / path))
         elif digest != draft_apply._digest(draft_apply._decoded(target_files[path].get("prior"))):
-            held.append("%s (put back the content %s wrote%s)" % (
-                dest / path, _label(target),
+            held.append("%s (%sput back the content %s wrote%s)" % (
+                dest / path,
+                "its permissions changed since the apply; "
+                if draft_apply.mode_changed(item, live, mode) else "",
+                _label(target),
                 ", or delete it" if target_files[path].get("action") == "delete" else ""))
     return held
 
@@ -327,8 +330,14 @@ def _restore_plan(home: Path, target: Mapping[str, Any]) -> Dict[str, Any]:
         row = {"path": str(item["path"]), "current": live, "current_mode": mode,
                "prior": prior_bytes, "prior_mode": item.get("prior_mode") or 0o644,
                "restored_sha256": draft_apply._digest(prior_bytes)}
-        if draft_apply._digest(live) == draft_apply._digest(prior_bytes):
+        if draft_apply.restores_mode(item, live, mode):
+            row["action"] = "write"  # a mode-only apply: put the prior mode back
+        elif draft_apply._digest(live) == draft_apply._digest(prior_bytes) and not (
+                draft_apply.mode_changed(item, live, mode) and mode != item.get("prior_mode")):
             row["action"] = "none"
+        elif draft_apply.mode_changed(item, live, mode):
+            conflicts.append("%s (its permissions changed since the apply)" % target_path)
+            row["action"] = "conflict"
         elif draft_apply._digest(live) == item.get("applied_sha256"):
             row["action"] = "delete" if prior_bytes is None else "write"
         else:
@@ -479,7 +488,8 @@ def rollback(apply_id: str, operations: draft_apply.Operations, draft: str = "",
 def _outcome(status: str, code: str, message: str, public: Mapping[str, Any], **extra: Any) -> Dict[str, Any]:
     result = draft_apply._result(status, code, message, **extra)
     result["applied"] = False
-    result["review"] = dict(public, nothing_changed=status != "rolled-back")
+    # An `unrecorded` rollback restored everything; only its journal row is missing.
+    result["review"] = dict(public, nothing_changed=status not in ("rolled-back", "unrecorded"))
     return result
 
 
@@ -564,7 +574,9 @@ def _execute(home: Path, target: Mapping[str, Any], plan: Dict[str, Any], public
                      "applied": row["restored"]} for row in restoring],
             files=[{"path": row["path"], "action": row["action"],
                     "prior": draft_apply._encoded(row["current"]), "prior_mode": row["current_mode"],
-                    "applied_sha256": row["restored_sha256"]} for row in files],
+                    "applied_sha256": row["restored_sha256"],
+                    "applied_mode": row["prior_mode"] if row["action"] == "write" else None}
+                   for row in files],
             created=created))
     except OSError as exc:
         return _outcome("refused", "journal-unavailable",
@@ -632,14 +644,20 @@ def _execute(home: Path, target: Mapping[str, Any], plan: Dict[str, Any], public
         doctor = draft_apply._doctor(operations.doctor())
     except (Exception, SystemExit):
         doctor = {"status": "unavailable", "checks": []}
-    note = draft_apply._journal_outcome(home, dict(identity, ts=draft_apply._now(), phase="completed",
-                                                   doctor=doctor["status"]))
+    try:
+        draft_apply._journal(home, dict(identity, ts=draft_apply._now(), phase="completed",
+                                        doctor=doctor["status"]))
+    except OSError as exc:
+        message = draft_apply.unrecorded_message("rollback of " + _label(target)[len("the "):], exc)
+        _record(operations, identity, names, "unrecorded", message)
+        return _outcome("unrecorded", "journal-unavailable", message, public, apply_id=rollback_id,
+                        doctor=doctor, restored=True, log=log[-draft_apply.MAX_LOG_LINES:])
     _record(operations, identity, names, "completed",
             "Rolled back %s; its configuration keys and files hold their prior values again."
             % _label(target))
     return _outcome("rolled-back", "", (
         "Rolled back %s; sync and the doctor checks ran. Roll this rollback back with `%s`"
-        % (_label(target), command(rollback_id, str(intent.get("draft") or "")))) + note,
+        % (_label(target), command(rollback_id, str(intent.get("draft") or "")))),
         public, apply_id=rollback_id, doctor=doctor, restored=True,
         log=log[-draft_apply.MAX_LOG_LINES:])
 

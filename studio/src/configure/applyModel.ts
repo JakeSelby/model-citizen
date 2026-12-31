@@ -26,7 +26,7 @@ export type ApplyReview = {
     branch: { name: string; revision: string; commands: string[] };
   } | null;
   interrupted: {
-    apply_id: string; draft: string; started: string; recover_command: string; abandon_command: string;
+    apply_id: string; draft: string; revision: string; started: string; recover_command: string; abandon_command: string;
     kind?: "apply" | "rollback";
   } | null;
   refusals: ApplyRefusal[];
@@ -39,7 +39,7 @@ export type DoctorCheck = { id: string; status: "attention" | "informational"; m
 
 export type ApplyResult = {
   schema_version: number;
-  status: "applied" | "refused" | "failed" | "recovered" | "abandoned";
+  status: "applied" | "refused" | "failed" | "recovered" | "abandoned" | "unrecorded";
   applied: boolean;
   error_code: string;
   message: string;
@@ -98,6 +98,9 @@ export function resultHeadline(result: ApplyResult): string {
     return "The interrupted rollback was abandoned. What it wrote was kept.";
   }
   if (result.status === "abandoned") return "The interrupted apply was abandoned. Its changes were kept.";
+  if (result.status === "unrecorded") {
+    return "Applied, but the apply journal could not record it. Run citizen draft recover --complete once it can.";
+  }
   if (result.applied) return result.doctor.status === "attention"
     ? "Applied. The doctor checks need attention."
     : "Applied. The doctor checks ran.";
@@ -122,9 +125,22 @@ export function outcomeAction(changed: boolean, started: number, current: number
   return { refreshOverview: changed, show: started === current };
 }
 
-/** Whether a result changed the live harness: an apply, or a recovery that restored and synced. */
+/**
+ * Whether a result changed the live harness: an apply, a recovery that restored and synced, or an
+ * apply whose writes landed but whose journal row did not (`unrecorded`).
+ */
 export function changedLive(result: Pick<ApplyResult, "status">): boolean {
-  return result.status === "applied" || result.status === "recovered";
+  return result.status === "applied" || result.status === "recovered" || result.status === "unrecorded";
+}
+
+export type RecoverRequest = { action: "restore" | "abandon"; confirm: string; apply_id: string; revision: string };
+
+/**
+ * The recover request for the interrupted apply on screen: its draft's name typed back, and its
+ * apply id and revision, so the server refuses a different one opened since (`recovery-changed`).
+ */
+export function recoverRequest(action: RecoverRequest["action"], interrupted: NonNullable<ApplyReview["interrupted"]>): RecoverRequest {
+  return { action, confirm: interrupted.draft, apply_id: interrupted.apply_id, revision: interrupted.revision };
 }
 
 /** Recover needs an interrupted apply on screen and its draft's name typed back. */

@@ -6,7 +6,7 @@ import { applyDraft, recoverApply, reviewDraftApply } from "./api";
 import { EngineMessage } from "./EngineMessage";
 import {
   applyBlocker, budgetDelta, canApply, canRecover, changedLive, coreFiles, outcomeAction, personalFiles,
-  resultHeadline, shown,
+  recoverRequest, resultHeadline, shown,
   type ApplyResult, type ApplyReview,
 } from "./applyModel";
 
@@ -77,6 +77,7 @@ export function ApplyReviewDetails({ review }: { review: ApplyReview }) {
  */
 export function ApplyOutcome({ result }: { result: ApplyResult }) {
   const color = result.applied ? (result.doctor.status === "attention" ? "yellow" : "green")
+    : result.status === "unrecorded" ? "yellow"
     : changedLive(result) || result.status === "abandoned" ? "blue" : "red";
   return (
     <Alert color={color} role="group" title={resultHeadline(result)}>
@@ -228,12 +229,13 @@ export function DraftApply({ draft, revision, onApplied }: Props) {
   }
 
   async function runRecover(action: "restore" | "abandon") {
-    const confirm = review?.interrupted?.draft ?? "";
+    const interrupted = review?.interrupted;
+    if (!interrupted) return;
     const current = generation.current;
     setBusy("applying");
     setMessage(action === "restore" ? "Restoring the interrupted apply under the sync lock…" : "Abandoning the interrupted apply…");
     try {
-      const outcome = await recoverApply(action, confirm);
+      const outcome = await recoverApply(recoverRequest(action, interrupted));
       const next = outcomeAction(changedLive(outcome), current, generation.current);
       if (next.refreshOverview) onApplied?.();
       if (!next.show) return;

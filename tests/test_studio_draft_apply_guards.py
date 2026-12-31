@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Apply's guards on synthetic state: permission bits in the root plan, a recheck at the write
-boundary, a config simulation that does not complete, and a recovery that keeps other edits."""
+boundary, a config simulation that does not complete, a recovery that keeps other edits, and the
+applied mode each intent row records."""
 from __future__ import annotations
 
 import json
@@ -163,6 +164,77 @@ class RecoveryKeepsOtherEditsTests(Base):
         result = draft_apply._recover(self.home, intent, self.operations(), [])
         self.assertEqual(result["status"], "recovered", result["message"])
         self.assertEqual(self.config.read_bytes(), prior)
+
+
+class AppliedModeTests(Base):
+    """`applied_mode` on each intent file row, and the check recovery makes with it."""
+
+    def journal_rows(self):
+        return [json.loads(line) for line in
+                draft_apply.journal_path(self.home).read_text(encoding="utf-8").splitlines()]
+
+    def test_the_intent_row_carries_the_mode_that_was_written(self):
+        self.config.write_bytes(b"{}\n")
+        (self.dest / "rules").mkdir(parents=True)
+        (self.dest / "rules" / "gone.md").write_bytes(b"old\n")
+        operations = [
+            {"path": "rules/run.sh", "draft_path": "x", "action": "write", "content": b"run\n",
+             "prior": None, "prior_mode": 0, "executable": True},
+            {"path": "rules/a.md", "draft_path": "y", "action": "write", "content": b"a\n",
+             "prior": None, "prior_mode": 0, "executable": False},
+            {"path": "rules/gone.md", "draft_path": "z", "action": "delete", "content": None,
+             "prior": b"old\n", "prior_mode": 0o644, "executable": False},
+        ]
+        planned = {"_dest": self.dest, "_operations": operations, "_config_commands": [],
+                   "files": [], "config": []}
+        state = {"name": "d", "draft_id": "i", "revision": "r", "base_revision": "b"}
+        result = draft_apply._execute(self.home, state, planned, self.operations(), "citizen", [])
+        self.assertEqual(result["status"], "applied", result["message"])
+        intent = [row for row in self.journal_rows() if row["phase"] == "intent"][0]
+        self.assertEqual({row["path"]: row["applied_mode"] for row in intent["files"]},
+                         {"rules/run.sh": 0o755, "rules/a.md": 0o644, "rules/gone.md": None})
+        self.assertEqual((self.dest / "rules" / "run.sh").stat().st_mode & 0o777, 0o755)
+
+    def interrupted(self, mode, **row):
+        path = self.dest / "rules" / "tool.md"
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"new\n")
+        path.chmod(mode)
+        item = {"path": "rules/tool.md", "action": "write", "prior": draft_apply._encoded(b"old\n"),
+                "prior_mode": 0o644, "applied_sha256": draft_apply._digest(b"new\n")}
+        item.update(row)
+        intent = {"apply_id": "c" * 32, "phase": "intent", "draft": "d", "revision": "r",
+                  "destination": str(self.dest), "prior_config": None, "prior_mode": 0o600,
+                  "attention": [], "config": [], "created": [], "files": [item]}
+        return path, draft_apply._recover(self.home, intent, self.operations(), [])
+
+    def test_a_chmod_after_the_apply_is_a_recovery_conflict(self):
+        path, result = self.interrupted(0o755, applied_mode=0o644)
+        self.assertEqual((result["status"], result["error_code"]),
+                         ("refused", "interrupted-apply-conflict"))
+        self.assertIn("its permissions changed since the apply", result["message"])
+        self.assertEqual((path.read_bytes(), path.stat().st_mode & 0o777), (b"new\n", 0o755))
+
+    def test_a_row_without_the_mode_restores_as_before(self):
+        path, result = self.interrupted(0o755)
+        self.assertEqual(result["status"], "recovered", result["message"])
+        self.assertEqual((path.read_bytes(), path.stat().st_mode & 0o777), (b"old\n", 0o644))
+
+    def test_a_mode_only_write_interrupted_before_it_ran_still_recovers(self):
+        path = self.dest / "rules" / "tool.md"
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"same\n")
+        path.chmod(0o644)
+        digest = draft_apply._digest(b"same\n")
+        intent = {"apply_id": "d" * 32, "phase": "intent", "draft": "d", "revision": "r",
+                  "destination": str(self.dest), "prior_config": None, "prior_mode": 0o600,
+                  "attention": [], "config": [], "created": [],
+                  "files": [{"path": "rules/tool.md", "action": "write",
+                             "prior": draft_apply._encoded(b"same\n"), "prior_mode": 0o644,
+                             "applied_sha256": digest, "applied_mode": 0o755}]}
+        result = draft_apply._recover(self.home, intent, self.operations(), [])
+        self.assertEqual(result["status"], "recovered", result["message"])
+        self.assertEqual(path.stat().st_mode & 0o777, 0o644)
 
 
 if __name__ == "__main__":

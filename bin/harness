@@ -23,8 +23,10 @@ guidance, and reports drift. Python 3.9+ with a bundled style-preserving TOML pa
     citizen intent  claim PATH... | release | check [PATH...] | list [--all] | sweep
     citizen intent  merge [clean|conflicted] [--base REF]
     citizen draft create NAME [--base installed|TAG] [--source PAGE] [--json]
-    citizen draft list|diff|rebase|discard [NAME] [--json]
+    citizen draft list|diff|discard [NAME] [--json]
+    citizen draft rebase NAME [--continue | --abort] [--json]
     citizen draft history [--json]
+    citizen draft recover [--abandon|--complete] [--draft NAME] [--apply-id ID] [--revision REV] [--json]
     citizen draft first-run [NAME] [--json]
     citizen draft settings schema|read|preview|save [OPTIONS] [--json]
     citizen draft selection read|preview|save [OPTIONS] [--json]
@@ -3779,8 +3781,8 @@ def workspace_open(name: str, passthrough: Sequence[str], codex: bool = False, d
 WORKTREE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 #: Ignored directories a quality gate writes and a later run rebuilds, so they do not count as
-#: work when a checkout is judged. `git worktree remove` deletes ignored files with the checkout,
-#: which is why every other ignored entry still refuses.
+#: work when a checkout is judged. A removal deletes these directories with the checkout, which is
+#: why every other ignored entry still refuses.
 REGENERABLE_DIRS = ("__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", "node_modules", ".astro")
 
 
@@ -3963,23 +3965,198 @@ def create_managed_worktree(
     return dest, created
 
 
+#: Preflight refusals that are one sentence of their own rather than a list of files.
+REMOVAL_PREFLIGHT_SENTENCES = ("not a registered", "--also-clear", "git status", "worktree is locked",
+                               "worktree contains submodules")
+
+
+def _initialised_submodules(dest: Path) -> Optional[str]:
+    """Return a refusal when `dest` holds an initialised submodule, as `git worktree remove` does.
+
+    Git's own rule: the worktree's admin directory has a `modules` folder, or a gitlink in its
+    index is checked out with a `.git` of its own. Removing either would lose the submodule's
+    repository, which no status check of the outer checkout can see.
+    """
+    admin = _git(dest, "rev-parse", "--absolute-git-dir", capture=True)
+    if admin.returncode == 0 and Path(admin.stdout.strip(), "modules").is_dir():
+        return f"worktree contains submodules, which cannot be removed: {dest}"
+    staged = _git(dest, "ls-files", "--stage", "-z", capture=True)
+    if staged.returncode:
+        return f"worktree contains submodules, which cannot be removed: git ls-files failed in {dest}"
+    for record in staged.stdout.split("\0"):
+        meta, _, name = record.partition("\t")
+        if meta.startswith("160000 ") and os.path.lexists(dest / name / ".git"):
+            return f"worktree contains submodules, which cannot be removed: {dest}"
+    return None
+
+
+def _regenerable_roots(entries: Sequence[str], also_clear: Sequence[str]) -> List[str]:
+    """The cache directories behind `classify_worktree_status`'s regenerable entries, outermost only.
+
+    git lists each ignored file on its own, so the directory that made an entry regenerable is
+    what the removal deletes: the top-level `--also-clear` name, else the first cache component.
+    """
+    known, named = set(REGENERABLE_DIRS), set(also_clear)
+    roots: List[str] = []
+    for entry in entries:
+        parts = [part for part in entry.split("/") if part]
+        if not parts:
+            continue
+        cut = 0 if parts[0] in named else next(
+            (index for index, part in enumerate(parts) if part in known), len(parts) - 1)
+        roots.append("/".join(parts[:cut + 1]))
+    unique = sorted(set(roots))
+    return [root for root in unique
+            if not any(root.startswith(other + "/") for other in unique if other != root)]
+
+
 def managed_worktree_removal_preflight(
     repo: Path, dest: Path, also_clear: Sequence[str] = (),
-) -> Tuple[Optional[str], List[str]]:
-    """Return the branch and blockers without deleting anything."""
-    registered = {Path(r["worktree"]).resolve() for r in _registered_worktrees(repo)}
-    if dest not in registered:
-        return None, [f"not a registered worktree: {dest}"]
+) -> Tuple[Optional[str], List[str], List[str]]:
+    """Return the branch, the blockers and the regenerable directories seen, deleting nothing.
+
+    The third list is the cache directories the check saw: `remove_checked_worktree` deletes each
+    of them whole, including anything written inside one after the check, and no other untracked
+    or ignored path. A worktree holding an initialised submodule is refused here.
+    """
+    record = next((r for r in _registered_worktrees(repo) if Path(r["worktree"]).resolve() == dest), None)
+    if record is None:
+        return None, [f"not a registered worktree: {dest}"], []
     for name in also_clear:
         if not WORKTREE_NAME.fullmatch(name.lstrip(".")) or name in (".", "..", ".git"):
-            return None, [f"--also-clear takes one top-level directory name, not {name!r}"]
-    status = _git(dest, "status", "--porcelain", "--ignored", "--untracked-files=all", capture=True)
+            return None, [f"--also-clear takes one top-level directory name, not {name!r}"], []
+    if "locked" in record:
+        return None, [f"worktree is locked: {dest}; run `git worktree unlock` on it first"], []
+    submodules = _initialised_submodules(dest)
+    if submodules:
+        return None, [submodules], []
+    status =_git(dest, "status", "--porcelain", "--ignored", "--untracked-files=all", capture=True)
     if status.returncode != 0:
-        return None, [status.stderr.strip() or f"git status failed in {dest}"]
-    _, blocking = classify_worktree_status(status.stdout, also_clear)
+        return None, [status.stderr.strip() or f"git status failed in {dest}"], []
+    regenerable, blocking = classify_worktree_status(status.stdout, also_clear)
     symbolic = _git(dest, "symbolic-ref", "--quiet", "--short", "HEAD", capture=True)
     branch = symbolic.stdout.strip() if symbolic.returncode == 0 else None
-    return branch, blocking
+    return branch, blocking, _regenerable_roots(regenerable, also_clear)
+
+
+def after_removal_check(dest: Path) -> None:
+    """Runs between the removal check and the deletion; tests plant files here."""
+
+
+def _delete_without_links(dest: Path, relative: str) -> None:
+    """Delete one path under `dest` without following a symbolic link anywhere on the way."""
+    target = dest
+    for part in relative.split("/")[:-1]:
+        target = target / part
+        if os.path.islink(target) or not target.is_dir():
+            return
+    target = target / relative.split("/")[-1]
+    try:
+        if os.path.islink(target) or not target.is_dir():
+            os.unlink(target)
+            return
+        for top, dirs, files in os.walk(target, topdown=False):
+            for name in files:
+                os.unlink(os.path.join(top, name))
+            for name in dirs:
+                inner = os.path.join(top, name)
+                if os.path.islink(inner):
+                    os.unlink(inner)
+                else:
+                    os.rmdir(inner)
+        os.rmdir(target)
+    except FileNotFoundError:
+        return
+    except OSError:
+        # Whatever could not go stays behind and is reported as kept.
+        return
+
+
+def remove_checked_worktree(
+    repo: Path, dest: Path, regenerable: Sequence[str],
+) -> Tuple[int, str, List[str], bool]:
+    """Delete only what the removal check saw, then unregister the worktree.
+
+    Returns (status, detail, kept, started). Each regenerable directory the check listed is
+    deleted whole, including anything written inside it after the check. `kept` lists other files
+    that appeared after the check: they stay in place while the worktree is still unregistered,
+    and the status is 0. `started` is False when a failure came before anything was deleted, so
+    the caller may word it as a refusal; once tracked files are gone a failure is not a refusal,
+    and its detail says what was removed and that the registration remains.
+    """
+    after_removal_check(dest)
+    admin = _git(dest, "rev-parse", "--absolute-git-dir", capture=True)
+    tree = subprocess.run(["git", "-C", str(repo), "mktree"], input="", check=False,
+                          capture_output=True, text=True, timeout=120)
+    if admin.returncode or tree.returncode or not tree.stdout.strip():
+        detail = (admin.stderr or tree.stderr).strip() or "could not prepare the worktree removal"
+        return admin.returncode or tree.returncode or 1, detail, [], False
+    _git(dest, "update-index", "-q", "--refresh", capture=True)
+    # git removes a tracked file only while it still matches the index, and refuses the whole
+    # operation before deleting anything when one does not.
+    emptied = _git(dest, "read-tree", "-m", "-u", "HEAD", tree.stdout.strip(), capture=True)
+    if emptied.returncode:
+        return emptied.returncode, emptied.stderr.strip() or "git read-tree failed", [], False
+
+    def unfinished(status: int, reason: str, folder: str) -> Tuple[int, str, List[str], bool]:
+        return (status or 1, f"deleted the tracked files and cache folders in {dest}, but {reason}; "
+                f"{folder}, and the worktree is still registered", [], True)
+
+    for relative in regenerable:
+        _delete_without_links(dest, relative)
+    kept: List[str] = []
+    for top, dirs, files in os.walk(dest, topdown=False):
+        for name in files:
+            path = os.path.join(top, name)
+            if Path(path) != dest / ".git":
+                kept.append(path)
+        for name in dirs:
+            path = os.path.join(top, name)
+            if os.path.islink(path):
+                kept.append(path)
+                continue
+            try:
+                os.rmdir(path)
+            except OSError:
+                pass
+    kept.sort()
+    gitfile = dest / ".git"
+    if os.path.islink(gitfile) or gitfile.is_file():
+        try:
+            os.unlink(gitfile)
+        except OSError as exc:
+            return unfinished(1, f"could not delete its .git file: {exc.strerror}",
+                              f"the folder {dest} remains")
+    if not kept:
+        try:
+            os.rmdir(dest)
+        except OSError as exc:
+            return unfinished(1, f"could not remove the folder: {exc.strerror}",
+                              f"the folder {dest} remains without its .git file")
+        # With the folder gone git drops this one registration; prune would drop every stale one.
+        dropped = _git(repo, "worktree", "remove", str(dest), capture=True)
+        if dropped.returncode:
+            reason = dropped.stderr.strip() or "git worktree remove failed"
+            return unfinished(dropped.returncode, f"git could not unregister it ({reason})",
+                              "the folder is gone")
+        return 0, "", [], True
+    # Prune is repository-wide, so it runs only when this worktree is the one stale registration;
+    # another one may be a checkout on a volume that is not mounted right now.
+    own = "worktrees/" + Path(admin.stdout.strip()).name + ":"
+    preview = _git(repo, "worktree", "prune", "--dry-run", "--verbose", capture=True)
+    stale = [line for line in (preview.stdout + preview.stderr).splitlines() if line.strip()]
+    if preview.returncode == 0 and stale and all(own in line.split() for line in stale):
+        pruned = _git(repo, "worktree", "prune", capture=True)
+        if pruned.returncode == 0:
+            return 0, "", kept, True
+    return (0, "the worktree is still registered beside other stale ones; `git worktree prune` drops them all",
+            kept, True)
+
+
+def removal_kept_message(dest: Path, kept: Sequence[str]) -> str:
+    """The line that names files a removal left in place."""
+    return (f"kept {len(kept)} file(s) in {dest} that appeared after the removal check: "
+            + ", ".join(os.path.relpath(path, dest) for path in kept))
 
 
 def cmd_worktree(args: argparse.Namespace) -> int:
@@ -3998,11 +4175,9 @@ def cmd_worktree(args: argparse.Namespace) -> int:
     if args.action == "remove":
         dest = worktree_destination(repo, args.name)
         also_clear = getattr(args, "also_clear", None) or []
-        branch, blocking = managed_worktree_removal_preflight(repo, dest, also_clear)
+        branch, blocking, regenerable = managed_worktree_removal_preflight(repo, dest, also_clear)
         if blocking:
-            if len(blocking) == 1 and (blocking[0].startswith("not a registered")
-                                       or blocking[0].startswith("--also-clear")
-                                       or blocking[0].startswith("git status")):
+            if len(blocking) == 1 and blocking[0].startswith(REMOVAL_PREFLIGHT_SENTENCES):
                 say(blocking[0])
                 return 1
             say(f"refusing to remove worktree with modified, untracked, or ignored files: {dest}")
@@ -4034,10 +4209,20 @@ def cmd_worktree(args: argparse.Namespace) -> int:
             if refusal:
                 say(f"refusing to delete {branch}: {refusal}")
                 return 1
-        # git deletes the ignored caches with the checkout, or refuses and deletes nothing.
-        removed = _git(repo, "worktree", "remove", str(dest))
-        if removed.returncode != 0 or not getattr(args, "merged", False):
-            return removed.returncode
+        status, detail, kept, started = remove_checked_worktree(repo, dest, regenerable)
+        if status and started:
+            left = f"branch {branch} was kept" if branch else "it was detached, so no branch was touched"
+            say(f"worktree removal did not finish: {detail}; {left}")
+            return status
+        if status:
+            say(f"refusing to remove worktree: {detail}")
+            return status
+        if kept:
+            say(removal_kept_message(dest, kept))
+        if detail:
+            say(detail)
+        if not getattr(args, "merged", False):
+            return 0
         # Proven merged above, so the branch is gone from the remote and `-d` would refuse it.
         deleted = _git(repo, "branch", "-D", branch, capture=True)
         if deleted.returncode != 0:
@@ -4072,34 +4257,55 @@ def _draft_create_worktree(repo: Path, name: str, branch: str, base: str) -> Pat
 def remove_managed_worktree_exact(
     repo: Path, dest: Path, branch: str, expected_revision: str,
 ) -> Tuple[int, str]:
-    """Delete one proven draft ref without force-deleting a branch that moved."""
-    actual, blocking = managed_worktree_removal_preflight(repo, dest)
+    """Delete one proven draft ref without force-deleting a branch that moved.
+
+    A success that kept files returns status 0 with the message naming them.
+    """
+    status, detail, kept = remove_managed_worktree_exact_kept(repo, dest, branch, expected_revision)
+    if status == 0 and kept:
+        return 0, removal_kept_message(dest, kept)
+    return status, detail
+
+
+def remove_managed_worktree_exact_kept(
+    repo: Path, dest: Path, branch: str, expected_revision: str,
+) -> Tuple[int, str, List[str]]:
+    """`remove_managed_worktree_exact`, also returning the files that appeared after the check."""
+    actual, blocking, regenerable = managed_worktree_removal_preflight(repo, dest)
     if blocking:
         if len(blocking) == 1 and blocking[0].startswith("not a registered"):
-            return 1, blocking[0]
-        detail = ", ".join(blocking[:5])
-        return 1, "refusing to discard draft with modified, untracked, or ignored files: " + detail
+            return 1, blocking[0], []
+        if len(blocking) == 1 and blocking[0].startswith("worktree is locked"):
+            return 1, "draft worktree is locked; run `git worktree unlock` on it, then discard again", []
+        if len(blocking) == 1 and blocking[0].startswith("worktree contains submodules"):
+            return 1, "refusing to discard draft: " + blocking[0], []
+        detail =", ".join(blocking[:5])
+        return 1, "refusing to discard draft with modified, untracked, or ignored files: " + detail, []
     if actual != branch:
-        return 1, "draft branch no longer matches its recorded branch"
-    # git refuses to remove a locked worktree, so refuse before the ref is touched.
-    if any(Path(record["worktree"]).resolve() == dest and "locked" in record
-           for record in _registered_worktrees(repo)):
-        return 1, "draft worktree is locked; run `git worktree unlock` on it, then discard again"
+        return 1, "draft branch no longer matches its recorded branch", []
     head = _git(dest, "rev-parse", "--verify", "HEAD^{commit}", capture=True)
     ref = f"refs/heads/{branch}"
     tip = _git(repo, "rev-parse", "--verify", ref + "^{commit}", capture=True)
     if (head.returncode or tip.returncode or head.stdout.strip() != expected_revision
             or tip.stdout.strip() != expected_revision):
-        return 1, "draft checkout or branch moved from its recorded revision"
+        return 1, "draft checkout or branch moved from its recorded revision", []
     detached = _git(dest, "checkout", "--detach", expected_revision, capture=True)
     if detached.returncode:
-        return detached.returncode, detached.stderr.strip() or "could not detach draft worktree"
+        return detached.returncode, detached.stderr.strip() or "could not detach draft worktree", []
     deleted = _git(repo, "update-ref", "-d", ref, expected_revision, capture=True)
     if deleted.returncode:
-        return deleted.returncode, "draft branch moved while discard was starting; nothing was force-deleted"
-    removed = _git(repo, "worktree", "remove", str(dest), capture=True)
-    if removed.returncode:
-        detail = removed.stderr.strip() or "git worktree remove failed"
+        return deleted.returncode, "draft branch moved while discard was starting; nothing was force-deleted", []
+    removed, detail, kept, started = remove_checked_worktree(repo, dest, regenerable)
+    if removed and started:
+        # The checkout cannot be put back, but its revision stays reachable through the branch.
+        restored = _git(repo, "update-ref", ref, expected_revision, "0" * len(expected_revision),
+                        capture=True)
+        if restored.returncode:
+            return removed, (f"draft discard did not finish: {detail}; branch {branch} could not be "
+                             f"restored, and its revision was {expected_revision}"), []
+        return removed, (f"draft discard did not finish: {detail}; branch {branch} was restored at "
+                         f"{expected_revision}"), []
+    if removed:
         # Put the draft back as it was, so a retry finds its recorded branch: recreate the ref
         # only if nothing else created it, and reattach only a checkout still at the revision.
         restored = _git(repo, "update-ref", ref, expected_revision, "0" * len(expected_revision),
@@ -4107,21 +4313,22 @@ def remove_managed_worktree_exact(
         still = _git(dest, "rev-parse", "--verify", "HEAD^{commit}", capture=True)
         if (restored.returncode or still.returncode
                 or still.stdout.strip() != expected_revision):
-            return removed.returncode, detail + "; the draft branch could not be restored"
+            return removed, detail + "; the draft branch could not be restored", []
         reattached = _git(dest, "symbolic-ref", "HEAD", ref, capture=True)
         if reattached.returncode:
-            return removed.returncode, detail + "; the draft branch could not be restored"
-        return removed.returncode, detail
+            return removed, detail + "; the draft branch could not be restored", []
+        return removed, detail, []
     recreated = _git(repo, "show-ref", "--verify", "--quiet", ref, capture=True)
     if recreated.returncode == 0:
-        return 1, "worktree removed but draft branch was recreated and was not deleted"
-    return 0, ""
+        return 1, "worktree removed but draft branch was recreated and was not deleted", kept
+    return 0, detail, kept
 
 
-def _draft_remove_worktree(repo: Path, dest: Path, branch: str, revision: str) -> None:
-    status, detail = remove_managed_worktree_exact(repo, dest, branch, revision)
+def _draft_remove_worktree(repo: Path, dest: Path, branch: str, revision: str) -> List[str]:
+    status, detail, kept = remove_managed_worktree_exact_kept(repo, dest, branch, revision)
     if status:
         raise SystemExit(detail)
+    return kept
 
 
 def _draft_apply_operations(log: List[str]) -> "studio_apply.Operations":
@@ -4242,7 +4449,9 @@ def _draft_preflight(args: argparse.Namespace,
     Lock-free reads only, so the person at the Mac is asked only for an apply, rollback or recover
     that names something real, and is shown exactly what. The action checks everything again under
     its locks; the draft's checks and the sync dry run stay after the dialog, since they run there.
-    The words name the requester (`presence.ask`): the Studio when it ran this CLI, else the CLI."""
+    The words name the requester (`presence.ask`): the Studio when it ran this CLI, else the CLI.
+    An apply or recover also leaves `args.bound_intent`, the (apply id, revision) of the interrupted
+    apply it showed, ("", None) for none, so the action refuses a different one (`recovery-changed`)."""
     who = presence.requester(bool(getattr(args, "via_studio", False)))
     if args.action == "apply":
         if not isinstance(args.revision, str) or not args.revision:
@@ -4258,8 +4467,10 @@ def _draft_preflight(args: argparse.Namespace,
                                         "the draft changed since it was reviewed; review it again"), ""
         # An open interrupted apply or rollback is what `apply` restores instead (`apply.apply`).
         open_intents = studio_apply.unfinished_applies(home())
+        args.bound_intent = ("", None)
         if open_intents:
             intent = open_intents[-1]
+            args.bound_intent = (str(intent.get("apply_id") or ""), str(intent.get("revision") or ""))
             if intent.get("kind") == "rollback" and intent.get("draft") != args.name:
                 return studio_apply._result("refused", "interrupted-rollback", (
                     "an earlier %s was interrupted; restore it (`citizen draft recover`) or abandon "
@@ -4296,15 +4507,25 @@ def _draft_preflight(args: argparse.Namespace,
         return studio_apply._result("refused", "nothing-to-recover",
                                     "no interrupted apply is open"), ""
     intent = open_intents[-1]
+    # `--apply-id` and `--revision` are what the person saw in the Studio; bind them, else this.
+    changed = studio_apply._recovery_changed(intent, args.apply_id or None, args.revision,
+                                             "changed")
+    if changed is not None:
+        return changed, ""
     if args.draft and args.draft != intent.get("draft"):
         return studio_apply._result("refused", "confirmation-mismatch", (
             "the open interrupted apply is of draft %s, not %s; nothing was changed"
             % (intent.get("draft"), args.draft)), apply_id=str(intent.get("apply_id", ""))), ""
+    args.bound_intent = (str(intent.get("apply_id") or ""), str(intent.get("revision") or ""))
     what = "the interrupted %s (%s, revision %s)" % (
         studio_apply.interrupted_what(intent), intent.get("apply_id"), intent.get("revision"))
     if args.abandon:
         return None, presence.ask(who, "abandon " + what + ", keeping what it already wrote",
                                   "it is closed and new applies can run again")
+    if args.complete:
+        return None, presence.ask(who, "record " + what + " as finished, once every setting and "
+                                  "file it wrote is checked", "it is closed with its writes in "
+                                  "place and new applies can run again")
     return None, presence.ask(who, "undo " + what + ", putting back the settings and files it "
                               "wrote", "your live configuration is back where "
                               "it was before that change started")
@@ -4372,6 +4593,15 @@ def cmd_draft(args: argparse.Namespace) -> int:
         else:
             _draft_review_report(result)
         return 0 if result["can_apply"] else 1
+    if args.action == "recover" and args.complete and args.apply_id \
+            and not studio_apply.unfinished_applies(home()):
+        # A retried `--complete` whose intent a `completed` row already closed changes nothing,
+        # so it answers what was recorded without asking for a confirmation.
+        recorded = studio_apply.recorded_completion(home(), args.apply_id, args.revision)
+        if recorded is not None:
+            say(json.dumps(recorded, sort_keys=True) if args.json
+                else "draft recover: " + recorded["message"])
+            return 0
     if args.action in ("apply", "recover") or (args.action == "rollback" and not args.preview):
         early, reason = _draft_preflight(args, repo)
         if early is not None:
@@ -4385,9 +4615,11 @@ def cmd_draft(args: argparse.Namespace) -> int:
             return refused
     if args.action == "apply":
         log: List[str] = []
+        bound = getattr(args, "bound_intent", None) or (None, None)
         result = studio_apply.apply(repo, args.name, args.revision, _draft_apply_operations(log),
                                     actor="studio" if args.via_studio else "citizen",
-                                    home=home(), log=log)
+                                    home=home(), log=log, expected_apply_id=bound[0],
+                                    expected_revision=bound[1])
         if args.json:
             say(json.dumps(result, sort_keys=True))
         else:
@@ -4428,15 +4660,17 @@ def cmd_draft(args: argparse.Namespace) -> int:
         return 0 if result["status"] == "rolled-back" else (2 if result["status"] == "failed" else 1)
     if args.action == "recover":
         log = []
+        bound = getattr(args, "bound_intent", None) or (args.apply_id or None, args.revision)
         result = studio_apply.recover(_draft_apply_operations(log), abandon=args.abandon,
-                                      draft=args.draft or "",
+                                      complete=args.complete, draft=args.draft or "",
                                       actor="studio" if args.via_studio else "citizen",
-                                      home=home(), log=log)
+                                      home=home(), log=log, expected_apply_id=bound[0],
+                                      expected_revision=bound[1])
         if args.json:
             say(json.dumps(result, sort_keys=True))
         else:
             say("draft recover: " + result["message"])
-        return 0 if result["status"] in ("recovered", "abandoned") else (
+        return 0 if result["status"] in ("recovered", "abandoned", "applied", "rolled-back") else (
             2 if result["status"] == "failed" else 1)
     try:
         if args.action == "settings":
@@ -4509,7 +4743,8 @@ def cmd_draft(args: argparse.Namespace) -> int:
         elif args.action == "diff":
             result = studio.drafts.diff(repo, args.name)
         elif args.action == "rebase":
-            result = studio.drafts.rebase(repo, args.name)
+            action = "continue" if args.continue_rebase else "abort" if args.abort_rebase else None
+            result = studio.drafts.rebase(repo, args.name, action)
         else:
             result = studio.drafts.discard(repo, args.name, _draft_remove_worktree)
     except (studio.drafts.DraftError, studio_module_editing.ModuleEditError,
@@ -4530,6 +4765,8 @@ def cmd_draft(args: argparse.Namespace) -> int:
         sys.stdout.write(result["source_patch"] + result["config_patch"])
     else:
         say(result.get("path") or result.get("discarded") or result.get("name"))
+        if result.get("kept"):
+            say("kept files that appeared after the removal check: " + ", ".join(result["kept"]))
     return 0
 
 def _tool(name: str) -> Optional[str]:
@@ -8382,12 +8619,23 @@ def build_parser() -> argparse.ArgumentParser:
     rollback_parser.add_argument("--json", action="store_true")
     rollback_parser.set_defaults(func=cmd_draft)
     recover_parser = draft_sub.add_parser(
-        "recover", help="restore the configuration keys and files of an interrupted apply, or "
-                        "--abandon it and keep them as they are")
-    recover_parser.add_argument("--abandon", action="store_true",
+        "recover", help="restore the configuration keys and files of an interrupted apply, "
+                        "--abandon it and keep them as they are, or --complete one whose writes "
+                        "all landed")
+    recover_ending = recover_parser.add_mutually_exclusive_group()
+    recover_ending.add_argument("--abandon", action="store_true",
                                 help="close the interrupted apply and keep its writes")
+    recover_ending.add_argument("--complete", action="store_true",
+                                help="record an interrupted apply or rollback whose changes all "
+                                     "landed (one reported unrecorded, say) as finished, after "
+                                     "checking every write it made still holds")
     recover_parser.add_argument("--draft", default="",
                                 help="refuse unless the interrupted apply is of this draft")
+    recover_parser.add_argument("--apply-id", default="",
+                                help="refuse unless the open interrupted apply has this id")
+    recover_parser.add_argument("--revision", default=None,
+                                help="refuse unless the open interrupted apply is of this draft "
+                                     "revision; empty for one recorded without a revision")
     recover_parser.add_argument("--via-studio", action="store_true", help=argparse.SUPPRESS)
     recover_parser.add_argument("--json", action="store_true")
     recover_parser.set_defaults(func=cmd_draft)
@@ -8400,6 +8648,13 @@ def build_parser() -> argparse.ArgumentParser:
         command.add_argument("name")
         command.add_argument("--json", action="store_true")
         command.set_defaults(func=cmd_draft)
+        if action == "rebase":
+            stopped = command.add_mutually_exclusive_group()
+            stopped.add_argument("--continue", dest="continue_rebase", action="store_true",
+                                 help="finish a rebase stopped on a conflict once its resolution "
+                                      "is staged, or adopt one finished by hand")
+            stopped.add_argument("--abort", dest="abort_rebase", action="store_true",
+                                 help="return the draft to its saved revision")
     settings_parser = draft_sub.add_parser("settings", help="read and validate draft configuration")
     settings_sub = settings_parser.add_subparsers(dest="settings_action", required=True)
     settings_schema = settings_sub.add_parser("schema", help="show configurable fields")

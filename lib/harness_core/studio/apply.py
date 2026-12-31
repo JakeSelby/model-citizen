@@ -48,7 +48,8 @@ OWN_ROOT = module_authoring.OWN_ROOT
 CLI_COMMANDS = {
     "review": ("citizen", "draft", "review", "{draft}", "--json"),
     "apply": ("citizen", "draft", "apply", "{draft}", "--revision", "{revision}", "--json"),
-    "recover": ("citizen", "draft", "recover", "--draft", "{draft}", "[--abandon]", "--json"),
+    "recover": ("citizen", "draft", "recover", "--draft", "{draft}", "--apply-id", "{apply_id}",
+                "--revision", "{revision}", "[--abandon]", "--json"),
 }
 # Written by `config set` itself as a consequence of a stance key, never set on its own.
 DERIVED_KEYS = ("init_defaults",)
@@ -207,12 +208,44 @@ def _live_file(path: Path, display: str) -> Tuple[Optional[bytes], int]:
     return path.read_bytes(), stat.S_IMODE(metadata.st_mode)
 
 
+def applied_mode(operation: Mapping[str, Any]) -> Optional[int]:
+    """The permission bits a write sets on its file, recorded as `applied_mode`; None for a delete."""
+    if operation["action"] != "write":
+        return None
+    return 0o755 if operation["executable"] else 0o644
+
+
+def mode_changed(item: Mapping[str, Any], live: Optional[bytes], mode: int) -> bool:
+    """Whether a file still holds the bytes a journal row wrote but not the permission bits.
+
+    A row written before `applied_mode` was recorded has no mode to compare and never matches.
+    """
+    wanted = item.get("applied_mode")
+    return isinstance(wanted, int) and live is not None and \
+        _digest(live) == item.get("applied_sha256") and mode != wanted
+
+
+def restores_mode(item: Mapping[str, Any], live: Optional[bytes], mode: int) -> bool:
+    """Whether a file back at its prior bytes still carries the mode a journal row applied.
+
+    That is a mode-only write still in effect, so restoring it means putting the prior mode back.
+    A row written before `applied_mode` was recorded never matches.
+    """
+    wanted, prior = item.get("applied_mode"), item.get("prior_mode")
+    return isinstance(wanted, int) and isinstance(prior, int) and live is not None and \
+        _digest(live) == _digest(_decoded(item.get("prior"))) and mode == wanted and mode != prior
+
+
 def _registered_root(repo: Path, worktree: Path, raw_config: Mapping[str, Any]) -> Tuple[bool, List[str]]:
     """Whether the draft registers its own root, and every other in-checkout root it registers."""
     own = False
     others: List[str] = []
+    real_own = _own_roots(repo, worktree)
     for value in raw_config.get("primitive_roots", []) if isinstance(raw_config.get("primitive_roots"), list) else []:
         if not isinstance(value, str):
+            continue
+        if _real(value) in real_own:
+            own = True
             continue
         path = Path(os.path.abspath(str(Path(value).expanduser())))
         for checkout in (repo, worktree):
@@ -225,17 +258,36 @@ def _registered_root(repo: Path, worktree: Path, raw_config: Mapping[str, Any]) 
     return own, others
 
 
+def _real(value: Any) -> str:
+    return os.path.realpath(str(Path(str(value)).expanduser()))
+
+
+def _own_roots(repo: Path, worktree: Path) -> set:
+    """The real paths of the draft's own root in the checkout and in the draft's worktree.
+
+    Roots are matched by real path, so a spelling through a symlink names the same folder.
+    """
+    return {_real(repo / OWN_ROOT), _real(worktree / OWN_ROOT)}
+
+
 def _root_target(repo: Path, worktree: Path, roots: Any, dest: Path) -> Any:
     """`primitive_roots` with the draft's own root rewritten to `dest`, duplicates dropped."""
     if not isinstance(roots, list):
         return roots
-    own = {os.path.abspath(str(repo / OWN_ROOT)), os.path.abspath(str(worktree / OWN_ROOT))}
+    own = _own_roots(repo, worktree)
     rewritten: List[Any] = []
+    seen = set()
     for value in roots:
-        if isinstance(value, str) and os.path.abspath(str(Path(value).expanduser())) in own:
-            value = str(dest)
-        if value not in rewritten:
-            rewritten.append(value)
+        if isinstance(value, str):
+            real = _real(value)
+            if real in own:
+                value, real = str(dest), _real(dest)
+            if real in seen:
+                continue
+            seen.add(real)
+        elif value in rewritten:
+            continue
+        rewritten.append(value)
     return rewritten
 
 
@@ -346,7 +398,7 @@ def _write_root(dest: Path, operations: List[Dict[str, Any]], created: List[str]
                 target.unlink()
             continue
         _make_directories(target.parent, created)
-        drafts._atomic_bytes(target, item["content"], 0o755 if item["executable"] else 0o644)
+        drafts._atomic_bytes(target, item["content"], applied_mode(item))
 
 
 def _restore_root(dest: Path, operations: List[Dict[str, Any]], created: Iterable[str]) -> None:
@@ -368,9 +420,71 @@ def _restore_root(dest: Path, operations: List[Dict[str, Any]], created: Iterabl
 # --------------------------------------------------------------------------- configuration
 
 
+def _writes_root(operations: Iterable[Mapping[str, Any]]) -> bool:
+    return any(item["action"] == "write" for item in operations)
+
+
+def _registered_move(repo: Path, worktree: Path, draft: Mapping[str, Any], live: Mapping[str, Any],
+                     dest: Path) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, str]]]:
+    """The `primitive_roots` row that moves a root live already registers in the checkout to `dest`.
+
+    Without it, files written to `dest` are in no registered root, so a switch for one of them
+    is refused. A checkout root that holds anything is refused instead: dropping its
+    registration would orphan what it holds.
+    """
+    roots = live.get("primitive_roots")
+    if not _registered_root(repo, worktree, draft)[0] or not isinstance(roots, list):
+        return None, []
+    wanted = _root_target(repo, worktree, roots, dest)
+    if _real(dest) in [_real(value) for value in roots if isinstance(value, str)] or (
+            _canonical(wanted) == _canonical(roots)):
+        return None, []
+    refusals = _dropped_roots(repo, worktree, roots, wanted, dest)
+    if refusals:
+        return None, refusals
+    return {"key": "primitive_roots", "after": wanted, "live": roots, "action": "set",
+            "value": _value_text(wanted)}, []
+
+
+def _dropped_roots(repo: Path, worktree: Path, live: Any, wanted: Any, dest: Path) -> List[Dict[str, str]]:
+    """A refusal when the change drops a registered checkout root that holds anything.
+
+    Dropping its registration would orphan what it holds. A folder that cannot be listed is
+    refused too, naming why, since what it holds is unknown.
+    """
+    if not isinstance(live, list):
+        return []
+    kept = {_real(value) for value in wanted if isinstance(value, str)} if isinstance(wanted, list) else set()
+    own = _own_roots(repo, worktree)
+    for value in live:
+        if not isinstance(value, str):
+            continue
+        path = _real(value)
+        if path not in own or path in kept or not os.path.isdir(path):
+            continue
+        try:
+            held = os.listdir(path)
+        except OSError as exc:
+            return [{"code": "root-in-checkout", "message": (
+                value + " is registered and could not be listed (" + (exc.strerror or str(exc))
+                + "), so apply cannot tell whether dropping it would orphan files; make it readable "
+                "or move its files to the destination (" + str(dest) + ") and register that folder, "
+                "then review again")}]
+        if held:
+            return [{"code": "root-in-checkout", "message": (
+                value + " is registered and holds files; move its files to the destination ("
+                + str(dest) + ") and register that folder, then review again")}]
+    return []
+
+
 def _config_changes(repo: Path, worktree: Path, base: Mapping[str, Any], draft: Mapping[str, Any],
-                    live: Mapping[str, Any], dest: Path) -> Tuple[List[Dict[str, Any]], List[Dict[str, str]]]:
-    """Every key the draft changes from its base: what it writes now, or why it cannot."""
+                    live: Mapping[str, Any], dest: Path,
+                    writes_root: bool = False) -> Tuple[List[Dict[str, Any]], List[Dict[str, str]]]:
+    """Every key the draft changes from its base: what it writes now, or why it cannot.
+
+    With `writes_root`, the plan writes files to `dest`, so a root live registers in the checkout
+    moves there too, even when the draft left `primitive_roots` as its base had it.
+    """
     target = dict(draft)
     if "primitive_roots" in target:
         target["primitive_roots"] = _root_target(repo, worktree, target["primitive_roots"], dest)
@@ -398,7 +512,15 @@ def _config_changes(repo: Path, worktree: Path, base: Mapping[str, Any], draft: 
             row["action"] = "conflict"
         if row["action"] in ("set", "unset"):
             row["value"] = None if removed else _value_text(desired)
+        if key == "primitive_roots" and row["action"] in ("set", "unset"):
+            refusals.extend(_dropped_roots(repo, worktree, current, desired, dest))
         changes.append(row)
+    if writes_root and not any(row["key"] == "primitive_roots" for row in changes):
+        moved, moved_refusals = _registered_move(repo, worktree, draft, live, dest)
+        refusals.extend(moved_refusals)
+        if moved is not None:
+            changes.append(dict(moved, before=before.get("primitive_roots")))
+            changes.sort(key=lambda row: row["key"])
     return changes, refusals
 
 
@@ -430,7 +552,8 @@ def _simulate(repo: Path, worktree: Path, base: Mapping[str, Any], draft: Mappin
             shutil.copytree(str(live_dest), str(dest), symlinks=True)
         _write_root(dest, root_operations, [])
         changes, _refusals = _config_changes(repo, worktree, base, draft,
-                                             _read_json_bytes(live_bytes), dest)
+                                             _read_json_bytes(live_bytes), dest,
+                                             _writes_root(root_operations))
         pending = sorted((item for item in changes if item["action"] in ("set", "unset")),
                          key=_priority)
         environment = _check_environment(home)
@@ -649,10 +772,11 @@ def _plan(repo: Path, worktree: Path, state: Dict[str, Any], raw_config: Dict[st
     personal = [item for item in changed if item["scope"] == "personal"]
     operations, root_refusals = _root_plan(worktree, state, personal, dest)
     refusals.extend(root_refusals)
-    changes, config_refusals = _config_changes(repo, worktree, base_config, raw_config, live, dest)
+    changes, config_refusals = _config_changes(repo, worktree, base_config, raw_config, live, dest,
+                                               _writes_root(operations))
     refusals.extend(config_refusals)
     order: List[str] = []
-    if not any(item["code"] in ("config-diverged",) for item in refusals):
+    if not any(item["code"] in ("config-diverged", "root-in-checkout") for item in refusals):
         order, simulated = _simulate(repo, worktree, base_config, raw_config, live_bytes, dest,
                                      operations)
         refusals.extend(simulated)
@@ -852,10 +976,47 @@ def running_apply(home: Path) -> str:
 
 def _interrupted_offer(intent: Mapping[str, Any]) -> Dict[str, Any]:
     return {"apply_id": str(intent.get("apply_id", "")), "draft": str(intent.get("draft", "")),
+            "revision": str(intent.get("revision") or ""),
             "kind": "rollback" if intent.get("kind") == "rollback" else "apply",
             "started": str(intent.get("ts", "")),
             "recover_command": "citizen draft recover --json",
             "abandon_command": "citizen draft recover --abandon --json"}
+
+
+def _recovery_changed(intent: Optional[Mapping[str, Any]], expected_apply_id: Optional[str],
+                      expected_revision: Optional[str], doing: str) -> Optional[Dict[str, Any]]:
+    """A refusal when the intent open now is not the one the person confirmed, else None.
+
+    `expected_apply_id` None binds nothing; "" says the person confirmed with no intent open.
+    `expected_revision` None binds nothing; otherwise it must equal the open intent's draft
+    revision, "" for an intent recorded without one.
+    """
+    if expected_apply_id is None and expected_revision is None:
+        return None
+    open_id = str(intent.get("apply_id") or "") if intent else ""
+    open_revision = str(intent.get("revision") or "") if intent else ""
+    same_id = expected_apply_id is None or open_id == expected_apply_id
+    if same_id and (expected_revision is None
+                    or (intent is not None and open_revision == expected_revision)):
+        return None
+    shown_revision = "revision %s" % (expected_revision or "(none)")
+    if expected_apply_id:
+        confirmed = "the interrupted apply %s" % expected_apply_id + (
+            " (%s)" % shown_revision if expected_revision is not None else "")
+    elif expected_apply_id is None:
+        confirmed = "an interrupted apply of %s" % shown_revision
+    else:
+        confirmed = "no interrupted apply"
+    if intent is None:
+        now = "none is open now"
+    elif expected_apply_id and same_id:
+        now = "it is of revision %s now" % (open_revision or "(none)")
+    else:
+        now = "the open one is now the %s (%s, revision %s)" % (
+            interrupted_what(intent), open_id, open_revision or "(none)")
+    return _result("refused", "recovery-changed", (
+        "you confirmed with %s open, but %s; review it again. Nothing was %s"
+        % (confirmed, now, doing)), apply_id=open_id)
 
 
 def _result(status: str, code: str, message: str, planned: Optional[Mapping[str, Any]] = None,
@@ -863,7 +1024,8 @@ def _result(status: str, code: str, message: str, planned: Optional[Mapping[str,
     payload = {
         "schema_version": SCHEMA_VERSION, "status": status, "applied": status == "applied",
         "error_code": code, "message": message, "holder": "", "apply_id": "",
-        "review": dict(_public(planned), nothing_applied=status != "applied")
+        # An `unrecorded` apply wrote everything; only its journal row is missing.
+        "review": dict(_public(planned), nothing_applied=status not in ("applied", "unrecorded"))
         if planned is not None else {},
         "doctor": {"status": "skipped", "checks": []}, "restored": False, "log": [],
     }
@@ -893,12 +1055,16 @@ def _sync_settled(outcome: Mapping[str, Any], baseline: Iterable[str]) -> Tuple[
 
 
 def apply(repo: Path, name: str, revision: str, operations: Operations, actor: str = "citizen",
-          home: Optional[Path] = None, log: Optional[List[str]] = None) -> Dict[str, Any]:
+          home: Optional[Path] = None, log: Optional[List[str]] = None,
+          expected_apply_id: Optional[str] = None,
+          expected_revision: Optional[str] = None) -> Dict[str, Any]:
     """Apply the reviewed revision of a draft, or refuse with nothing written.
 
     The draft's writer lock is taken first and its checks run before the sync and configuration
     locks, so a long lint never holds up hooks, sync or `config set`. Under all three locks an
-    interrupted earlier apply is restored before anything else.
+    interrupted earlier apply is restored before anything else. `expected_apply_id` and
+    `expected_revision` name the interrupted apply the person confirmed restoring, "" for none
+    (`_recovery_changed`); a different one open under the locks is refused.
     """
     repo = Path(repo).resolve()
     home = home_dir() if home is None else Path(home)
@@ -921,6 +1087,10 @@ def apply(repo: Path, name: str, revision: str, operations: Operations, actor: s
                 _sep, _colon, named = text.partition(": ")
                 return _result("refused", "busy", text + "; nothing was applied", holder=named)
             interrupted = unfinished_applies(home)
+            changed = _recovery_changed(interrupted[-1] if interrupted else None,
+                                        expected_apply_id, expected_revision, "applied")
+            if changed is not None:
+                return changed
             if interrupted and interrupted[-1].get("kind") == "rollback" \
                     and interrupted[-1].get("draft") != name:
                 # Restoring another draft's rollback needs that draft's own confirmation.
@@ -970,7 +1140,8 @@ def _execute(home: Path, state: Mapping[str, Any], planned: Dict[str, Any],
                      "applied": after.get(item["key"])} for item in commands],
             files=[{"path": item["path"], "action": item["action"],
                     "prior": _encoded(item["prior"]), "prior_mode": item["prior_mode"],
-                    "applied_sha256": _digest(item["content"])} for item in root_operations],
+                    "applied_sha256": _digest(item["content"]),
+                    "applied_mode": applied_mode(item)} for item in root_operations],
             created=missing_directories(dest, [item["path"] for item in root_operations
                                                if item["action"] == "write"])))
     except OSError as exc:
@@ -1009,11 +1180,28 @@ def _execute(home: Path, state: Mapping[str, Any], planned: Dict[str, Any],
         doctor = _doctor(operations.doctor())
     except (Exception, SystemExit):
         doctor = {"status": "unavailable", "checks": []}
-    note = _journal_outcome(home, dict(identity, ts=_now(), phase="completed", doctor=doctor["status"]))
+    try:
+        _journal(home, dict(identity, ts=_now(), phase="completed", doctor=doctor["status"]))
+    except OSError as exc:
+        message = unrecorded_message("apply of draft %s" % state["name"], exc)
+        _decision(operations, identity, files, "unrecorded", message)
+        return _result("unrecorded", "journal-unavailable", message, planned, apply_id=apply_id,
+                       doctor=doctor, log=log[-MAX_LOG_LINES:])
     _decision(operations, identity, files, "completed",
               "Applied draft %s through the governed path." % state["name"])
-    return _result("applied", "", "Applied draft %s; sync and the doctor checks ran." % state["name"]
-                   + note, planned, apply_id=apply_id, doctor=doctor, log=log[-MAX_LOG_LINES:])
+    return _result("applied", "", "Applied draft %s; sync and the doctor checks ran." % state["name"],
+                   planned, apply_id=apply_id, doctor=doctor, log=log[-MAX_LOG_LINES:])
+
+
+COMPLETE_COMMAND = "citizen draft recover --complete"
+
+
+def unrecorded_message(what: str, exc: BaseException) -> str:
+    """What an `unrecorded` result says: the writes are live, the journal does not say so yet."""
+    return ("the %s wrote everything and sync and the doctor checks ran, but the apply journal "
+            "could not record that it finished (%s), so it reads as interrupted. Once the journal "
+            "is writable, run `%s` to record it; nothing needs to be applied again"
+            % (what, exc, COMPLETE_COMMAND))
 
 
 def _restore(live_path: Path, prior_config: Optional[bytes], prior_mode: int, dest: Path,
@@ -1115,9 +1303,16 @@ def _recover(home: Path, intent: Dict[str, Any], operations: Operations, log: Li
         operations_list = []
         for item in intent.get("files", []):
             target = _contained(dest, item["path"])
-            live, _mode = _live_file(target, item["path"])
-            if _digest(live) not in (_digest(_decoded(item.get("prior"))), item.get("applied_sha256")):
+            live, mode = _live_file(target, item["path"])
+            if _digest(live) == _digest(_decoded(item.get("prior"))):
+                # Still at its prior bytes: leave it, and any mode set since, alone unless the
+                # apply's own mode is still in effect.
+                if isinstance(item.get("applied_mode"), int) and not restores_mode(item, live, mode):
+                    continue
+            elif _digest(live) != item.get("applied_sha256"):
                 conflicts.append(str(target))
+            elif mode_changed(item, live, mode):
+                conflicts.append(str(target) + " (its permissions changed since the apply)")
             operations_list.append({"path": item["path"], "prior": _decoded(item.get("prior")),
                                     "prior_mode": item.get("prior_mode")})
     except (ApplyError, OSError, ValueError, KeyError, TypeError) as exc:
@@ -1186,14 +1381,138 @@ def _recover(home: Path, intent: Dict[str, Any], operations: Operations, log: Li
         apply_id=str(identity["apply_id"] or ""), log=log[-MAX_LOG_LINES:])
 
 
+def _not_fully_applied(home: Path, intent: Mapping[str, Any]) -> List[str]:
+    """What of an open intent's writes does not hold its applied value now, named; [] when all do.
+
+    A set key must hold its `applied` value and an unset key be absent; a written file must hold
+    `applied_sha256` and `applied_mode`, and a deleted one be absent (its `applied_sha256` is None).
+    """
+    differs: List[str] = []
+    try:
+        live_path = config_file(home)
+        current = _flatten(_read_json_bytes(live_path.read_bytes() if live_path.is_file() else None))
+        for item in intent.get("config") or []:
+            key = str(item["key"])
+            if item.get("action") == "unset":
+                held = key not in current
+            else:
+                held = key in current and _canonical(current[key]) == _canonical(item.get("applied"))
+            if not held:
+                differs.append("configuration key " + key)
+        dest = Path(str(intent.get("destination") or destination(home)))
+        for item in intent.get("files") or []:
+            target = _contained(dest, str(item["path"]))
+            live, mode = _live_file(target, str(item["path"]))
+            if _digest(live) != item.get("applied_sha256"):
+                differs.append(str(target))
+            elif mode_changed(item, live, mode):
+                differs.append(str(target) + " (its permissions)")
+    except (ApplyError, OSError, ValueError, KeyError, TypeError) as exc:
+        differs.append("the journal row or the live state could not be read (%s)" % exc)
+    return differs
+
+
+def _complete(home: Path, intent: Dict[str, Any], operations: Operations, log: List[str],
+              actor: str) -> Dict[str, Any]:
+    """Record an apply or rollback whose writes all landed but whose `completed` row did not.
+
+    Writes no configuration or file: it checks every write holds, re-runs sync and the doctor
+    checks, then appends the `completed` row the interrupted run could not.
+    """
+    rollback = intent.get("kind") == "rollback"
+    what = interrupted_what(intent)
+    apply_id = str(intent.get("apply_id") or "")
+    differs = _not_fully_applied(home, intent)
+    if differs:
+        return _result("refused", "not-fully-applied", (
+            "the open %s did not fully apply: %s no longer hold%s what it wrote, so it cannot be "
+            "recorded as finished. Restore it with `citizen draft recover`, or keep things as they "
+            "are with `citizen draft recover --abandon`. Nothing was changed"
+            % (what, ", ".join(differs), "s" if len(differs) == 1 else "")), apply_id=apply_id)
+    try:
+        settled = _sync_settled(operations.sync(False), intent.get("attention") or [])[0]
+    except (Exception, SystemExit):
+        settled = False
+    if not settled:
+        return _result("failed", "sync-refused", (
+            "the open %s holds every write, but citizen sync did not complete; it stays open, so "
+            "fix what sync reports and run `%s` again" % (what, COMPLETE_COMMAND)),
+            apply_id=apply_id, log=log[-MAX_LOG_LINES:])
+    try:
+        doctor = _doctor(operations.doctor())
+    except (Exception, SystemExit):
+        doctor = {"status": "unavailable", "checks": []}
+    identity = {key: intent.get(key) for key in ("apply_id", "kind", "reverses", "draft",
+                                                  "draft_id", "revision", "base_revision",
+                                                  "destination") if key in intent}
+    identity["actor"] = actor
+    try:
+        _journal(home, dict(identity, ts=_now(), phase="completed", doctor=doctor["status"]))
+    except OSError as exc:
+        return _result("unrecorded", "journal-unavailable", unrecorded_message(what, exc),
+                       apply_id=apply_id, doctor=doctor, log=log[-MAX_LOG_LINES:])
+    files = [str(item.get("path")) for item in intent.get("files") or []]
+    if rollback:
+        _decision(operations, identity, files, "completed",
+                  "The %s was recorded as finished; its writes were in place." % what,
+                  event="studio.rollback", extra={"reverses": str(intent.get("reverses") or "")})
+        return _result("rolled-back", "", (
+            "the %s was recorded as finished: every key and file it restored holds, and sync and "
+            "the doctor checks ran" % what), apply_id=apply_id, doctor=doctor, restored=True,
+            log=log[-MAX_LOG_LINES:])
+    _decision(operations, identity, files, "completed",
+              "The %s was recorded as finished; its writes were in place." % what)
+    return _result("applied", "", (
+        "the %s was recorded as finished: every key and file it wrote holds, and sync and the "
+        "doctor checks ran" % what), apply_id=apply_id, doctor=doctor, log=log[-MAX_LOG_LINES:])
+
+
+def recorded_completion(home: Path, apply_id: str,
+                        revision: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """The outcome a `completed` row already records for `apply_id`, else None.
+
+    A `--complete` whose answer was lost, retried with nothing open, finds its intent closed; it
+    reports what was recorded rather than `nothing-to-recover`. `revision`, when given, must match
+    the row's too. With another intent open, the binding refuses it as `recovery-changed` instead.
+    """
+    path = journal_path(home)
+    if not apply_id or not path.is_file():
+        return None
+    done = None
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and row.get("apply_id") == apply_id and row.get("phase") == "completed":
+            done = row
+    if done is None or (revision is not None and str(done.get("revision") or "") != revision):
+        return None
+    what = interrupted_what(done)
+    if done.get("kind") == "rollback":
+        return _result("rolled-back", "", "the %s was already recorded as finished; nothing was "
+                       "changed" % what, apply_id=apply_id, restored=True)
+    return _result("applied", "", "the %s was already recorded as finished; nothing was changed"
+                   % what, apply_id=apply_id)
+
+
 def recover(operations: Operations, abandon: bool = False, draft: str = "", actor: str = "citizen",
-            home: Optional[Path] = None, log: Optional[List[str]] = None) -> Dict[str, Any]:
-    """Restore, or explicitly abandon, the open interrupted apply, under the sync and config locks.
+            home: Optional[Path] = None, log: Optional[List[str]] = None,
+            expected_apply_id: Optional[str] = None,
+            expected_revision: Optional[str] = None, complete: bool = False) -> Dict[str, Any]:
+    """Restore, abandon or complete the open interrupted apply, under the sync and config locks.
 
     Abandoning keeps the current configuration and files as they are and closes the intent; it is
-    the way out when the user has deliberately kept what the interrupted apply wrote. `draft`, when
-    given, must name the interrupted apply's draft, as the Studio's confirmation does.
+    the way out when the user has deliberately kept what the interrupted apply wrote. Completing
+    (`_complete`) records an apply or rollback that reported `unrecorded`: every write landed and
+    only its `completed` row is missing. `draft`, when
+    given, must name the interrupted apply's draft, as the Studio's confirmation does;
+    `expected_apply_id` and `expected_revision`, when given, must name the intent open under the
+    locks, so a different interrupted apply is never restored on another one's confirmation.
     """
+    if abandon and complete:
+        return _result("refused", "invalid-request",
+                       "abandon and complete are exclusive; choose one. Nothing was changed")
     home = home_dir() if home is None else Path(home)
     log = [] if log is None else log
     holder = "citizen draft recover%s" % (" from Studio" if actor == "studio" else "")
@@ -1206,9 +1525,16 @@ def recover(operations: Operations, abandon: bool = False, draft: str = "", acto
             return _result("refused", "busy", text + "; nothing was changed",
                            holder=text.partition(": ")[2])
         open_intents = unfinished_applies(home)
+        if not open_intents and complete and expected_apply_id:
+            recorded = recorded_completion(home, expected_apply_id, expected_revision)
+            if recorded is not None:
+                return recorded
         if not open_intents:
             return _result("refused", "nothing-to-recover", "no interrupted apply is open")
         intent = open_intents[-1]
+        changed = _recovery_changed(intent, expected_apply_id or None, expected_revision, "changed")
+        if changed is not None:
+            return changed
         if draft and draft != intent.get("draft"):
             return _result("refused", "confirmation-mismatch", (
                 "the open interrupted apply is of draft %s, not %s; nothing was changed"
@@ -1235,6 +1561,8 @@ def recover(operations: Operations, abandon: bool = False, draft: str = "", acto
                 "the interrupted %s was abandoned: its configuration and files are kept as they "
                 "are now. Run `citizen sync` if the projection needs it"
                 % interrupted_what(intent)), apply_id=str(identity["apply_id"] or ""))
+        if complete:
+            return _complete(home, intent, operations, log, actor)
         return _recover(home, intent, operations, log, actor)
 
 

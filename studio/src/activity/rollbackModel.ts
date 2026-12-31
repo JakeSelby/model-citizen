@@ -21,7 +21,7 @@ export type RollbackPreview = {
 };
 
 export type RollbackResult = Omit<ApplyResult, "status" | "review"> & {
-  status: "rolled-back" | "refused" | "failed";
+  status: "rolled-back" | "refused" | "failed" | "unrecorded";
   review: Partial<RollbackPreview>;
 };
 
@@ -70,6 +70,9 @@ export function rollbackHeadline(result: RollbackResult): string {
   if (result.status === "rolled-back") return result.doctor.status === "attention"
     ? "Rolled back. The doctor checks need attention."
     : "Rolled back. The doctor checks ran.";
+  if (result.status === "unrecorded") {
+    return "Rolled back, but the apply journal could not record it. Run citizen draft recover --complete once it can.";
+  }
   if (result.error_code === "busy") return result.holder
     ? `Not rolled back: ${result.holder} holds the sync lock. Nothing changed.`
     : "Not rolled back: another operation holds the sync lock. Nothing changed.";
@@ -94,14 +97,20 @@ export function noticeHeadline(notice: RollbackNotice): string {
   return notice.result ? rollbackHeadline(notice.result) : `Rollback did not complete. ${notice.error}`;
 }
 
+/** Whether a rollback restored the live state: rolled back, or `unrecorded` (restored, its journal row missing). */
+export function rollbackLanded(result: RollbackResult): boolean {
+  return result.status === "rolled-back" || result.status === "unrecorded";
+}
+
 export function noticeTone(notice: RollbackNotice): "success" | "warning" | "danger" {
+  if (notice.result?.status === "unrecorded") return "warning";
   if (notice.result?.status !== "rolled-back") return "danger";
   return notice.result.doctor.status === "attention" ? "warning" : "success";
 }
 
-/** What a completed rollback restored, read from the review the engine returns with it. */
+/** What a rollback restored, read from the review the engine returns with it; an unrecorded one restored it too. */
 export function restoredChanges(notice: RollbackNotice): { keys: RollbackPreview["config"]; files: RollbackPreview["files"] } {
-  if (notice.result?.status !== "rolled-back") return { keys: [], files: [] };
+  if (notice.result?.status !== "rolled-back" && notice.result?.status !== "unrecorded") return { keys: [], files: [] };
   const review = notice.result.review;
   return {
     keys: (review.config ?? []).filter((row) => row.action !== "none"),

@@ -527,7 +527,8 @@ class SpendRoutes(Home):
                   ("/api/configure/apply/rollback", "_run_draft_rollback",
                    {"apply_id": "c" * 32, "confirm": "tuning"}),
                   ("/api/configure/apply/recover", "_run_draft_recover",
-                   {"action": "restore", "confirm": "tuning"}))
+                   {"action": "restore", "confirm": "tuning", "apply_id": "d" * 32,
+                    "revision": "b" * 40}))
         real = mutations.MutationExecutor.call
         inside = []  # one entry per operation the executor is running now
 

@@ -641,6 +641,21 @@ def bind(root: Path, registration_id: str, run_id: str) -> None:
             os.close(records)
 
 
+def persisted_run(error: BaseException) -> Optional[str]:
+    """The run a failed start says it had already queued: a non-empty string `run_id` on the
+    error or on any error in its `__cause__` chain, else None. A start that queued its run before
+    failing keeps its claim, so the registration is never reused while that run exists."""
+    seen = set()
+    current: Optional[BaseException] = error
+    while current is not None and id(current) not in seen:  # a cyclic chain ends the walk
+        seen.add(id(current))
+        run_id = getattr(current, "run_id", None)
+        if isinstance(run_id, str) and run_id:
+            return run_id
+        current = current.__cause__
+    return None
+
+
 def _value(text: str) -> str:
     return text.strip().strip("`").strip()
 

@@ -160,9 +160,20 @@ citizen draft create NAME [--base installed|vX.Y.Z] [--source PAGE]
 citizen draft list           # drafts, open, tested, applied or rolled back, and installed drift
 citizen draft history        # every apply and rollback, newest first
 citizen draft diff NAME      # source and private configuration changes
-citizen draft rebase NAME    # onto the installed revision; stops at a Git conflict
-citizen draft discard NAME   # refuses a dirty or conflicted draft
+citizen draft rebase NAME [--continue|--abort]  # onto the installed revision; stops at a Git conflict
+citizen draft discard NAME   # refuses a dirty draft or one with a rebase to finish
 ```
+
+A rebase that stops at a conflict leaves the draft mid-rebase, and saving, rebasing again and
+discarding are refused until it is finished. Resolve and stage the conflicts in the draft checkout,
+then run `citizen draft rebase NAME --continue`, which also adopts a rebase you finished with Git by
+hand; `--abort` returns the draft to its saved revision.
+
+Discard deletes only what its check saw: tracked files through Git's own up-to-date check, and the
+cache folders it found, each deleted whole, so a file written inside one after the check goes with
+it. A file that appears anywhere else in the checkout after the check is left in place and named in
+the result, while the draft is still discarded. A checkout holding an initialised submodule is
+refused, as `git worktree remove` refuses it.
 
 On Changes, pick a draft with **Drafts** in the header, then change it in the draft editor:
 
@@ -237,11 +248,29 @@ citizen draft rollback APPLY_ID --preview   # what would be restored, or why not
 citizen draft rollback APPLY_ID [--draft NAME]
 citizen draft recover [--draft NAME]        # restore after an interrupted apply or rollback
 citizen draft recover --abandon             # close it and keep what it wrote
+citizen draft recover --complete            # record one whose changes all landed as finished
+citizen draft recover --apply-id ID --revision REV   # only if that interrupted apply is open
 ```
+
+Recovery acts only on the interrupted apply it showed when you confirmed. If a different one is
+open by the time it holds the locks, it is refused as `recovery-changed`, naming the one open
+now, and nothing changes; review and confirm again. `citizen draft apply` holds to what it showed
+the same way: an apply confirmed with nothing interrupted never restores one that appeared since.
+
+An apply or rollback whose writes, sync and doctor checks all finished but whose journal could not
+record it reports the status `unrecorded` (error code `journal-unavailable`, exit 1). It is live,
+yet reads as interrupted. Once the journal is writable, `citizen draft recover --complete` checks
+that every key and file it wrote still holds that value, runs sync and the doctor again and records
+it, answering `applied` or `rolled-back`. It is for any interrupted apply or rollback whose changes
+all landed, an `unrecorded` one included. If anything differs it is refused as `not-fully-applied`
+and nothing changes; restore or abandon it instead. Retried with `--apply-id` after it was recorded,
+with nothing else open, it answers that recorded outcome again. `--complete` is bound by `--apply-id` and
+`--revision` like the other two, and the Studio shows the `unrecorded` message without offering it.
 
 In the Studio, the Changes page lists every draft with its status and the history of applies and
 rollbacks; roll back from a draft there or from the apply's entry in the Hooks log. An interrupted
-apply or rollback shows an alert in the apply panel offering the same two recover choices.
+apply or rollback shows an alert in the apply panel offering the same two recover choices; the
+Studio sends back the apply id and revision it showed, as `--apply-id` and `--revision`.
 
 ## First run
 

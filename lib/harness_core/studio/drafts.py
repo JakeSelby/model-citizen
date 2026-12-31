@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import base64
-import concurrent.futures
 import copy
 import contextlib
 import datetime
@@ -56,9 +55,11 @@ def _public_detail(text: str, labelled: Mapping[str, Any]) -> str:
     return bounded_text(text, _path_aliases(dict(labelled, **{"<temporary>": tempfile.gettempdir()})))
 
 
-def _git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
+def _git(repo: Path, *args: str, check: bool = True,
+         env: Optional[Dict[str, str]] = None) -> subprocess.CompletedProcess:
     run = subprocess.run(
         ["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=120,
+        env=None if env is None else dict(os.environ, **env),
     )
     if check and run.returncode:
         detail = run.stderr.strip() or run.stdout.strip() or "git command failed"
@@ -89,8 +90,8 @@ def _admin_dir(worktree: Path) -> Path:
     return (worktree / path).resolve() if not path.is_absolute() else path.resolve()
 
 
-def _paths(worktree: Path) -> Dict[str, Path]:
-    root = _admin_dir(worktree) / STATE_DIR
+def _paths(worktree: Path, admin: Optional[Path] = None) -> Dict[str, Path]:
+    root = (_admin_dir(worktree) if admin is None else admin) / STATE_DIR
     return {
         "root": root,
         "state": root / "state.json",
@@ -131,8 +132,8 @@ def _atomic_json(path: Path, value: Dict[str, Any]) -> None:
     _atomic_bytes(path, (json.dumps(value, indent=2, sort_keys=True) + "\n").encode())
 
 
-def _read_state(worktree: Path) -> Dict[str, Any]:
-    path = _paths(worktree)["state"]
+def _read_state(worktree: Path, admin: Optional[Path] = None) -> Dict[str, Any]:
+    path = _paths(worktree, admin)["state"]
     try:
         state = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
@@ -222,6 +223,44 @@ def request_lock(repo: Path, name: str, idempotency_key: str,
             fcntl.flock(stream, fcntl.LOCK_UN)
 
 
+CREATE_LOCK = "agent-harness-draft-create.lock"
+CREATE_LOCK_TIMEOUT = 60.0
+
+
+@contextlib.contextmanager
+def create_lock(repo: Path, timeout: Optional[float] = None):
+    """The repository-wide create lock, in the git common directory so every checkout shares it.
+
+    It serializes a `draft create` against another, against a discard and against the cleanup of
+    a half-created draft, which would otherwise remove a branch a create is still checking out.
+    Whoever also takes a draft's own lock takes this one first.
+    """
+    path = _common_dir(repo) / CREATE_LOCK
+    deadline = time.monotonic() + (CREATE_LOCK_TIMEOUT if timeout is None else timeout)
+    try:
+        stream = open(path, "a", encoding="utf-8")
+    except OSError as exc:
+        raise DraftError("git-failed", "could not open the draft create lock in the repository's git "
+                                       "directory: " + (exc.strerror or str(exc))) from exc
+    with stream:
+        while True:
+            try:
+                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError as exc:
+                if time.monotonic() >= deadline:
+                    raise DraftError("busy", "another draft is being created or removed in this "
+                                             "repository; nothing was changed, try again in a moment") from exc
+                time.sleep(0.05)
+            except OSError as exc:
+                raise DraftError("git-failed", "could not take the draft create lock: "
+                                               + (exc.strerror or str(exc))) from exc
+        try:
+            yield
+        finally:
+            fcntl.flock(stream, fcntl.LOCK_UN)
+
+
 def _snapshot(paths: Dict[str, Path], revision: str, config: Optional[bytes]) -> None:
     if config is None:
         return
@@ -236,12 +275,26 @@ def create(
     create_worktree: Callable[[Path, str, str, str], Path],
     cleanup_worktree: Callable[[Path, Path, str, str], None],
     source: str = "",
+    lock_timeout: float = CREATE_LOCK_TIMEOUT,
 ) -> Dict[str, Any]:
-    """Create a draft through the caller's managed-worktree primitive."""
+    """Create a draft through the caller's managed-worktree primitive, under the create lock."""
     if not NAME.fullmatch(name):
         raise DraftError("invalid-name", "draft name must use only letters, numbers, dots, underscores, and hyphens")
     if source and not SOURCE.fullmatch(source):
         raise DraftError("invalid-source", "a draft's source must be a lowercase Studio page name")
+    with create_lock(repo, lock_timeout):
+        return _create_locked(repo, name, base, config_path, create_worktree, cleanup_worktree, source)
+
+
+def _create_locked(
+    repo: Path,
+    name: str,
+    base: str,
+    config_path: Path,
+    create_worktree: Callable[[Path, str, str, str], Path],
+    cleanup_worktree: Callable[[Path, Path, str, str], None],
+    source: str,
+) -> Dict[str, Any]:
     config = config_path.read_bytes() if config_path.is_file() else None
     base_ref, base_revision = resolve_base(repo, base)
     worktree_name = "draft-" + name
@@ -287,68 +340,77 @@ def create(
 
 
 def _registered_worktrees(repo: Path) -> Iterable[Path]:
+    """Yield the checkouts git lists and does not mark prunable, without touching any of them."""
     out = _git(repo, "worktree", "list", "--porcelain")
     for block in out.stdout.strip().split("\n\n"):
         record = block.splitlines()
         line = next((item for item in record if item.startswith("worktree ")), None)
-        if line is None or any(item == "prunable" or item.startswith("prunable ") for item in record):
+        if line is None or "bare" in record or any(
+                item == "prunable" or item.startswith("prunable ") for item in record):
             continue
-        path = Path(line[9:])
-        if path.is_dir():
-            yield path.resolve()
+        yield Path(line[9:])
 
 
 def _vanished(worktree: Path) -> bool:
     return not (worktree / ".git").exists()
 
 
-def _state_path(worktree: Path) -> Optional[Path]:
-    """Return a registered worktree's draft state path, or None once it has no checkout."""
+def _common_dir(repo: Path) -> Path:
+    raw = _git(repo, "rev-parse", "--git-common-dir").stdout.strip()
+    path = Path(raw)
+    return (repo / path).resolve() if not path.is_absolute() else path.resolve()
+
+
+def _linked_checkout(admin: Path) -> Optional[str]:
+    """The checkout a linked worktree's admin directory names in its `gitdir` file, if readable."""
     try:
-        return _paths(worktree)["state"]
-    except DraftError:
-        if _vanished(worktree):
-            return None
-        raise
+        raw = (admin / "gitdir").read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeError):
+        return None
+    if not raw:
+        return None
+    # Newer git may record the path relative to the admin directory.
+    dot_git = os.path.normpath(os.path.join(str(admin), raw))
+    return os.path.dirname(dot_git) if os.path.basename(dot_git) == ".git" else dot_git
 
 
-SCAN_WORKERS = 8
+def _draft_checkouts(repo: Path) -> Iterable[Tuple[Path, Path]]:
+    """Yield `(checkout, admin directory)` for each registered draft, in git's listing order.
 
-
-def _state_paths(worktrees: List[Path]) -> Iterable[Optional[Path]]:
-    """Yield each worktree's draft state path, in the order given, resolved a few at a time.
-
-    Resolving one costs a git process, and a shared repository can register hundreds of worktrees
-    that are not drafts, so the processes overlap instead of queueing. A failure is raised when its
-    own entry is reached, as it would be one at a time, so a lookup that ends earlier succeeds.
+    Draft state lives in a checkout's admin directory, and every admin directory sits inside the
+    git common directory, so one scan of it finds every draft without a git process per worktree
+    and without opening anything in another checkout. A checkout that holds no draft is never
+    consulted, so a broken one cannot fail the listing; a candidate is kept only while
+    `git worktree list` still names it, does not mark it prunable and its checkout folder exists,
+    so a locked draft whose folder is gone is skipped by `find` and `list_drafts` alike.
     """
-    if len(worktrees) < 2:
-        yield from map(_state_path, worktrees)
+    common = _common_dir(repo)
+    candidates: Dict[str, Path] = {}
+    if common.name == ".git" and (common / STATE_DIR / "state.json").is_file():
+        candidates[os.path.normpath(str(common.parent))] = common
+    try:
+        entries = list(os.scandir(str(common / "worktrees")))
+    except FileNotFoundError:
+        entries = []
+    for entry in entries:
+        admin = common / "worktrees" / entry.name
+        if not (admin / STATE_DIR / "state.json").is_file():
+            continue
+        checkout = _linked_checkout(admin)
+        if checkout is not None:
+            candidates[checkout] = admin
+    if not candidates:
         return
-    with concurrent.futures.ThreadPoolExecutor(max_workers=min(SCAN_WORKERS, len(worktrees))) as pool:
-        resolved = [pool.submit(_state_path, worktree) for worktree in worktrees]
-    for outcome in resolved:
-        yield outcome.result()
-
-
-def _draft_worktrees(repo: Path) -> Iterable[Path]:
-    """Yield registered worktrees holding draft state, skipping any removed mid-scan.
-
-    Other sessions add and remove worktrees of a shared repository at any time, so one listed a
-    moment ago can be gone before its git directory resolves; only that failure is skipped. A
-    checkout that still exists and cannot be read is an error. Every registered worktree is
-    resolved through git, because only git can say a checkout is unreadable.
-    """
-    worktrees = list(_registered_worktrees(repo))
-    for worktree, state_path in zip(worktrees, _state_paths(worktrees)):
-        if state_path is not None and state_path.is_file():
-            yield worktree
+    for worktree in _registered_worktrees(repo):
+        admin = candidates.get(os.path.normpath(str(worktree)))
+        if admin is not None and worktree.is_dir():
+            yield worktree, admin
 
 
 def find(repo: Path, name: str) -> Tuple[Path, Dict[str, Any]]:
-    for worktree in _draft_worktrees(repo):
+    for worktree, admin in _draft_checkouts(repo):
         try:
-            state = _read_state(worktree)
+            state = _read_state(worktree, admin)
         except DraftError:
             if _vanished(worktree):
                 continue
@@ -358,17 +420,22 @@ def find(repo: Path, name: str) -> Tuple[Path, Dict[str, Any]]:
     raise DraftError("not-found", "draft does not exist: " + name)
 
 
-def _rebase_in_progress(worktree: Path) -> bool:
-    admin = _admin_dir(worktree)
+def _rebase_in_progress(worktree: Path, admin: Optional[Path] = None) -> bool:
+    admin = _admin_dir(worktree) if admin is None else admin
     return (admin / "rebase-merge").exists() or (admin / "rebase-apply").exists()
 
 
-def describe(repo: Path, worktree: Path, state: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    state = _read_state(worktree) if state is None else state
-    installed = _revision(repo)
+def describe(repo: Path, worktree: Path, state: Optional[Dict[str, Any]] = None,
+             admin: Optional[Path] = None, installed: Optional[str] = None) -> Dict[str, Any]:
+    """Describe one draft; a listing passes the admin directory and installed revision it holds."""
+    state = _read_state(worktree, admin) if state is None else state
+    # Asked of git first, not read from the admin directory, so a checkout git refuses or one
+    # removed mid-listing fails here as `git-failed` before its state is trusted.
+    actual = _revision(worktree)
+    installed = _revision(repo) if installed is None else installed
     behind = _git(repo, "rev-list", "--count", state["base_revision"] + ".." + installed, check=False)
     behind_by = int(behind.stdout.strip()) if behind.returncode == 0 and behind.stdout.strip().isdigit() else None
-    actual = _revision(worktree)
+    conflicted = _rebase_in_progress(worktree, admin) or bool(state.get("pending_rebase"))
     return {
         "draft_id": state["draft_id"],
         "name": state["name"],
@@ -381,8 +448,8 @@ def describe(repo: Path, worktree: Path, state: Optional[Dict[str, Any]] = None)
         "installed_revision": installed,
         "behind_by": behind_by,
         "behind_installed": bool(behind_by),
-        "can_rebase": bool(behind_by) and not _rebase_in_progress(worktree),
-        "rebase_conflicted": _rebase_in_progress(worktree),
+        "can_rebase": bool(behind_by) and not conflicted,
+        "rebase_conflicted": conflicted,
         "state_matches_checkout": actual == state["revision"],
         "created_at": state["created_at"],
         "source": str(state.get("source") or ""),
@@ -391,9 +458,12 @@ def describe(repo: Path, worktree: Path, state: Optional[Dict[str, Any]] = None)
 
 def list_drafts(repo: Path) -> List[Dict[str, Any]]:
     drafts: List[Dict[str, Any]] = []
-    for worktree in _draft_worktrees(repo):
+    installed: Optional[str] = None
+    for worktree, admin in _draft_checkouts(repo):
+        if installed is None:
+            installed = _revision(repo)
         try:
-            drafts.append(describe(repo, worktree))
+            drafts.append(describe(repo, worktree, admin=admin, installed=installed))
         except DraftError:
             if not _vanished(worktree):
                 raise
@@ -1125,6 +1195,7 @@ def checkpoint(
             if prior["digest"] != digest:
                 raise DraftError("idempotency-conflict", "idempotency key was already used for a different save")
             return dict(prior["result"], replayed=True)
+        _refuse_pending_rebase(worktree, state, in_progress=False)
         actual = _revision(worktree)
         if base_revision != state["revision"] or actual != state["revision"]:
             raise DraftError("stale-revision", "draft revision changed; reload before saving")
@@ -1292,48 +1363,158 @@ def replay_request_response(
         return replayed
 
 
-def rebase(repo: Path, name: str) -> Dict[str, Any]:
+def _rebase_guidance(name: str) -> str:
+    return ("resolve the conflicts in the draft checkout, then run `citizen draft rebase %s "
+            "--continue`, or `--abort` to return to the saved revision" % name)
+
+
+def _refuse_pending_rebase(worktree: Path, state: Dict[str, Any], in_progress: bool = True) -> None:
+    if state.get("pending_rebase") or (in_progress and _rebase_in_progress(worktree)):
+        raise DraftError("rebase-conflict", "the draft has a rebase to finish: " + _rebase_guidance(state["name"]))
+
+
+def _rebase_stopped(worktree: Path, state: Dict[str, Any], run: subprocess.CompletedProcess) -> DraftError:
+    detail = run.stderr.strip() or run.stdout.strip() or "rebase stopped on a conflict"
+    return DraftError("rebase-conflict", _public_detail(detail, {"<draft>": worktree}) + "\n"
+                      + _rebase_guidance(state["name"]))
+
+
+def _settle_rebase(repo: Path, worktree: Path, state: Dict[str, Any], onto: str) -> Dict[str, Any]:
+    revision = _revision(worktree)
+    state["base_ref"] = "installed"
+    state["base_revision"] = onto
+    state["revision"] = revision
+    state.pop("pending_rebase", None)
+    paths = _paths(worktree)
+    _atomic_json(paths["state"], state)
+    _snapshot(paths, revision, paths["config"].read_bytes() if paths["config"].is_file() else None)
+    return describe(repo, worktree, state)
+
+
+def _commit_count(worktree: Path, revisions: str) -> Optional[int]:
+    run = _git(worktree, "rev-list", "--count", revisions, check=False)
+    count = run.stdout.strip()
+    return int(count) if run.returncode == 0 and count.isdigit() else None
+
+
+def _continue_rebase(repo: Path, worktree: Path, state: Dict[str, Any]) -> Dict[str, Any]:
+    record = state.get("pending_rebase")
+    recorded = isinstance(record, dict) and bool(record.get("onto")) and bool(record.get("from"))
+    if _rebase_in_progress(worktree):
+        if not recorded:
+            # A rebase the service did not start is never continued: it could not be adopted after.
+            raise DraftError("stale-revision", "the draft has a rebase the draft service did not start; "
+                             "run `citizen draft rebase %s --abort` to return to the saved revision"
+                             % state["name"])
+        unmerged = _git(worktree, "diff", "--name-only", "--diff-filter=U").stdout.strip()
+        if unmerged:
+            raise DraftError("rebase-conflict", "stage a resolution for every conflicted path first ("
+                             + _public_detail(", ".join(unmerged.splitlines()), {"<draft>": worktree})
+                             + "); " + _rebase_guidance(state["name"]))
+        # GIT_EDITOR outranks core.editor, so only the environment keeps an editor from opening.
+        run = _git(worktree, "rebase", "--continue", check=False, env={"GIT_EDITOR": "true"})
+        if run.returncode or _rebase_in_progress(worktree):
+            raise _rebase_stopped(worktree, state, run)
+    # Adopt a finished rebase, the service's or one completed by hand, only when it is
+    # recognisably the recorded one: same branch, nothing loose, built on the recorded
+    # target, and no commits beyond those the draft held.
+    if not recorded:
+        raise DraftError("stale-revision", "draft checkout moved outside the draft service")
+    symbolic = _git(worktree, "symbolic-ref", "--quiet", "--short", "HEAD", check=False)
+    if symbolic.returncode or symbolic.stdout.strip() != state["branch"]:
+        raise DraftError("stale-revision", "draft checkout is not on the draft branch; the rebase was not adopted")
+    if _git(worktree, "status", "--porcelain", "--untracked-files=all").stdout.strip():
+        raise DraftError("stale-revision", "draft checkout has uncommitted changes; the rebase was not adopted")
+    onto = record["onto"]
+    head = _revision(worktree)
+    if _git(worktree, "merge-base", "--is-ancestor", onto, head, check=False).returncode:
+        raise DraftError("stale-revision", "draft checkout does not contain the revision it was "
+                         "rebased onto; the rebase was not adopted")
+    rebased = _commit_count(worktree, onto + ".." + head)
+    held = _commit_count(worktree, state["base_revision"] + ".." + record["from"])
+    if rebased is None or held is None or rebased > held:
+        raise DraftError("stale-revision", "draft checkout holds commits the draft did not; "
+                         "the rebase was not adopted")
+    return _settle_rebase(repo, worktree, state, onto)
+
+
+def _abort_rebase(repo: Path, worktree: Path, state: Dict[str, Any]) -> Dict[str, Any]:
+    if _rebase_in_progress(worktree):
+        _git(worktree, "rebase", "--abort")
+    else:
+        # Also the way back for a draft moved by hand with no record of a rebase.
+        if _git(worktree, "status", "--porcelain", "--untracked-files=all").stdout.strip():
+            raise DraftError("dirty-draft", "draft must be clean before returning it to the saved revision")
+        revision = state["revision"]
+        if _git(worktree, "cat-file", "-e", revision + "^{commit}", check=False).returncode:
+            raise DraftError("stale-revision", "the saved draft revision is no longer in the repository")
+        if _revision(worktree) != revision:
+            symbolic = _git(worktree, "symbolic-ref", "--quiet", "--short", "HEAD", check=False)
+            if symbolic.returncode or symbolic.stdout.strip() != state["branch"]:
+                raise DraftError("branch-mismatch", "draft branch no longer matches its recorded branch")
+            _git(worktree, "reset", "--quiet", "--keep", revision)
+    if "pending_rebase" in state:
+        state.pop("pending_rebase")
+        _atomic_json(_paths(worktree)["state"], state)
+    return describe(repo, worktree, state)
+
+
+def rebase(repo: Path, name: str, action: Optional[str] = None) -> Dict[str, Any]:
+    """Rebase a clean draft onto the installed revision, or `continue` or `abort` a stopped one."""
+    if action not in (None, "continue", "abort"):
+        raise DraftError("invalid-action", "a rebase action must be continue or abort")
     worktree, _ = find(repo, name)
     with _locked(worktree):
         state = _recover(worktree, _read_state(worktree))
-        if _rebase_in_progress(worktree):
-            raise DraftError("rebase-conflict", "draft already has a rebase conflict to resolve or abort")
+        if action == "continue":
+            return _continue_rebase(repo, worktree, state)
+        if action == "abort":
+            return _abort_rebase(repo, worktree, state)
+        _refuse_pending_rebase(worktree, state)
         if _revision(worktree) != state["revision"]:
             raise DraftError("stale-revision", "draft checkout moved outside the draft service")
         if _git(worktree, "status", "--porcelain", "--untracked-files=all").stdout.strip():
             raise DraftError("dirty-draft", "draft must be clean before rebasing")
         installed = _revision(repo)
+        state["pending_rebase"] = {"onto": installed, "from": state["revision"]}
+        _atomic_json(_paths(worktree)["state"], state)
         run = _git(worktree, "rebase", installed, check=False)
         if run.returncode:
-            detail = run.stderr.strip() or run.stdout.strip() or "rebase stopped on a conflict"
-            raise DraftError("rebase-conflict", detail)
-        revision = _revision(worktree)
-        state["base_ref"] = "installed"
-        state["base_revision"] = installed
-        state["revision"] = revision
-        _atomic_json(_paths(worktree)["state"], state)
-        config = _paths(worktree)["config"]
-        _snapshot(_paths(worktree), revision, config.read_bytes() if config.is_file() else None)
-        return describe(repo, worktree, state)
+            if not _rebase_in_progress(worktree) and _revision(worktree) == state["revision"]:
+                # Git refused before starting (a hook, a held lock): nothing is left to finish.
+                state.pop("pending_rebase", None)
+                _atomic_json(_paths(worktree)["state"], state)
+                detail = run.stderr.strip() or run.stdout.strip() or "git rebase failed"
+                raise DraftError("git-failed", _public_detail(detail, {"<draft>": worktree}))
+            raise _rebase_stopped(worktree, state, run)
+        return _settle_rebase(repo, worktree, state, installed)
 
 
 def discard(
     repo: Path,
     name: str,
-    remove_worktree: Callable[[Path, Path, str, str], None],
+    remove_worktree: Callable[[Path, Path, str, str], Optional[List[str]]],
 ) -> Dict[str, Any]:
-    worktree, _ = find(repo, name)
-    with _locked(worktree):
-        state = _recover(worktree, _read_state(worktree))
-        if _rebase_in_progress(worktree):
-            raise DraftError("rebase-conflict", "abort or resolve the draft rebase before discarding")
-        if _revision(worktree) != state["revision"]:
-            raise DraftError("stale-revision", "draft checkout moved outside the draft service")
-        symbolic = _git(worktree, "symbolic-ref", "--quiet", "--short", "HEAD", check=False)
-        if symbolic.returncode or symbolic.stdout.strip() != state["branch"]:
-            raise DraftError("branch-mismatch", "draft branch no longer matches its recorded branch")
-        try:
-            remove_worktree(repo, worktree, state["branch"], state["revision"])
-        except SystemExit as exc:
-            raise DraftError("discard-failed", str(exc)) from exc
-    return {"discarded": state["name"], "draft_id": state["draft_id"], "branch": state["branch"]}
+    """Discard a draft under the create lock, taken before the draft's own lock and never after it.
+
+    Holding the create lock keeps a create or a half-created draft's cleanup from interleaving
+    with the removal, where its prune could drop the registration the removal still needs.
+    """
+    with create_lock(repo):
+        worktree, _ = find(repo, name)
+        with _locked(worktree):
+            state = _recover(worktree, _read_state(worktree))
+            _refuse_pending_rebase(worktree, state)
+            if _revision(worktree) != state["revision"]:
+                raise DraftError("stale-revision", "draft checkout moved outside the draft service")
+            symbolic = _git(worktree, "symbolic-ref", "--quiet", "--short", "HEAD", check=False)
+            if symbolic.returncode or symbolic.stdout.strip() != state["branch"]:
+                raise DraftError("branch-mismatch", "draft branch no longer matches its recorded branch")
+            try:
+                kept = remove_worktree(repo, worktree, state["branch"], state["revision"])
+            except SystemExit as exc:
+                raise DraftError("discard-failed", str(exc)) from exc
+    result = {"discarded": state["name"], "draft_id": state["draft_id"], "branch": state["branch"]}
+    if kept:
+        result["kept"] = list(kept)
+    return result
