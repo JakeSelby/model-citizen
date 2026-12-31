@@ -58,10 +58,17 @@ class OperationalLookBrowserTests(unittest.TestCase):
 
     def _go(self, route: str) -> None:
         # Geometry needs the page rendered, not its text frozen: a live doctor count may still move.
-        self.devtools.evaluate("location.hash = %s" % json.dumps("#" + route))
+        # The hash changes before React renders the route, so the previous page's heading would
+        # pass the wait; the heading must be a different node from the one shown before leaving.
+        target = json.dumps("#" + route)
+        self.devtools.evaluate(
+            "(() => { window.__operationalStale = location.hash === %s ? null"
+            " : document.querySelector('main h1'); location.hash = %s; return true; })()"
+            % (target, target))
         self._wait("location.hash === %s && document.querySelector('main h1') !== null"
+                   " && document.querySelector('main h1') !== window.__operationalStale"
                    " && !document.querySelector('[aria-busy=true], .mantine-Loader-root')"
-                   " && !document.body.innerText.includes('Reading where setup stands')" % json.dumps("#" + route),
+                   " && !document.body.innerText.includes('Reading where setup stands')" % target,
                    "%s did not render" % route, seconds=60.0)
 
     def test_the_shell_is_a_220_px_navbar_with_a_hairline_and_a_header_that_never_covers_the_page(self):

@@ -141,6 +141,26 @@ class ScannerTests(unittest.TestCase):
         self.assertNotIn(str(unsafe.absolute()), paths)
         self.assertIn("library", topics)
 
+    def test_a_symlink_loop_is_unresolved_not_fatal_on_python_3_9(self):
+        loop = self.primitives / "rules" / "loop.md"
+        loop.symlink_to(loop)
+        target = self.primitives / "rules" / "target.txt"
+        target.write_text("first", encoding="utf-8")
+        linked = self.primitives / "rules" / "linked.md"
+        linked.symlink_to(target)
+        original = Path.resolve
+
+        def resolve(path, *args, **kwargs):
+            # Python 3.9 raises RuntimeError for a loop where later versions raise OSError.
+            if path.name == "loop.md":
+                raise RuntimeError("Symlink loop from %r" % str(path))
+            return original(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "resolve", resolve):
+            snapshot = self.scanner.scan()
+        self.assertIsNone(snapshot[str(loop.absolute())][0])
+        self.assertIsNotNone(snapshot[str(linked.absolute())][0])
+
     def test_config_symlinks_track_contained_targets_and_reject_outside_targets(self):
         config = self.home / ".config" / "agent-harness" / "config.json"
         target = config.parent / "config-target.json"

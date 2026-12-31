@@ -14,7 +14,7 @@ from pathlib import Path
 from unittest import mock
 
 from test_harness import REPO, harness
-from harness_core.studio import evaluation, run_store, runs, server
+from harness_core.studio import evaluation, runs, server
 from studio_target_support import FixtureTargetService
 
 import test_evidence_bundle as bundle_tests  # a module import keeps its tests out of this module
@@ -41,6 +41,13 @@ PAIR = {"name": "cost-pair", "sha256": "c" * 64, "factor": "HARNESS_STANCE_COST"
         "reference": "balanced", "treatment": "economy"}
 ABLATION = {"name": "drop-rule", "sha256": "d" * 64,
             "arms": [{"id": "no-rule", "removes": "rules/conciseness"}]}
+# Run ids the pre-contract importer gave the default ``row()`` in each file, pinned so a change to
+# the id helpers cannot move the ids and the expectation together. Printed by
+# uuid5(NAMESPACE_URL, "model-citizen:benchmark-result:<path>:" + sha256(canonical identity)).
+LEGACY_IDS = {
+    "benchmarks/v1/results.jsonl": "bf5a3b19-12ad-5bfd-844f-012bfc91328d",
+    "benchmarks/pack-a/results.jsonl": "dc51840b-8d04-5a2c-9a95-4d8552d0a534",
+}
 PACK = {"name": "evals", "version": "1.0.0", "commit": "e" * 40, "digest": "f" * 64}
 
 
@@ -120,6 +127,7 @@ class RunStoreContractTests(unittest.TestCase):
             "timeout_seconds": 10, "targets": ["installed"]}]}))
         self.supervisor = runs.RunSupervisor(self.root / "state", self.catalog,
                                              target_service=FixtureTargetService())
+        self.addCleanup(self.supervisor.close)
 
     def write(self, name, rows):
         path = self.repository / "benchmarks" / name / "results.jsonl"
@@ -135,8 +143,8 @@ class RunStoreContractTests(unittest.TestCase):
                                                  error="timeout")])
         report = self.supervisor.reindex(self.repository)
         self.assertEqual(report["skipped"], [])
-        legacy = run_store._stable_id("benchmark-result", relative, run_store._digest(
-            {"task": "alpha", "arm": "harness", "rep": 1, "harness_sha": SHA, "tag": "v1.0.0"}))
+        self.assertEqual(relative, "benchmarks/v1/results.jsonl")
+        legacy = LEGACY_IDS[relative]
         ids = {record["run_id"] for record in self.records()}
         self.assertIn(legacy, ids)
         again = self.supervisor.reindex(self.repository)
@@ -170,8 +178,8 @@ class RunStoreContractTests(unittest.TestCase):
         self.write("pack-b", [row(**replay_pack.identity(dict(PACK, digest="0" * 64)))])
         report = self.supervisor.reindex(self.repository)
         self.assertEqual(report["skipped"], [])
-        legacy = run_store._stable_id("benchmark-result", first, run_store._digest(
-            {"task": "alpha", "arm": "harness", "rep": 1, "harness_sha": SHA, "tag": "v1.0.0"}))
+        self.assertEqual(first, "benchmarks/pack-a/results.jsonl")
+        legacy = LEGACY_IDS[first]
         before = {r["run_id"]: r["evaluation"]["pack"]["pack_digest"] for r in self.records()}
         self.assertEqual(before[legacy], "f" * 64)
         self.assertEqual(sorted(before.values()), ["0" * 64, "f" * 64])
@@ -219,6 +227,7 @@ class ProofBundleTests(unittest.TestCase):
         catalog.write_text(json.dumps({"schema_version": 1, "suites": []}))
         self.supervisor = runs.RunSupervisor(self.root / "state", catalog,
                                              target_service=FixtureTargetService())
+        self.addCleanup(self.supervisor.close)
 
     def cli(self):
         done = subprocess.run([sys.executable, str(REPO / "bin" / "harness"), "evidence", "verify",
@@ -291,10 +300,11 @@ class UsageLedgerTests(unittest.TestCase):
         self.assertEqual(status, 0)
         document = json.loads(output.getvalue())
         self.assertEqual(document["schema_version"], harness.USAGE_JSON_VERSION)
-        text = json.dumps(document)
-        self.assertIn("2.5", text)
+        totals = document["totals"]
+        self.assertEqual((totals["actual_spend_usd"], totals["actual_spend_runs"]), (2.5, 1))
+        self.assertEqual(document["unknown_metrics"], [])
         for metric in harness.RATE_FIELDS:
-            self.assertNotIn('"%s": 1' % metric, json.dumps(document.get("unknown") or {}))
+            self.assertEqual(totals["unknown_token_runs"].get(metric, 0), 0, metric)
 
 
 if __name__ == "__main__":

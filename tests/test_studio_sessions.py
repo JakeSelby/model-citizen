@@ -91,6 +91,25 @@ class OverviewTests(unittest.TestCase):
         self.assertEqual((found["summary"]["calls"], found["summary"]["over_limit"]), (1, 0))
         self.assertEqual(found["sessions"][0]["subagent_calls"], 1)
 
+    def test_cost_per_turn_counts_only_in_window_main_thread_calls(self):
+        long_ago = base.stamp(NOW - dt.timedelta(days=9))
+        side = [tx.reply(3, "a1", input=5000, output=5000, sidechain=True)]
+        self.files.write("long", [dict(tx.prompt(0), timestamp=long_ago),
+                                  dict(tx.reply(1, "m0", read=1000), timestamp=long_ago),
+                                  tx.reply(2, "m1", read=1000)], subagents={"x": side})
+        summary = self.overview(days=7)["summary"]
+        self.assertEqual((summary["calls"], summary["turns"]), (1, 1))
+        self.assertIsNotNone(summary["cost"])
+        self.assertAlmostEqual(summary["mean_turn_cost"], summary["cost"], places=6)
+
+    def test_cost_per_turn_leaves_out_subagent_calls(self):
+        side = [tx.reply(2, "a1", input=5000, output=5000, sidechain=True)]
+        self.files.write("main", [tx.prompt(0), tx.reply(1, "m1", read=1000)],
+                         subagents={"x": side})
+        summary = self.overview()["summary"]
+        self.assertEqual(summary["turns"], 1)
+        self.assertAlmostEqual(summary["mean_turn_cost"], summary["cost"], places=6)
+
     def test_calls_before_the_window_are_not_counted_though_their_session_is_listed(self):
         old = dict(tx.reply(1, "m0", read=300000), timestamp=base.stamp(NOW - dt.timedelta(days=9)))
         self.files.write("long", [old, tx.prompt(0), tx.reply(1, "m1", read=1000)])

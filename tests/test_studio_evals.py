@@ -79,6 +79,15 @@ class PreregistrationTests(unittest.TestCase):
                           items[0]["deviations"]), ("2026-10-03", "running", "does it?", 2))
         self.assertEqual((items[1]["date"], items[1]["status"]), ("2026-09-01", None))
 
+    def test_nested_plans_are_listed_with_their_full_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            nested = Path(tmp) / evals.PREREGISTRATION_DIR / "pilots"
+            nested.mkdir(parents=True)
+            (nested / "2026-10-02-nested.md").write_text("# Nested\n", encoding="utf-8")
+            items = evals.preregistrations(Path(tmp))["items"]
+        self.assertEqual([item["path"] for item in items],
+                         [evals.PREREGISTRATION_DIR + "/pilots/2026-10-02-nested.md"])
+
     def test_no_directory_is_an_empty_list(self):
         with tempfile.TemporaryDirectory() as tmp:
             self.assertEqual(evals.preregistrations(Path(tmp))["items"], [])
@@ -146,6 +155,25 @@ class BeforeAfterTests(unittest.TestCase):
                          [{"key": "m", "before": 1, "after": 3, "delta": 2.0},
                           {"key": "model", "before": "opus", "after": None, "delta": None}])
 
+    def test_a_measured_row_shifted_by_a_later_read_is_not_paired(self):
+        named = [{"unit": "voice", "value": "a", "start": "2026-10-01T09:00:00Z",
+                  "end": "2026-10-01T10:00:00Z", "source": "none"},
+                 {"unit": "voice", "value": "b", "start": "2026-10-01T10:00:00Z",
+                  "end": None, "source": "usage"}]
+
+        def row(start, end, sessions):
+            return {"item_id": "voice", "item_label": "Voice", "setting_label": "x",
+                    "period": {"start": start, "end": end}, "status": "measured",
+                    "metrics": {"sessions": sessions}}
+        # A 09:00 baseline appended between the two reads adds a period to the measured list.
+        shifted = [row(None, "2026-10-01T09:00:00Z", 1),
+                   row("2026-10-01T09:00:00Z", "2026-10-01T10:00:00Z", 2),
+                   row("2026-10-01T10:00:00Z", None, 3)]
+        with mock.patch.object(periods, "periods", return_value=named), \
+                mock.patch.object(periods, "efficacy_rows", return_value={"rows": shifted}):
+            found = evals.surface_boundaries("stances", days=30, home=self.home.root)
+        self.assertEqual(found, [])
+
     def test_a_failing_surface_is_named_and_the_rest_stand(self):
         stance_change(self.home)
         periods.register_surface("broken", lambda ctx: 1 / 0, lambda *a: {})
@@ -170,6 +198,14 @@ class BeforeAfterTests(unittest.TestCase):
         every = evals.ready_items(self.home.root, now=NOW)
         self.assertTrue(all(i["id"].startswith("evals:") for i in every), every)
         self.assertTrue(all(i["action"]["href"].startswith("/") for i in every), every)
+
+    def test_a_setting_replaced_before_its_window_finished_is_not_a_home_item(self):
+        rows = [usage_row(days_ago(n), voice="answer-card") for n in (20, 15)]
+        rows += [usage_row(days_ago(n), voice="concise") for n in (9, 8)]
+        rows += [usage_row(days_ago(n), voice="scannable") for n in (6, 5, 4)]
+        self.home.usage(rows)
+        self.assertEqual([i for i in evals.ready_items(self.home.root, now=NOW)
+                          if "concise" in i["detail"].split(" to ")[-1]], [])
 
     def test_a_period_still_measuring_is_not_yet_a_home_item(self):
         rows = [usage_row(days_ago(n), voice="answer-card") for n in (20, 15)]
@@ -248,6 +284,16 @@ class AutoTrimTests(unittest.TestCase):
         self.assertEqual([(c["session_id"], c["context_tokens"], c["after_reset"])
                           for c in found["calls"]],
                          [("a", 200, False), ("a", 30, True), ("a", 40, True), ("b", 10, True)])
+
+    def test_calls_before_the_window_set_the_reset_but_are_not_counted(self):
+        module = snapshot_module([{"session_id": "a", "calls": [
+            call("a", "2026-09-01T00:00:01Z", 900_000),
+            call("a", "2026-09-01T00:00:02Z", 800_000, "compact"),
+            call("a", "2026-10-10T00:00:03Z", 40)]}])
+        with mock.patch.object(evals, "transcripts", module):
+            found = evals._context_calls(Path("/h"), 9, NOW)
+        self.assertEqual([(c["ts"], c["after_reset"]) for c in found["calls"]],
+                         [("2026-10-10T00:00:03Z", True)])
 
     def test_sidechain_calls_are_left_out(self):
         module = snapshot_module([{"session_id": "a", "calls": [

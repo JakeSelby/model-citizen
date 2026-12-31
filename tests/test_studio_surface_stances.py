@@ -35,6 +35,15 @@ class StancesProviderTests(unittest.TestCase):
         self.assertEqual([o[1] for o in found["cost"]["observations"]], ["balanced", "(unset)"])
         self.assertEqual([o[1] for o in found["testing"]["observations"]], ["(unset)", "(unset)"])
 
+    def test_a_stance_first_seen_later_keeps_its_earlier_unset_span(self):
+        rows = [usage_row(days_ago(4)),
+                usage_row(days_ago(3), stances={"voice": "concise", "delegation": "tiered"})]
+        self.home.usage(rows)
+        found = stances.items(periods._context(self.home.root, 30, NOW))
+        self.assertEqual([o[1] for o in found["delegation"]["observations"]],
+                         ["(unset)", "tiered"])
+        self.assertEqual([o[1] for o in found["voice"]["observations"]], ["concise", "concise"])
+
     def test_config_value_ignores_a_non_string_or_missing_stance(self):
         self.assertEqual(stances.config_value({"stances": {"voice": "concise"}}, "voice"), "concise")
         self.assertIsNone(stances.config_value({"stances": {"voice": ""}}, "voice"))

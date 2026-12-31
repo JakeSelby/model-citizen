@@ -46,6 +46,17 @@ class PackLocationTests(unittest.TestCase):
         self.assertEqual([item["name"] for item in catalog["packs"]], ["test-pack"])
         self.assertEqual(catalog["default_pack"], found["packs"][0]["digest"])
 
+    def test_the_candidate_cap_counts_packs_not_unrelated_siblings(self):
+        for index in range(5):
+            (self.folder / ("a-file-%d" % index)).write_text("x", encoding="utf-8")
+            (self.folder / ("b-folder-%d" % index)).mkdir()
+        for name in ("z-pack-1", "z-pack-2", "z-pack-3"):
+            (self.folder / name).mkdir()
+            (self.folder / name / packs.PACK_FILE).write_text("{}", encoding="utf-8")
+        with self.located(), mock.patch.object(packs, "MAX_CANDIDATES", 2):
+            found = packs.candidates(REPO)
+        self.assertEqual(found, [self.folder / "z-pack-1", self.folder / "z-pack-2"])
+
     def test_an_unset_location_searches_beside_the_checkout(self):
         with mock.patch.dict(os.environ, {packs.PACKS_ENV: ""}):
             self.assertEqual(packs.search_folders(self.folder / "checkout"), [self.folder])

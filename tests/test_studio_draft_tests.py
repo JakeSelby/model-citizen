@@ -180,6 +180,17 @@ class PowerTests(unittest.TestCase):
                 draft_tests.power(Path(empty), 3, 5, {"effect": 0.15, "cv": None})
         self.assertEqual(caught.exception.code, "draft_test_planning_unavailable")
 
+    def test_a_non_finite_declared_cv_is_malformed(self):
+        for cv in ("NaN", "Infinity"):
+            with tempfile.TemporaryDirectory() as root:
+                manifest = Path(root) / draft_tests.PLANNING_MANIFEST
+                manifest.parent.mkdir(parents=True)
+                manifest.write_text('{"planning": {"cv": %s, "source": "pilot"}}' % cv,
+                                    encoding="utf-8")
+                with self.assertRaises(draft_tests.DraftTestError) as caught:
+                    draft_tests.declared_planning(Path(root))
+            self.assertEqual(caught.exception.code, "draft_test_planning_unavailable")
+
     def test_an_effect_or_cv_out_of_range_is_refused(self):
         for effect, cv in ((0, None), (1, None), (True, None), ("0.1", None), (0.1, 0), (0.1, "x")):
             with self.assertRaises(draft_tests.DraftTestError):
@@ -359,10 +370,24 @@ class VerdictTests(unittest.TestCase):
             test = draft_tests.verdicts(supervisor, REPO, supervisor.state_root, "tuned")["checkpoints"][0]["latest"]
         self.assertEqual((test["verdict"], test["spend_usd"]), ("running", None))
         del supervisor.records[RUN_ONE]
+        # As the real supervisor sees an unknown run: no state directory of its own.
+        (supervisor.root / RUN_ONE).rename(supervisor.root / "gone")
         with draft_at():
             test = draft_tests.verdicts(supervisor, REPO, supervisor.state_root, "tuned")["checkpoints"][0]["latest"]
         self.assertEqual((test["verdict"], test["reasons"]),
                          ("unavailable", ["the run is no longer known"]))
+
+    def test_a_missing_file_of_another_run_is_a_retryable_read_not_an_unknown_run(self):
+        # `show` reconciles every run first, so another run's missing run.json surfaces here.
+        supervisor = tested(self.tmp.name, [(RUN_ONE, FIRST_REV, CHEAPER, "2026-10-01T00:00:00+00:00")])
+
+        def failing_show(_run_id):
+            raise runs.RunError("run state is unreadable") from FileNotFoundError("run.json")
+
+        with draft_at(), mock.patch.object(supervisor, "show", failing_show):
+            with self.assertRaises(compare.CompareError) as raised:
+                draft_tests.verdicts(supervisor, REPO, supervisor.state_root, "tuned")
+        self.assertEqual(raised.exception.code, compare.UNREADABLE)
 
     def test_a_verdict_is_kept_for_each_checkpoint_and_marked_stale_once_the_draft_changes(self):
         supervisor = tested(self.tmp.name, [
@@ -404,10 +429,17 @@ class VerdictTests(unittest.TestCase):
         cache = supervisor.state_root / draft_tests.RECORDS_DIR / draft_tests.CACHE_DIR
         self.assertEqual(sorted(path.name.split(".")[0] for path in cache.iterdir()),
                          [RUN_ONE, RUN_THREE])
-        # The cache is on disk, so another process (the CLI) reads it without comparing.
+        with draft_at(SECOND_REV):
+            refreshed = draft_tests.verdicts(supervisor, REPO, supervisor.state_root, "tuned")
+        # The cache is on disk, so another consumer (the CLI) reads it without comparing: a
+        # supervisor of its own over the same state, so nothing held in memory can answer.
+        fresh = Runs(supervisor.root)
+        fresh.records = dict(supervisor.records)
+        fresh.state_root = supervisor.state_root
         with draft_at(SECOND_REV), mock.patch.object(compare, "compare",
                                                      side_effect=AssertionError("compared")):
-            third = draft_tests.verdicts(supervisor, REPO, supervisor.state_root, "tuned")
+            third = draft_tests.verdicts(fresh, REPO, fresh.state_root, "tuned")
+        self.assertEqual(third, refreshed)
         self.assertEqual(third["checkpoints"][1], first["checkpoints"][1])
 
     def test_a_result_file_outside_its_run_or_symlinked_is_not_hashed_or_cached(self):
@@ -453,6 +485,30 @@ class VerdictTests(unittest.TestCase):
             payload = draft_tests.verdicts(supervisor, REPO, supervisor.state_root, "tuned")
         self.assertEqual((payload["tests"], payload["checkpoints"], payload["unreadable_records"]),
                          ([], [], 1))
+
+    def test_a_record_with_a_mistyped_field_is_counted_unreadable_and_the_rest_still_sort(self):
+        supervisor = tested(self.tmp.name, [
+            (RUN_ONE, FIRST_REV, CHEAPER, "2026-10-01T00:00:00+00:00"),
+            (RUN_TWO, FIRST_REV, CHEAPER, "2026-10-02T00:00:00+00:00")])
+        path = supervisor.state_root / draft_tests.RECORDS_DIR / (RUN_TWO + ".json")
+        path.write_text(json.dumps(dict(json.loads(path.read_text()), created_at=None)),
+                        encoding="utf-8")
+        with draft_at():
+            payload = draft_tests.verdicts(supervisor, REPO, supervisor.state_root, "tuned")
+        self.assertEqual([test["run_id"] for test in payload["tests"]], [RUN_ONE])
+        self.assertEqual(payload["unreadable_records"], 1)
+
+    def test_a_cached_verdict_that_is_not_a_string_is_a_cache_miss(self):
+        supervisor = tested(self.tmp.name, [(RUN_ONE, FIRST_REV, CHEAPER, "2026-10-01T00:00:00+00:00")])
+        with draft_at():
+            first = draft_tests.verdicts(supervisor, REPO, supervisor.state_root, "tuned")
+        cache = supervisor.state_root / draft_tests.RECORDS_DIR / draft_tests.CACHE_DIR
+        (entry,) = list(cache.iterdir())
+        entry.write_text(json.dumps(dict(json.loads(entry.read_text()), verdict=[])), encoding="utf-8")
+        with draft_at(), mock.patch.object(compare, "compare", wraps=compare.compare) as counted:
+            second = draft_tests.verdicts(supervisor, REPO, supervisor.state_root, "tuned")
+        self.assertEqual(counted.call_count, 1)
+        self.assertEqual(second, first)
 
     def test_an_unreadable_recorded_power_check_is_said_and_the_verdict_still_read(self):
         supervisor = tested(self.tmp.name, [(RUN_ONE, FIRST_REV, CHEAPER, "2026-10-01T00:00:00+00:00")])
@@ -621,11 +677,43 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(fixture, json.loads(json.dumps(payload)))
 
 
+VERDICT_KEYS = frozenset(("base_revision", "checkpoints", "draft", "evidence_note",
+                          "registrations", "revision", "schema_version", "tests",
+                          "unreadable_records"))
+
+
+def checked_verdicts(status, payload):
+    """`payload` if the verdicts route answered 200 with a whole verdict; else an error, so
+    `--write` never replaces the display fixture with a refusal."""
+    if status != 200 or not isinstance(payload, dict) or set(payload) != VERDICT_KEYS \
+            or not payload["checkpoints"] or not payload["tests"]:
+        raise RuntimeError("the verdicts route did not return a verdict (%s): %r"
+                           % (status, payload))
+    return payload
+
+
 def fixture_payload():
     with tempfile.TemporaryDirectory() as tmp:
         supervisor = tested(tmp, [(RUN_ONE, FIRST_REV, CHEAPER, "2026-10-01T00:00:00+00:00")])
         with draft_at(SECOND_REV):
-            return route_call(supervisor, "/api/configure/test/verdicts", {"draft": "tuned"})[1]
+            return checked_verdicts(*route_call(supervisor, "/api/configure/test/verdicts",
+                                                {"draft": "tuned"}))
+
+
+class FixtureWriterTests(unittest.TestCase):
+    def test_the_written_fixture_is_the_checked_route_payload(self):
+        fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
+        self.assertEqual(json.loads(json.dumps(fixture_payload())), fixture)
+
+    def test_a_refused_or_partial_verdict_is_never_written(self):
+        whole = dict.fromkeys(VERDICT_KEYS, [1])
+        for status, payload in ((404, {"error": "draft_not_found"}), (500, whole),
+                                (200, {"error": "draft_not_found"}),
+                                (200, dict(whole, checkpoints=[]))):
+            with self.subTest(status=status, payload=payload):
+                with self.assertRaises(RuntimeError):
+                    checked_verdicts(status, payload)
+        self.assertIs(checked_verdicts(200, whole), whole)
 
 
 class DraftTestRouteSecurityTests(studio_security.StudioSecurityFixture):

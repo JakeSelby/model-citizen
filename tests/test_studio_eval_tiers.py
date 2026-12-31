@@ -390,12 +390,18 @@ class PaidRunnerTests(unittest.TestCase):
 
 class FreeRunnerTests(unittest.TestCase):
     def test_rule_detection_matches_the_cli_and_never_writes_the_saved_directory(self):
-        before = sorted(path.name for path in RAW.iterdir())
-        result = eval_tiers.run_rule_detection(REPO, RAW)
-        self.assertEqual(sorted(path.name for path in RAW.iterdir()), before)
+        def saved():
+            return {path.relative_to(RAW).as_posix(): path.read_bytes()
+                    for path in RAW.rglob("*") if path.is_file()}
+
+        before = saved()
         with tempfile.TemporaryDirectory() as tmp:
+            # The CLI's copy is taken from the untouched inputs, before either implementation runs.
             copy = Path(tmp) / "raw"
             shutil.copytree(str(RAW), str(copy))
+            result = eval_tiers.run_rule_detection(REPO, RAW)
+            # Contents as well as names: an overwrite leaves the listing unchanged.
+            self.assertEqual(saved(), before)
             subprocess.run([sys.executable, str(REPO / "scripts" / "cost_bench.py"), "detect",
                             "--raw", str(copy)], check=True, stdout=subprocess.PIPE)
             expected = [json.loads(line) for line in
@@ -466,10 +472,15 @@ class FreeRunnerTests(unittest.TestCase):
         committed = json.loads(engine.MATRIX.read_text(encoding="utf-8"))
         self.assertEqual(result["moved"], [])
         expanded = engine.expand(committed)
+        coordinates = []
         for row in committed["rows"]:
             for line in result["grid"][row]:
+                self.assertEqual(len(line["cells"]), len(committed["variants"]), line["call"])
                 for variant, cell in zip(committed["variants"], line["cells"]):
                     self.assertEqual(cell, expanded[(row, line["call"], variant)])
+                    coordinates.append((row, line["call"], variant))
+        # Every engine coordinate exactly once: a repeated call cannot stand in for an omitted one.
+        self.assertEqual(sorted(coordinates), sorted(expanded))
         self.assertEqual(sum(len(line["cells"]) for lines in result["grid"].values()
                              for line in lines), len(expanded))
         self.assertEqual(json.loads(HOOK_RESULT.read_text()), result)
@@ -503,6 +514,18 @@ class ResultTests(unittest.TestCase):
             with self.assertRaises(runs.RunError):
                 eval_tiers.result_payload(supervisor, RUN_ID)
 
+
+    def test_a_truncated_paid_analysis_is_an_analysis_error_not_a_failed_request(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            supervisor = FakeSupervisor(tmp)
+            run_dir = Path(tmp) / RUN_ID
+            (run_dir / "eval").mkdir(parents=True)
+            supervisor.records[RUN_ID] = {"run_id": RUN_ID, "suite_id": "unit-eval",
+                                          "status": "succeeded"}
+            (run_dir / "eval" / eval_tiers.ANALYSIS_NAME).write_text('{"result": {"des')
+            payload = eval_tiers.result_payload(supervisor, RUN_ID)
+            self.assertIsNone(payload["result"])
+            self.assertEqual(payload["analysis_error"], "no engine analysis was recorded for this run")
 
 class AdmissionTests(unittest.TestCase):
     def test_a_paid_tier_previews_through_the_guard_and_starts_on_the_same_revision(self):
@@ -743,8 +766,11 @@ class EvalRouteSecurityTests(studio_security.StudioSecurityFixture):
 
 def write_fixtures():
     with tempfile.TemporaryDirectory() as tmp:
-        _code, run_dir, _calls = run_unit_eval(tmp)
+        code, run_dir, _calls = run_unit_eval(tmp)
         analysis = json.loads((run_dir / "eval" / eval_tiers.ANALYSIS_NAME).read_text())
+    # A failed run writes no fixture: its analysis has no result to commit.
+    if code != 0 or not isinstance(analysis.get("result"), dict):
+        raise SystemExit("the unit run failed (exit %s); no fixture written" % code)
     UNIT_ANALYSIS.write_text(json.dumps(analysis["result"], indent=2, sort_keys=True) + "\n",
                              encoding="utf-8")
     # The runner's own result for the committed matrix: the engine's `expand`, nothing moved.

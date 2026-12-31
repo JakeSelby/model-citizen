@@ -18,6 +18,10 @@ import draft_support
 import test_studio_browser as browser_support
 from harness_core.studio import drafts
 
+# The editor binds CodeMirror's `Mod-a` and `Mod-s`: Command on macOS, Control elsewhere. The
+# DevTools modifier bits are Alt 1, Ctrl 2, Meta 4, Shift 8.
+MOD = 4 if sys.platform == "darwin" else 2
+
 
 class ModuleEditorBrowserTests(unittest.TestCase):
     _bootstrap = browser_support.StudioBrowserTests._bootstrap
@@ -81,6 +85,20 @@ class ModuleEditorBrowserTests(unittest.TestCase):
         })
         self.devtools.call("Page.addScriptToEvaluateOnNewDocument", {"source": """
             globalThis.__moduleCalls = [];
+            globalThis.__handledFlags = {};
+            // Marks a held response handled once the page has parsed it and a frame has passed, so
+            // a test can wait for the editor to apply or discard it instead of sleeping.
+            globalThis.__handled = (name, response) => {
+              const parse = response.json.bind(response);
+              response.json = async () => {
+                const value = await parse();
+                setTimeout(() => requestAnimationFrame(() => setTimeout(() => {
+                  globalThis.__handledFlags[name] = true;
+                })));
+                return value;
+              };
+              return response;
+            };
             globalThis.__setDraft = value => {
               const label = [...document.querySelectorAll('label')]
                 .find(item => item.textContent.trim().startsWith('Draft name'));
@@ -142,7 +160,7 @@ class ModuleEditorBrowserTests(unittest.TestCase):
         self.devtools.evaluate("document.querySelector('.cm-content').focus()")
         for kind in ("keyDown", "keyUp"):
             self.devtools.call("Input.dispatchKeyEvent", {
-                "type": kind, "key": "a", "code": "KeyA", "modifiers": 4,
+                "type": kind, "key": "a", "code": "KeyA", "modifiers": MOD,
                 "windowsVirtualKeyCode": 65,
             })
         self.devtools.call("Input.insertText", {"text": text})
@@ -163,6 +181,17 @@ class ModuleEditorBrowserTests(unittest.TestCase):
         self.devtools.call("Emulation.setDeviceMetricsOverride", {
             "width": 320, "height": 900, "deviceScaleFactor": 1, "mobile": False,
         })
+        self.devtools.call("Page.addScriptToEvaluateOnNewDocument", {"source": """
+            globalThis.__moduleCalls = [];
+            const originalFetch = globalThis.fetch.bind(globalThis);
+            globalThis.fetch = (input, init = {}) => {
+              const url = typeof input === 'string' ? input : input.url;
+              if (url.includes('/api/configure/module/save')) {
+                globalThis.__moduleCalls.push({kind: 'save'});
+              }
+              return originalFetch(input, init);
+            };
+        """})
         self.devtools.call("Page.navigate", {"url": self.started["url"] + "#/changes"})
         self.devtools.call("Page.bringToFront")
         self._wait_for_shell()
@@ -196,11 +225,11 @@ class ModuleEditorBrowserTests(unittest.TestCase):
         secret = "AKIA" + "A" * 16
         self.devtools.evaluate("document.querySelector('.cm-content').focus()")
         self.devtools.call("Input.dispatchKeyEvent", {
-            "type": "keyDown", "key": "a", "code": "KeyA", "modifiers": 4,
+            "type": "keyDown", "key": "a", "code": "KeyA", "modifiers": MOD,
             "windowsVirtualKeyCode": 65,
         })
         self.devtools.call("Input.dispatchKeyEvent", {
-            "type": "keyUp", "key": "a", "code": "KeyA", "modifiers": 4,
+            "type": "keyUp", "key": "a", "code": "KeyA", "modifiers": MOD,
             "windowsVirtualKeyCode": 65,
         })
         self.devtools.call("Input.insertText", {"text": "# Browser rule\n" + secret + "\n"})
@@ -231,14 +260,17 @@ class ModuleEditorBrowserTests(unittest.TestCase):
             "[...document.querySelectorAll('button')].find(b => b.textContent === 'Save checkpoint').disabled"
         ))
         self.devtools.call("Input.dispatchKeyEvent", {
-            "type": "keyDown", "key": "s", "code": "KeyS", "modifiers": 4,
+            "type": "keyDown", "key": "s", "code": "KeyS", "modifiers": MOD,
             "windowsVirtualKeyCode": 83,
         })
         self.devtools.call("Input.dispatchKeyEvent", {
-            "type": "keyUp", "key": "s", "code": "KeyS", "modifiers": 4,
+            "type": "keyUp", "key": "s", "code": "KeyS", "modifiers": MOD,
             "windowsVirtualKeyCode": 83,
         })
         time.sleep(0.3)
+        self.assertEqual(self.devtools.evaluate(
+            "__moduleCalls.filter(call => call.kind === 'save').length"
+        ), 0)
         self.assertIn(secret, self.devtools.evaluate("document.querySelector('.cm-content').textContent"))
         self.assertLessEqual(self.devtools.evaluate("document.documentElement.scrollWidth"), 320)
         worktree, state = drafts.find(browser_support.REPO, self.draft)
@@ -406,7 +438,7 @@ class ModuleEditorBrowserTests(unittest.TestCase):
         self.devtools.evaluate("document.querySelector('.cm-content').focus()")
         for kind in ("keyDown", "keyUp"):
             self.devtools.call("Input.dispatchKeyEvent", {
-                "type": kind, "key": "s", "code": "KeyS", "modifiers": 4,
+                "type": kind, "key": "s", "code": "KeyS", "modifiers": MOD,
                 "windowsVirtualKeyCode": 83,
             })
         time.sleep(0.5)
@@ -472,7 +504,7 @@ class ModuleEditorBrowserTests(unittest.TestCase):
         self.devtools.evaluate("document.querySelector('.cm-content').focus()")
         for kind in ("keyDown", "keyUp"):
             self.devtools.call("Input.dispatchKeyEvent", {
-                "type": kind, "key": "s", "code": "KeyS", "modifiers": 4,
+                "type": kind, "key": "s", "code": "KeyS", "modifiers": MOD,
                 "windowsVirtualKeyCode": 83,
             })
         self._wait("document.body.textContent.includes('Draft checkpoint saved')",
@@ -606,7 +638,8 @@ class ModuleEditorBrowserTests(unittest.TestCase):
         )
         self._wait("globalThis.__selectionSaved === true",
                    "newer parent revision was not accepted")
-        time.sleep(0.1)
+        self._wait("document.body.textContent.includes(%s)" % json.dumps(newer[:12]),
+                   "the editor did not apply the newer parent revision")
         self.devtools.evaluate(
             "[...document.querySelectorAll('button')].find(b => b.textContent === 'Retry save').click()"
         )
@@ -626,7 +659,7 @@ class ModuleEditorBrowserTests(unittest.TestCase):
         self.devtools.evaluate("document.querySelector('.cm-content').focus()")
         for kind in ("keyDown", "keyUp"):
             self.devtools.call("Input.dispatchKeyEvent", {
-                "type": kind, "key": "a", "code": "KeyA", "modifiers": 4,
+                "type": kind, "key": "a", "code": "KeyA", "modifiers": MOD,
                 "windowsVirtualKeyCode": 65,
             })
         self.devtools.call("Input.insertText", {"text": text})
@@ -762,7 +795,7 @@ class ModuleEditorBrowserTests(unittest.TestCase):
         self.devtools.evaluate("document.querySelector('.cm-content').focus()")
         for kind in ("keyDown", "keyUp"):
             self.devtools.call("Input.dispatchKeyEvent", {
-                "type": kind, "key": "a", "code": "KeyA", "modifiers": 4,
+                "type": kind, "key": "a", "code": "KeyA", "modifiers": MOD,
                 "windowsVirtualKeyCode": 65,
             })
         self.devtools.call("Input.insertText", {"text": "# Browser rule\n\nClean.\n"})
@@ -795,8 +828,8 @@ class ModuleEditorBrowserTests(unittest.TestCase):
                 payload.projections[0].text = 'Obsolete held preview marker.';
                 globalThis.__previewHeld = true;
                 await new Promise(resolve => { globalThis.__releaseHeldPreview = resolve; });
-                return new Response(JSON.stringify(payload), {status: 200,
-                  headers: {'Content-Type': 'application/json'}});
+                return __handled('preview', new Response(JSON.stringify(payload), {status: 200,
+                  headers: {'Content-Type': 'application/json'}}));
               }
               return originalFetch(input, init);
             };
@@ -820,6 +853,7 @@ class ModuleEditorBrowserTests(unittest.TestCase):
         self._wait("document.body.textContent.includes('Canonical draft module reloaded')",
                    "canonical reload did not settle")
         self.devtools.evaluate("globalThis.__releaseHeldPreview()")
+        self._wait("__handledFlags.preview === true", "the obsolete preview was not handled")
         time.sleep(0.3)
         self.assertNotIn("Obsolete held preview marker", self.devtools.evaluate(
             "document.body.textContent"
@@ -941,26 +975,26 @@ class ModuleEditorBrowserTests(unittest.TestCase):
                 previewHeld = true;
                 globalThis.__moduleCalls.push({kind: 'preview', body});
                 await globalThis.__previewGate;
-                return new Response(JSON.stringify({
+                return __handled('preview', new Response(JSON.stringify({
                   valid: true, error: '', error_code: '', base_revision: 'old',
                   source_digest: 'old', content_digest: 'old', unchanged: false,
                   module: null, diagnostics: [], budgets: [],
                   projections: [{runtime: 'codex', path: 'old',
                     text: 'Late preview marker.', truncated: false}],
                   nothing_applied: true,
-                }), {status: 200, headers: {'Content-Type': 'application/json'}});
+                }), {status: 200, headers: {'Content-Type': 'application/json'}}));
               }
               if (url.includes('/api/configure/module/save') && !saveHeld) {
                 saveHeld = true;
                 globalThis.__moduleCalls.push({kind: 'save', body});
                 await globalThis.__saveGate;
-                return new Response(JSON.stringify({
+                return __handled('save', new Response(JSON.stringify({
                   valid: true, error: '', error_code: '', base_revision: body.base_revision,
                   source_digest: body.source_digest, content_digest: 'late-save', unchanged: false,
                   module: null, diagnostics: [], budgets: [], projections: [],
                   nothing_applied: true, saved: true,
                   result: {revision: 'f'.repeat(40)}, saved_lint: [],
-                }), {status: 200, headers: {'Content-Type': 'application/json'}});
+                }), {status: 200, headers: {'Content-Type': 'application/json'}}));
               }
               return originalFetch(input, init);
             };
@@ -969,17 +1003,21 @@ class ModuleEditorBrowserTests(unittest.TestCase):
         self.devtools.evaluate("document.querySelector('.cm-content').focus()")
         for kind in ("keyDown", "keyUp"):
             self.devtools.call("Input.dispatchKeyEvent", {
-                "type": kind, "key": "a", "code": "KeyA", "modifiers": 4,
+                "type": kind, "key": "a", "code": "KeyA", "modifiers": MOD,
                 "windowsVirtualKeyCode": 65,
             })
         self.devtools.call("Input.insertText", {"text": "# Browser rule\n\nLate preview marker.\n"})
         self._wait("__moduleCalls.some(call => call.kind === 'preview')", "preview was not held")
         self._select("second-rule")
-        self.devtools.evaluate("__releasePreview()")
         self._wait(
             "document.querySelector('.cm-content')?.getAttribute('aria-label')?.includes('second-rule')",
-            "second module did not load after the stale preview settled",
+            "second module did not load while the stale preview was held",
         )
+        self.devtools.evaluate("__releasePreview()")
+        self._wait("__handledFlags.preview === true", "the stale preview was not handled")
+        self.assertIn("second-rule", self.devtools.evaluate(
+            "document.querySelector('.cm-content').getAttribute('aria-label')"
+        ))
         self.assertIn("Second clean", self.devtools.evaluate(
             "document.querySelector('.cm-content').textContent"
         ))
@@ -992,12 +1030,24 @@ class ModuleEditorBrowserTests(unittest.TestCase):
         )
         self._wait("__moduleCalls.some(call => call.kind === 'save')", "save was not held")
         self._select("browser-rule")
-        self.devtools.evaluate("__releaseSave()")
         self._wait(
             "document.querySelector('.cm-content')?.getAttribute('aria-label')?.includes('browser-rule')",
-            "first module did not load after the stale save settled",
+            "first module did not load while the stale save was held",
         )
-        self.assertIn("Clean", self.devtools.evaluate("document.querySelector('.cm-content').textContent"))
+        self.devtools.evaluate("__releaseSave()")
+        self._wait("__handledFlags.save === true", "the stale save was not handled")
+        self.assertIn("browser-rule", self.devtools.evaluate(
+            "document.querySelector('.cm-content').getAttribute('aria-label')"
+        ))
+        # The first module comes back with the text left unsaved in it, and the other module's late
+        # save has written nothing into it.
+        self._wait(
+            "document.body.textContent.includes('Your unsaved text for this module is restored')",
+            "the first module's unsaved text was not restored",
+        )
+        restored = self.devtools.evaluate("document.querySelector('.cm-content').textContent")
+        self.assertIn("Late preview marker.", restored)
+        self.assertNotIn("Late save response", restored)
         self.assertNotIn("Draft checkpoint saved", self.devtools.evaluate("document.body.textContent"))
 
     def test_delayed_inventory_and_keyed_reads_cannot_replace_newer_editor_ownership(self):
@@ -1025,6 +1075,20 @@ class ModuleEditorBrowserTests(unittest.TestCase):
         })
         self.devtools.call("Page.addScriptToEvaluateOnNewDocument", {"source": """
             globalThis.__moduleCalls = [];
+            globalThis.__handledFlags = {};
+            // Marks a held response handled once the page has parsed it and a frame has passed, so
+            // a test can wait for the editor to apply or discard it instead of sleeping.
+            globalThis.__handled = (name, response) => {
+              const parse = response.json.bind(response);
+              response.json = async () => {
+                const value = await parse();
+                setTimeout(() => requestAnimationFrame(() => setTimeout(() => {
+                  globalThis.__handledFlags[name] = true;
+                })));
+                return value;
+              };
+              return response;
+            };
             globalThis.__inventoryGate = new Promise(resolve => { __releaseInventory = resolve; });
             globalThis.__keyedGate = new Promise(resolve => { __releaseKeyed = resolve; });
             globalThis.__setDraft = value => {
@@ -1044,9 +1108,11 @@ class ModuleEditorBrowserTests(unittest.TestCase):
               const response = await originalFetch(input, init);
               if (url.includes('/api/configure/module/read') && !body.module && !heldInventory) {
                 heldInventory = true; __inventoryHeld = true; await __inventoryGate;
+                return __handled('inventory', response);
               } else if (url.includes('/api/configure/module/read')
                   && body.module?.includes('owner-one') && !heldKeyed) {
                 heldKeyed = true; __keyedHeld = true; await __keyedGate;
+                return __handled('keyed', response);
               }
               return response;
             };
@@ -1065,6 +1131,7 @@ class ModuleEditorBrowserTests(unittest.TestCase):
         self._wait("document.body.textContent.includes('Choose a draft-owned rule')",
                    "newer inventory did not load")
         self.devtools.evaluate("__releaseInventory()")
+        self._wait("__handledFlags.inventory === true", "the obsolete inventory was not handled")
         time.sleep(0.2)
         self._select("owner-one")
         self._wait("globalThis.__keyedHeld === true", "initial keyed read was not held")
@@ -1074,6 +1141,7 @@ class ModuleEditorBrowserTests(unittest.TestCase):
             "newer keyed read did not load",
         )
         self.devtools.evaluate("__releaseKeyed()")
+        self._wait("__handledFlags.keyed === true", "the obsolete keyed read was not handled")
         time.sleep(0.2)
         self.assertIn("Second", self.devtools.evaluate(
             "document.querySelector('.cm-content').textContent"
@@ -1106,14 +1174,14 @@ class ModuleEditorBrowserTests(unittest.TestCase):
                 held = true;
                 globalThis.__moduleCalls.push({kind: 'preview'});
                 await globalThis.__draftGate;
-                return new Response(JSON.stringify({
+                return __handled('preview', new Response(JSON.stringify({
                   valid: true, error: '', error_code: '', base_revision: 'old',
                   source_digest: 'old', content_digest: 'old', unchanged: false,
                   module: null, diagnostics: [], budgets: [],
                   projections: [{runtime: 'codex', path: 'old',
                     text: 'Late draft marker.', truncated: false}],
                   nothing_applied: true,
-                }), {status: 200, headers: {'Content-Type': 'application/json'}});
+                }), {status: 200, headers: {'Content-Type': 'application/json'}}));
               }
               return originalFetch(input, init);
             };
@@ -1122,7 +1190,7 @@ class ModuleEditorBrowserTests(unittest.TestCase):
         self.devtools.evaluate("document.querySelector('.cm-content').focus()")
         for kind in ("keyDown", "keyUp"):
             self.devtools.call("Input.dispatchKeyEvent", {
-                "type": kind, "key": "a", "code": "KeyA", "modifiers": 4,
+                "type": kind, "key": "a", "code": "KeyA", "modifiers": MOD,
                 "windowsVirtualKeyCode": 65,
             })
         self.devtools.call("Input.insertText", {"text": "# Browser rule\n\nLate draft marker.\n"})
@@ -1132,11 +1200,12 @@ class ModuleEditorBrowserTests(unittest.TestCase):
             "[...document.querySelectorAll('button')]"
             ".find(b => b.textContent === 'Load draft').click()"
         )
-        self.devtools.evaluate("__releaseDraft()")
         self._wait("document.body.textContent.includes(%s)" % json.dumps(
             "citizen draft settings read " + other
         ),
-                   "second draft module list did not load")
+                   "second draft module list did not load while the stale preview was held")
+        self.devtools.evaluate("__releaseDraft()")
+        self._wait("__handledFlags.preview === true", "the stale preview was not handled")
         self._choose("browser-rule")
         self.assertIn("Other draft", self.devtools.evaluate(
             "document.querySelector('.cm-content').textContent"

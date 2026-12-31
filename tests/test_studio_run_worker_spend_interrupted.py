@@ -17,10 +17,13 @@ from studio_target_support import FixtureTargetService
 _SOURCE = (
     "import json,os,pathlib,time\n"
     "path = pathlib.Path(os.environ['CITIZEN_STUDIO_RESULT'])\n"
-    "path.write_text(json.dumps(dict(schema_version=1, run_id=os.environ['CITIZEN_STUDIO_RUN_ID'],"
+    # Staged, given its mode and renamed into place, so the result never exists half-written.
+    "staged = path.with_name(path.name + '.staged')\n"
+    "staged.write_text(json.dumps(dict(schema_version=1, run_id=os.environ['CITIZEN_STUDIO_RUN_ID'],"
     " spend_usd=0.3, cases=[dict(id='case-one', status='completed', spend_usd=0.3)],"
     " stop_reason='runner_failure')))\n"
-    "path.chmod(0o600)\n"
+    "staged.chmod(0o600)\n"
+    "os.replace(str(staged), str(path))\n"
     "time.sleep(60)\n")
 # The catalog refuses braces in argv, so the runner's source travels base64-encoded.
 REPORT_THEN_WAIT = ("import base64; exec(base64.b64decode('%s'))"
@@ -33,10 +36,13 @@ class InterruptedPaidRunTests(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name).resolve()
         self.catalog = self.root / "suites.json"
+        self.use_timeout(2)
+
+    def use_timeout(self, seconds):
         self.catalog.write_text(json.dumps({"schema_version": 1, "suites": [{
             "id": "paid-suite", "version": 1, "argv": [sys.executable, "-c", REPORT_THEN_WAIT],
             "parameters": {}, "cost_class": "spends_usage", "expected_duration_seconds": 1,
-            "timeout_seconds": 2, "targets": ["installed"], "cases": ["case-one"]}]}))
+            "timeout_seconds": seconds, "targets": ["installed"], "cases": ["case-one"]}]}))
         self.supervisor = runs.RunSupervisor(self.root / "studio", self.catalog, 1,
                                              target_service=FixtureTargetService())
         self.addCleanup(self.supervisor.close)
@@ -71,6 +77,8 @@ class InterruptedPaidRunTests(unittest.TestCase):
         self.assertEqual(final["usage_ledger_state"], "recorded")
 
     def test_a_cancelled_run_keeps_the_spend_its_runner_reported(self):
+        # Longer than the readiness wait, so a slow host cannot time the run out before the cancel.
+        self.use_timeout(40)
         run_id = self.created()
         token = self.starting(run_id)
         def work():
@@ -87,8 +95,11 @@ class InterruptedPaidRunTests(unittest.TestCase):
         deadline = time.monotonic() + 20
         while not result.exists() and time.monotonic() < deadline:
             time.sleep(0.05)
-        self.supervisor.cancel(run_id)
-        worker.join(30)
+        try:
+            self.assertTrue(result.exists(), "the runner never published its spend result")
+        finally:
+            self.supervisor.cancel(run_id)
+            worker.join(30)
         final = self.supervisor.show(run_id)
         self.assertEqual((final["status"], final["spend_actual"]), ("cancelled", 0.3))
 
