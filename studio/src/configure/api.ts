@@ -1,7 +1,7 @@
 import type { ConfigureSchema, ValidationError } from "./model";
 import type { LibraryPayload, ModuleProjection as LibraryProjection, ProjectedModuleText } from "../library/model";
 import type { AuthoringPreview, AuthoringRead, AuthoringRequest, AuthoringSave } from "./authoringModel";
-import type { ApplyResult, ApplyReview } from "./applyModel";
+import type { ApplyResult, ApplyReview, RecoverRequest } from "./applyModel";
 
 export type DraftRead = {
   status: "ready" | "error" | "unavailable";
@@ -246,7 +246,7 @@ export async function applyDraft(draft: string, revision: string, confirm: strin
   return post<ApplyResult>("/api/configure/apply", { draft, revision, confirm });
 }
 
-/** Restore or abandon an interrupted apply; `confirm` is its draft's name typed back. */
-export async function recoverApply(action: "restore" | "abandon", confirm: string): Promise<ApplyResult> {
-  return post<ApplyResult>("/api/configure/apply/recover", { action, confirm });
+/** Restore or abandon the interrupted apply a review showed (`recoverRequest`). */
+export async function recoverApply(request: RecoverRequest): Promise<ApplyResult> {
+  return post<ApplyResult>("/api/configure/apply/recover", request);
 }

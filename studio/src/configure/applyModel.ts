@@ -26,7 +26,7 @@ export type ApplyReview = {
     branch: { name: string; revision: string; commands: string[] };
   } | null;
   interrupted: {
-    apply_id: string; draft: string; started: string; recover_command: string; abandon_command: string;
+    apply_id: string; draft: string; revision: string; started: string; recover_command: string; abandon_command: string;
     kind?: "apply" | "rollback";
   } | null;
   refusals: ApplyRefusal[];
@@ -125,6 +125,16 @@ export function outcomeAction(changed: boolean, started: number, current: number
 /** Whether a result changed the live harness: an apply, or a recovery that restored and synced. */
 export function changedLive(result: Pick<ApplyResult, "status">): boolean {
   return result.status === "applied" || result.status === "recovered";
+}
+
+export type RecoverRequest = { action: "restore" | "abandon"; confirm: string; apply_id: string; revision: string };
+
+/**
+ * The recover request for the interrupted apply on screen: its draft's name typed back, and its
+ * apply id and revision, so the server refuses a different one opened since (`recovery-changed`).
+ */
+export function recoverRequest(action: RecoverRequest["action"], interrupted: NonNullable<ApplyReview["interrupted"]>): RecoverRequest {
+  return { action, confirm: interrupted.draft, apply_id: interrupted.apply_id, revision: interrupted.revision };
 }
 
 /** Recover needs an interrupted apply on screen and its draft's name typed back. */

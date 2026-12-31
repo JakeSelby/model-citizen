@@ -10154,6 +10154,19 @@
       "provenance": "authored"
     },
     {
+      "bmad_id": "AH-B201",
+      "github_number": 1395,
+      "github_url": "https://github.com/JakeSelby/model-citizen/issues/1395",
+      "title": "Recovery can undo a different interrupted apply than the one confirmed",
+      "type": "bug",
+      "native_type": "Bug",
+      "artifact_path": "_bmad-output/implementation-artifacts/AH-B201.md",
+      "parent_bmad_id": "AH-E023",
+      "parent_github_number": 956,
+      "lifecycle": "active",
+      "provenance": "authored"
+    },
+    {
       "bmad_id": "AH-B205",
       "github_number": 1399,
       "github_url": "https://github.com/JakeSelby/model-citizen/issues/1399",

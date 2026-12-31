@@ -48,7 +48,8 @@ OWN_ROOT = module_authoring.OWN_ROOT
 CLI_COMMANDS = {
     "review": ("citizen", "draft", "review", "{draft}", "--json"),
     "apply": ("citizen", "draft", "apply", "{draft}", "--revision", "{revision}", "--json"),
-    "recover": ("citizen", "draft", "recover", "--draft", "{draft}", "[--abandon]", "--json"),
+    "recover": ("citizen", "draft", "recover", "--draft", "{draft}", "--apply-id", "{apply_id}",
+                "--revision", "{revision}", "[--abandon]", "--json"),
 }
 # Written by `config set` itself as a consequence of a stance key, never set on its own.
 DERIVED_KEYS = ("init_defaults",)
@@ -975,10 +976,47 @@ def running_apply(home: Path) -> str:
 
 def _interrupted_offer(intent: Mapping[str, Any]) -> Dict[str, Any]:
     return {"apply_id": str(intent.get("apply_id", "")), "draft": str(intent.get("draft", "")),
+            "revision": str(intent.get("revision") or ""),
             "kind": "rollback" if intent.get("kind") == "rollback" else "apply",
             "started": str(intent.get("ts", "")),
             "recover_command": "citizen draft recover --json",
             "abandon_command": "citizen draft recover --abandon --json"}
+
+
+def _recovery_changed(intent: Optional[Mapping[str, Any]], expected_apply_id: Optional[str],
+                      expected_revision: Optional[str], doing: str) -> Optional[Dict[str, Any]]:
+    """A refusal when the intent open now is not the one the person confirmed, else None.
+
+    `expected_apply_id` None binds nothing; "" says the person confirmed with no intent open.
+    `expected_revision` None binds nothing; otherwise it must equal the open intent's draft
+    revision, "" for an intent recorded without one.
+    """
+    if expected_apply_id is None and expected_revision is None:
+        return None
+    open_id = str(intent.get("apply_id") or "") if intent else ""
+    open_revision = str(intent.get("revision") or "") if intent else ""
+    same_id = expected_apply_id is None or open_id == expected_apply_id
+    if same_id and (expected_revision is None
+                    or (intent is not None and open_revision == expected_revision)):
+        return None
+    shown_revision = "revision %s" % (expected_revision or "(none)")
+    if expected_apply_id:
+        confirmed = "the interrupted apply %s" % expected_apply_id + (
+            " (%s)" % shown_revision if expected_revision is not None else "")
+    elif expected_apply_id is None:
+        confirmed = "an interrupted apply of %s" % shown_revision
+    else:
+        confirmed = "no interrupted apply"
+    if intent is None:
+        now = "none is open now"
+    elif expected_apply_id and same_id:
+        now = "it is of revision %s now" % (open_revision or "(none)")
+    else:
+        now = "the open one is now the %s (%s, revision %s)" % (
+            interrupted_what(intent), open_id, open_revision or "(none)")
+    return _result("refused", "recovery-changed", (
+        "you confirmed with %s open, but %s; review it again. Nothing was %s"
+        % (confirmed, now, doing)), apply_id=open_id)
 
 
 def _result(status: str, code: str, message: str, planned: Optional[Mapping[str, Any]] = None,
@@ -1016,12 +1054,16 @@ def _sync_settled(outcome: Mapping[str, Any], baseline: Iterable[str]) -> Tuple[
 
 
 def apply(repo: Path, name: str, revision: str, operations: Operations, actor: str = "citizen",
-          home: Optional[Path] = None, log: Optional[List[str]] = None) -> Dict[str, Any]:
+          home: Optional[Path] = None, log: Optional[List[str]] = None,
+          expected_apply_id: Optional[str] = None,
+          expected_revision: Optional[str] = None) -> Dict[str, Any]:
     """Apply the reviewed revision of a draft, or refuse with nothing written.
 
     The draft's writer lock is taken first and its checks run before the sync and configuration
     locks, so a long lint never holds up hooks, sync or `config set`. Under all three locks an
-    interrupted earlier apply is restored before anything else.
+    interrupted earlier apply is restored before anything else. `expected_apply_id` and
+    `expected_revision` name the interrupted apply the person confirmed restoring, "" for none
+    (`_recovery_changed`); a different one open under the locks is refused.
     """
     repo = Path(repo).resolve()
     home = home_dir() if home is None else Path(home)
@@ -1044,6 +1086,10 @@ def apply(repo: Path, name: str, revision: str, operations: Operations, actor: s
                 _sep, _colon, named = text.partition(": ")
                 return _result("refused", "busy", text + "; nothing was applied", holder=named)
             interrupted = unfinished_applies(home)
+            changed = _recovery_changed(interrupted[-1] if interrupted else None,
+                                        expected_apply_id, expected_revision, "applied")
+            if changed is not None:
+                return changed
             if interrupted and interrupted[-1].get("kind") == "rollback" \
                     and interrupted[-1].get("draft") != name:
                 # Restoring another draft's rollback needs that draft's own confirmation.
@@ -1318,12 +1364,16 @@ def _recover(home: Path, intent: Dict[str, Any], operations: Operations, log: Li
 
 
 def recover(operations: Operations, abandon: bool = False, draft: str = "", actor: str = "citizen",
-            home: Optional[Path] = None, log: Optional[List[str]] = None) -> Dict[str, Any]:
+            home: Optional[Path] = None, log: Optional[List[str]] = None,
+            expected_apply_id: Optional[str] = None,
+            expected_revision: Optional[str] = None) -> Dict[str, Any]:
     """Restore, or explicitly abandon, the open interrupted apply, under the sync and config locks.
 
     Abandoning keeps the current configuration and files as they are and closes the intent; it is
     the way out when the user has deliberately kept what the interrupted apply wrote. `draft`, when
-    given, must name the interrupted apply's draft, as the Studio's confirmation does.
+    given, must name the interrupted apply's draft, as the Studio's confirmation does;
+    `expected_apply_id` and `expected_revision`, when given, must name the intent open under the
+    locks, so a different interrupted apply is never restored on another one's confirmation.
     """
     home = home_dir() if home is None else Path(home)
     log = [] if log is None else log
@@ -1340,6 +1390,9 @@ def recover(operations: Operations, abandon: bool = False, draft: str = "", acto
         if not open_intents:
             return _result("refused", "nothing-to-recover", "no interrupted apply is open")
         intent = open_intents[-1]
+        changed = _recovery_changed(intent, expected_apply_id or None, expected_revision, "changed")
+        if changed is not None:
+            return changed
         if draft and draft != intent.get("draft"):
             return _result("refused", "confirmation-mismatch", (
                 "the open interrupted apply is of draft %s, not %s; nothing was changed"

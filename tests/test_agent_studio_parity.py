@@ -87,7 +87,8 @@ def cases(draft, revision, files):
             ["draft", "apply", d, "--revision", STALE],
             {"draft": d, "revision": STALE, "confirm": d}, "same"),
         ("POST", "/api/configure/apply/recover"): (
-            ["draft", "recover", "--draft", d], {"action": "restore", "confirm": d}, "same"),
+            ["draft", "recover", "--draft", d, "--apply-id", APPLY_ID, "--revision", STALE],
+            {"action": "restore", "confirm": d, "apply_id": APPLY_ID, "revision": STALE}, "same"),
         ("POST", "/api/first-run"): (["draft", "first-run", d], {"draft": d}, "same"),
         ("POST", "/api/first-run/start"): (["draft", "first-run", "Not A Name", "--start"],
                                            {"draft": "Not A Name"}, "refused"),
