@@ -1026,6 +1026,17 @@ class ModuleEditorBrowserTests(unittest.TestCase):
             ".find(b => b.textContent === 'Save checkpoint').click()"
         )
         self._wait("__moduleCalls.some(call => call.kind === 'save')", "save was not held")
+        # The restore notice stands only until the restored text's own preview starts, a third of a
+        # second later, so the page records it as it appears instead of being asked afterwards.
+        self.devtools.evaluate("""
+            globalThis.__sawRestored = false;
+            new MutationObserver(() => {
+              if (document.body.textContent.includes(
+                  'Your unsaved text for this module is restored')) {
+                globalThis.__sawRestored = true;
+              }
+            }).observe(document.body, {subtree: true, childList: true, characterData: true});
+        """)
         self._select("browser-rule")
         self._wait(
             "document.querySelector('.cm-content')?.getAttribute('aria-label')?.includes('browser-rule')",
@@ -1038,10 +1049,7 @@ class ModuleEditorBrowserTests(unittest.TestCase):
         ))
         # The first module comes back with the text left unsaved in it, and the other module's late
         # save has written nothing into it.
-        self._wait(
-            "document.body.textContent.includes('Your unsaved text for this module is restored')",
-            "the first module's unsaved text was not restored",
-        )
+        self._wait("__sawRestored === true", "the first module's unsaved text was not restored")
         restored = self.devtools.evaluate("document.querySelector('.cm-content').textContent")
         self.assertIn("Late preview marker.", restored)
         self.assertNotIn("Late save response", restored)
