@@ -8,6 +8,7 @@ import tempfile
 import threading
 import time
 import unittest
+from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -459,7 +460,8 @@ class StudioReplayTests(unittest.TestCase):
 
         self.assertEqual(len(calls), 1)
         self.assertEqual(summary["spend_usd"], 1.3)
-        self.assertEqual(sum(item["spend_usd"] for item in summary["cases"]), 1.3)
+        # Added as the product adds money: a float sum differs in its last digit before Python 3.12.
+        self.assertEqual(sum(Decimal(str(item["spend_usd"])) for item in summary["cases"]), Decimal("1.3"))
         self.assertTrue(summary["stopped_at_cap"])
 
     def test_per_task_table_reports_cost_per_passed_and_pass_rate_for_every_arm(self):

@@ -116,7 +116,11 @@ class FreeSuiteTests(unittest.TestCase):
         completed = subprocess.run(rendered, cwd=str(REPO), env=environment,
                                    capture_output=True, text=True, timeout=15)
         self.assertEqual(completed.returncode, 0, completed.stderr)
-        self.assertIn(selected, completed.stderr)
+        # Read by the product's parser: before Python 3.11 verbose output names the method only
+        # ahead of the class, so the full identity is not a substring.
+        self.assertEqual([(item["id"], item["status"])
+                          for item in free_suites.parse_unit_output(completed.stderr)],
+                         [(selected, "passed")])
         self.assertNotIn("test_fails", completed.stderr)
 
     def test_progress_parser_preserves_result_and_traceback_detail(self):
