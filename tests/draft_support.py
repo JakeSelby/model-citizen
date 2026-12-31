@@ -9,12 +9,17 @@ Each test process therefore carries a run token, every test names its drafts thr
 (:func:`leaked_drafts`); the scan in ``test_draft_cleanup`` holds every test to it. A child test
 process inherits the token through ``RUN_TOKEN_ENV``, and when ``NAME_LOG_ENV`` names a file it
 records each name it makes there, so the parent can prove its filter sees the child's drafts.
+
+A test makes a draft with the real CLI through :func:`create_draft`, which has the cleanup in
+place before the create starts; the scan holds the tests to that too.
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import secrets
+import signal
 import subprocess
 import sys
 import time
@@ -27,6 +32,10 @@ CLI = ROOT / "bin" / "harness"
 # Not HARNESS_ variables: the tests strip those from every environment they build.
 RUN_TOKEN_ENV = "DRAFT_SUPPORT_RUN_TOKEN"
 NAME_LOG_ENV = "DRAFT_SUPPORT_NAME_LOG"
+# Hang guards, not speed checks: on a loaded machine a correct stop or discard can take seconds.
+STUDIO_STOP_HANG_GUARD_SECONDS = 60
+DRAFT_DISCARD_HANG_GUARD_SECONDS = 60
+REMOVE_ATTEMPTS = 20
 # p<pid of the process that minted it>r<random>: unique per process, so no fixed value is usable.
 _TOKEN = re.compile(r"^p([0-9]+)r[0-9a-f]{8}$")
 
@@ -61,6 +70,27 @@ def _inherited_token() -> str:
 
 
 RUN_TOKEN = _inherited_token()
+
+# A draft checkpoint is a commit, made as whoever Git says is committing. A hosted runner has no
+# Git identity, and `scripts/run_tests.py` hands a test process none either, so a fixture whose
+# drafts are checkpointed brings its own.
+FIXTURE_IDENTITY = {
+    "GIT_AUTHOR_NAME": "Studio Fixture",
+    "GIT_AUTHOR_EMAIL": "studio-fixture" + "@" + "example.invalid",
+    "GIT_COMMITTER_NAME": "Studio Fixture",
+    "GIT_COMMITTER_EMAIL": "studio-fixture" + "@" + "example.invalid",
+}
+
+
+def lend_identity(test: unittest.TestCase,
+                  add_cleanup: Optional[Callable[..., object]] = None) -> None:
+    """Give this process `FIXTURE_IDENTITY` until `test` ends, for commits made in-process and by
+    every child started with a copy of this environment. Call it before the fixture builds one.
+    Pass `add_cleanup` (`addClassCleanup`, `unittest.addModuleCleanup`) for a wider fixture."""
+    from unittest import mock
+    lent = mock.patch.dict(os.environ, FIXTURE_IDENTITY)
+    lent.start()
+    (add_cleanup or test.addCleanup)(lent.stop)
 
 
 def draft_name(prefix: str, token: Optional[str] = None) -> str:
@@ -152,7 +182,8 @@ def discard_draft(
         for _ in range(attempts):
             discarded = subprocess.run(
                 [sys.executable, str(cli), "draft", "discard", name, "--json"],
-                cwd=repo, env=env, capture_output=True, text=True, timeout=30,
+                cwd=repo, env=env, capture_output=True, text=True,
+                timeout=DRAFT_DISCARD_HANG_GUARD_SECONDS,
             )
             if discarded.returncode == 0 or '"code": "busy"' not in discarded.stdout:
                 break
@@ -185,3 +216,106 @@ def register_draft_cleanup(
 ) -> None:
     """Register :func:`discard_draft` as a cleanup for ``test``."""
     test.addCleanup(discard_draft, test, name, env, stop, missing_ok=missing_ok)
+
+
+def _check_own(name: str) -> None:
+    if RUN_TOKEN + "-" not in name:
+        raise ValueError("not a draft of this run: %r (name it with draft_name)" % (name,))
+
+
+def _common_dir(repo: Path) -> Path:
+    """The git directory ``repo`` shares with its other working trees; it outlives a linked one."""
+    shown = subprocess.run(["git", "-C", str(repo), "rev-parse", "--git-common-dir"],
+                           capture_output=True, text=True, check=True)
+    return (repo / shown.stdout.strip()).resolve()
+
+
+def _draft_worktree(name: str, repo: Path) -> Optional[str]:
+    """The path registered for draft ``name``, found by its branch or by its directory name: a
+    create killed inside ``git worktree add`` can leave one that records no branch yet."""
+    listed = subprocess.run(["git", "-C", str(repo), "worktree", "list", "--porcelain"],
+                            capture_output=True, text=True, check=True)
+    for block in listed.stdout.strip().split("\n\n"):
+        lines = block.splitlines()
+        path = lines[0][len("worktree "):]
+        if Path(path).name == "draft-" + name or "branch refs/heads/draft/" + name in lines:
+            return path
+    return None
+
+
+def remove_remains(name: str, repo: Path = ROOT) -> None:
+    """Force out whatever is left of the one draft ``name``: its branch and working tree.
+
+    For a create that never finished, which ``draft discard`` cannot find because the draft has no
+    state. Only a name carrying this run's token is accepted, so no other run's draft is reachable.
+    """
+    _check_own(name)
+    failed = ""
+    # Repeated because a sibling suite can hold the shared repository's ref locks for a moment.
+    for attempt in range(REMOVE_ATTEMPTS):
+        if not repo.exists():
+            return
+        worktree, branch = _draft_worktree(name, repo), draft_branch_exists(name, repo)
+        if worktree is None and not branch:
+            return
+        if attempt:
+            time.sleep(0.1)
+        commands = []
+        if worktree is not None:
+            # Twice forced: a create killed mid-checkout leaves the working tree locked.
+            commands.append(["worktree", "remove", "--force", "--force", worktree])
+        if branch:
+            commands.append(["branch", "-D", "draft/" + name])
+        for command in commands:
+            done = subprocess.run(["git", "-C", str(repo), *command], capture_output=True, text=True)
+            failed = done.stderr if done.returncode else failed
+    raise AssertionError("draft %s could not be removed: %s" % (name, failed))
+
+
+def create_draft(
+    test: unittest.TestCase,
+    name: str,
+    env: Dict[str, str],
+    timeout: float,
+    stop: Optional[Callable[[], None]] = None,
+    missing_ok: bool = False,
+    repo: Path = ROOT,
+    cli: Path = CLI,
+    add_cleanup: Optional[Callable[..., object]] = None,
+) -> "subprocess.CompletedProcess[str]":
+    """Run ``draft create <name> --json`` so that nothing of the draft outlives ``test``.
+
+    The cleanup is registered before the create starts. A create that finished is discarded with
+    every check in :func:`discard_draft`; one that failed or was killed has its remains removed.
+    Pass ``missing_ok`` when the test discards the draft itself, as it must where the draft's home
+    is gone before cleanups run, and ``add_cleanup`` (``addClassCleanup``) for a class's draft.
+    """
+    _check_own(name)
+    common = _common_dir(repo)
+    finished = False
+
+    def clean_up() -> None:
+        try:
+            left = draft_branch_exists(name, common) or _draft_worktree(name, common) is not None
+            if finished and (left or not missing_ok):
+                discard_draft(test, name, env, stop, repo=repo, cli=cli)
+            elif stop is not None:
+                stop()
+        finally:
+            remove_remains(name, common)
+
+    (add_cleanup or test.addCleanup)(clean_up)
+    argv = [sys.executable, str(cli), "draft", "create", name, "--json"]
+    # Its own process group, so a timeout also kills the git it started, which would otherwise go
+    # on making the draft while the cleanup removes it.
+    process = subprocess.Popen(argv, cwd=repo, env=env, stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, text=True, start_new_session=True)
+    with process:
+        try:
+            stdout, stderr = process.communicate(timeout=timeout)
+        except BaseException:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(process.pid, signal.SIGKILL)
+            raise
+    finished = process.returncode == 0
+    return subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)

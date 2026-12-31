@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# test-lane: serial (wall-clock limit)
 """Every Bash decision the harness makes is one decision-log row, and grading has a deadline.
 
 A refusal the log does not hold is one no later label can grade, so each answer writes a row:

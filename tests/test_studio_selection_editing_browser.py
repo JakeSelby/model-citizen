@@ -32,12 +32,9 @@ class SelectionEditingBrowserTests(unittest.TestCase):
         self.config_path.write_bytes((browser_support.REPO / "config.example.json").read_bytes())
         self.live_before = self.config_path.read_bytes()
         self.draft = draft_support.draft_name("selection-browser-")
-        created = subprocess.run(
-            [sys.executable, str(CLI), "draft", "create", self.draft, "--json"],
-            env=self.env, capture_output=True, text=True, timeout=15,
-        )
+        created = draft_support.create_draft(self, self.draft, self.env, timeout=15,
+                                             stop=self._stop_studio)
         self.assertEqual(created.returncode, 0, created.stderr or created.stdout)
-        draft_support.register_draft_cleanup(self, self.draft, self.env, stop=self._stop_studio)
         self.assertTrue(created.stdout, "draft create returned no JSON output")
         self.created = json.loads(created.stdout)
 
@@ -49,6 +46,18 @@ class SelectionEditingBrowserTests(unittest.TestCase):
             time.sleep(0.05)
         body = self.devtools.evaluate("document.body.textContent")
         self.fail(message + ": " + str(body)[-2000:])
+
+    def _read_saved(self):
+        """The draft's configuration, read past the page's own reads: each holds the draft's lock
+        for a moment after a save, and a read that meets one is told to try again."""
+        for _ in range(100):
+            try:
+                return drafts.read_config(browser_support.REPO, self.draft)
+            except drafts.DraftError as exc:
+                if exc.code != "busy":
+                    raise
+                time.sleep(0.05)
+        self.fail("the draft stayed busy for five seconds")
 
     def _press(self, key: str, code: str, virtual_key: int, text: str = ""):
         payload = {"type": "keyDown", "key": key, "code": code,
@@ -102,6 +111,14 @@ class SelectionEditingBrowserTests(unittest.TestCase):
         self._wait(
             "document.body.textContent.includes('Selection controls are ready.')",
             "draft selection editor did not load",
+        )
+        # Loading a draft also queues these reads on Studio's single mutation executor. An edit
+        # made before they finish waits behind them, and spends its own wait doing so.
+        self._wait(
+            "['authoring/read', 'authoring/library', 'module/read', 'test/verdicts'].every(name => "
+            "performance.getEntriesByType('resource').some(entry => "
+            "entry.name.endsWith('/api/configure/' + name)))",
+            "draft load reads did not finish",
         )
 
     def test_core_refusal_writes_nothing_then_acknowledged_change_checkpoints(self):
@@ -187,15 +204,7 @@ class SelectionEditingBrowserTests(unittest.TestCase):
             time.sleep(0.05)
         else:
             self.fail("acknowledged selection was not checkpointed")
-        saved = None
-        for _ in range(100):
-            try:
-                saved = drafts.read_config(browser_support.REPO, self.draft)
-                break
-            except drafts.DraftError as exc:
-                if exc.code != "busy":
-                    raise
-                time.sleep(0.05)
+        saved = self._read_saved()
         self.assertIsNotNone(saved)
         assert saved is not None
         self.assertNotEqual(saved["draft"]["revision"], self.created["revision"])
@@ -224,7 +233,7 @@ class SelectionEditingBrowserTests(unittest.TestCase):
             "CLI dependency refusal was not shown",
         )
         self.assertEqual(drafts._read_state(worktree)["revision"], self.created["revision"])
-        saved = drafts.read_config(browser_support.REPO, self.draft)
+        saved = self._read_saved()
         self.assertEqual(saved["config"]["skills"]["design-loop"], "off")
         self.assertEqual(self.config_path.read_bytes(), self.live_before)
 
@@ -365,7 +374,7 @@ class SelectionEditingBrowserTests(unittest.TestCase):
             "successful retry did not clear the failure",
         )
         worktree, _ = drafts.find(browser_support.REPO, self.draft)
-        saved = drafts.read_config(browser_support.REPO, self.draft)
+        saved = self._read_saved()
         self.assertEqual(saved["config"]["rules"]["cache-hygiene"], "off")
         commits = subprocess.run(
             ["git", "-C", str(worktree), "rev-list", "--count",
@@ -604,15 +613,7 @@ class SelectionEditingBrowserTests(unittest.TestCase):
         saves = [call for call in calls if call["kind"] == "save"]
         self.assertEqual(len(saves), 1)
         self.assertEqual(saves[0]["body"]["changes"], {"mode": "minimal"})
-        saved = None
-        for _ in range(100):
-            try:
-                saved = drafts.read_config(browser_support.REPO, self.draft)
-                break
-            except drafts.DraftError as exc:
-                if exc.code != "busy":
-                    raise
-                time.sleep(0.05)
+        saved = self._read_saved()
         self.assertIsNotNone(saved)
         assert saved is not None
         self.assertEqual(saved["config"]["mode"], "minimal")
@@ -620,12 +621,9 @@ class SelectionEditingBrowserTests(unittest.TestCase):
 
     def test_draft_switch_intent_cancels_pending_selection_debounce_before_load(self):
         other = draft_support.draft_name("selection-pending-other-")
-        created = subprocess.run(
-            [sys.executable, str(CLI), "draft", "create", other, "--json"],
-            env=self.env, capture_output=True, text=True, timeout=15,
-        )
+        created = draft_support.create_draft(self, other, self.env, timeout=15,
+                                             stop=self._stop_studio)
         self.assertEqual(created.returncode, 0, created.stderr or created.stdout)
-        draft_support.register_draft_cleanup(self, other, self.env, stop=self._stop_studio)
         self._open("""
             globalThis.__releaseDraftSwitchRead = null;
             globalThis.__draftSwitchReadStarted = false;
@@ -684,12 +682,9 @@ class SelectionEditingBrowserTests(unittest.TestCase):
 
     def test_switching_drafts_ignores_an_old_save_response(self):
         other = draft_support.draft_name("selection-other-")
-        created = subprocess.run(
-            [sys.executable, str(CLI), "draft", "create", other, "--json"],
-            env=self.env, capture_output=True, text=True, timeout=15,
-        )
+        created = draft_support.create_draft(self, other, self.env, timeout=15,
+                                             stop=self._stop_studio)
         self.assertEqual(created.returncode, 0, created.stderr or created.stdout)
-        draft_support.register_draft_cleanup(self, other, self.env, stop=self._stop_studio)
         other_created = json.loads(created.stdout)
         self._open("""
             globalThis.__releaseOldSelectionSave = null;

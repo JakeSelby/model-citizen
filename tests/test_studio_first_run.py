@@ -166,6 +166,8 @@ class FirstRunDraftTests(unittest.TestCase):
     """A real first-run draft in an isolated home."""
 
     def setUp(self):
+        # The guide's steps are draft checkpoints: commits, which need an identity.
+        draft_support.lend_identity(self)
         config = json.loads((ROOT / "config.example.json").read_text(encoding="utf-8"))
         config["primitive_roots"] = []
         self.initial = config
@@ -187,11 +189,10 @@ class FirstRunDraftTests(unittest.TestCase):
                 home.env["PATH"] = str(bin_dir) + os.pathsep + home.env.get("PATH", "")
             before = first_run.status(ROOT, name, home.path)
             self.assertEqual(before["state"], "not-started")
-            # The cleanup scope opens before create: a create that times out can leave a branch
-            # or worktree, and a create that left nothing is a no-op to discard.
+            created = draft_support.create_draft(self, name, home.env, timeout=60,
+                                                 missing_ok=True)
+            self.assertEqual(created.returncode, 0, created.stderr or created.stdout)
             try:
-                created = home.cli("draft", "create", name, "--json", timeout=60)
-                self.assertEqual(created.returncode, 0, created.stderr or created.stdout)
                 with mock.patch.dict(os.environ, home.env, clear=True):
                     yield name, json.loads(created.stdout)["revision"], home, Path(temporary)
             finally:

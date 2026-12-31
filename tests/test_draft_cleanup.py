@@ -34,6 +34,10 @@ GUARDED_RUN = (
     ".test_json_type_change_is_checkpointed_and_reloads_as_boolean",
 )
 GUARDED_PREFIXES = ("selection-parity-", "selection-json-type-")
+# Files that run the create themselves and register its cleanup only once it returns, so a create
+# killed part-way leaks its branch. None is left: every create goes through
+# draft_support.create_draft, and none may be added.
+OWN_CREATES = frozenset()
 
 
 def _is_shared_create(node: ast.AST) -> bool:
@@ -123,12 +127,29 @@ def _new_branch(elements):
     return None
 
 
+def _is_cli_create(node: ast.AST) -> bool:
+    """A test home's ``cli("draft", "create", name, ...)``."""
+    return (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "cli" and _words(node.args[:2]) == ["draft", "create"]
+            and len(node.args) > 2)
+
+
+def own_creates(source: str, filename: str = "<source>") -> List[str]:
+    """Each real CLI ``draft create`` a test runs itself, not through ``create_draft``."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", SyntaxWarning)
+        tree = ast.parse(source, filename)
+    return ["%s:%d" % (filename, line) for line in sorted(
+        node.lineno for node in ast.walk(tree) if _is_shared_create(node) or _is_cli_create(node))]
+
+
 def _created_name(node: ast.AST):
     """The draft-name expression of a create in the shared repository, or ``None``.
 
-    Four shapes create one: the real CLI's ``draft create`` argument list, a test home's
-    ``cli("draft", "create", name)``, a ``-b draft/<name>`` git argument list and a POST to a
-    route that creates its draft, whose JSON body names it under ``draft``.
+    Five shapes create one: ``draft_support.create_draft``, the real CLI's ``draft create``
+    argument list, a test home's ``cli("draft", "create", name)``, a ``-b draft/<name>`` git
+    argument list and a POST to a route that creates its draft, whose JSON body names it under
+    ``draft``.
     """
     if isinstance(node, ast.List):
         words = _words(node.elts)
@@ -142,9 +163,12 @@ def _created_name(node: ast.AST):
     branch = _new_branch(node.args)
     if branch is not None:
         return branch
-    if (isinstance(node.func, ast.Attribute) and node.func.attr == "cli"
-            and _words(node.args[:2]) == ["draft", "create"] and len(node.args) > 2):
+    if _is_cli_create(node):
         return node.args[2]
+    if (isinstance(node.func, ast.Attribute) and node.func.attr == "create_draft"
+            and isinstance(node.func.value, ast.Name) and node.func.value.id == "draft_support"
+            and len(node.args) > 1):
+        return node.args[1]
     if any(isinstance(arg, ast.Constant) and arg.value in CREATING_ROUTES for arg in node.args):
         for arg in node.args:
             if isinstance(arg, ast.Dict):
@@ -254,13 +278,9 @@ class DraftCleanupTests(unittest.TestCase):
             "HARNESS_WORKTREE_ROOT": str(Path(temporary.name) / "worktrees"),
         })
         self.name = draft_support.draft_name("cleanup-guard-")
-        # Registered before the create, so a create that writes the branch and then times out
-        # is still discarded, and before the holder, so it runs after the holder is released.
-        draft_support.register_draft_cleanup(self, self.name, self.env, missing_ok=True)
-        created = subprocess.run(
-            [sys.executable, str(draft_support.CLI), "draft", "create", self.name, "--json"],
-            cwd=ROOT, env=self.env, capture_output=True, text=True, timeout=30,
-        )
+        # Its cleanup is registered before the holder's, so it runs after the holder is released.
+        created = draft_support.create_draft(self, self.name, self.env, timeout=30,
+                                             missing_ok=True)
         self.assertEqual(created.returncode, 0, created.stderr or created.stdout)
         self.worktree = Path(json.loads(created.stdout)["path"])
 
@@ -347,6 +367,24 @@ class GuardScanTests(unittest.TestCase):
             unstamped += unstamped_creates(path.read_text(encoding="utf-8"), path.name)
         self.assertEqual(unstamped, [])
 
+    def test_every_shared_repository_draft_is_made_through_create_draft(self):
+        own = {}
+        for path in sorted((ROOT / "tests").glob("test_*.py")):
+            creates = own_creates(path.read_text(encoding="utf-8"), path.name)
+            if creates:
+                own[path.name] = creates
+        self.assertEqual(set(own), OWN_CREATES, "use draft_support.create_draft, and drop a "
+                         "moved file from OWN_CREATES: %s" % own)
+
+    def test_own_create_scan_reports_both_cli_shapes_and_not_the_helper(self):
+        source = (
+            "def test_a(self):\n"
+            "    run([sys.executable, CLI, 'draft', 'create', name])\n"
+            "    home.cli('draft', 'create', name, '--json')\n"
+            "    draft_support.create_draft(self, name, env, timeout=30)\n"
+        )
+        self.assertEqual(own_creates(source), ["<source>:2", "<source>:3"])
+
     def test_name_scan_reports_a_hand_built_name_in_every_create_shape(self):
         source = (
             "def test_a(self):\n"
@@ -356,9 +394,10 @@ class GuardScanTests(unittest.TestCase):
             "    git('worktree', 'add', '-b', 'draft/' + name, path)\n"
             "    self._post('/api/first-run/start', {'draft': name})\n"
             "    run([sys.executable, CLI, 'draft', 'create', 'literal'])\n"
+            "    draft_support.create_draft(self, name, env, timeout=30)\n"
         )
         self.assertEqual(unstamped_creates(source),
-                         ["<source>:%d" % line for line in (3, 4, 5, 6, 7)])
+                         ["<source>:%d" % line for line in (3, 4, 5, 6, 7, 8)])
 
     def test_name_scan_reports_a_parameter_and_a_mixed_attribute(self):
         source = (

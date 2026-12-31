@@ -32,7 +32,7 @@ class StudioHomeGuardTests(unittest.TestCase):
         self.before = len(isolation.STUDIO_HOME_TOUCHES)
 
     def recorded(self):
-        return isolation.STUDIO_HOME_TOUCHES[self.before:]
+        return [row[:3] for row in isolation.STUDIO_HOME_TOUCHES[self.before:]]
 
     def tearDown(self):
         del isolation.STUDIO_HOME_TOUCHES[self.before:]  # the deliberate reads, cleared
@@ -55,7 +55,7 @@ class StudioHomeGuardTests(unittest.TestCase):
                 yield home, checkout, tree
 
     def paths(self):
-        return [path for _test, _event, path in self.recorded()]
+        return [row[2] for row in self.recorded()]
 
     def test_a_fixture_read_is_not_recorded(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -142,6 +142,62 @@ class StudioHomeGuardTests(unittest.TestCase):
                 os.path.isdir(tree)
         self.assertEqual(run.call_count, 1)
         self.assertEqual(set(self.paths()), {tree})
+
+    def test_a_tree_registered_inside_the_refresh_window_is_listed_before_it_is_recorded(self):
+        with self.synthetic_home() as (home, checkout, tree):
+            fresh = os.path.join(home, "worktrees", "fresh")
+            os.makedirs(fresh)
+            listing = "".join("worktree %s\n\n" % item for item in (checkout, tree, fresh))
+            listed = mock.Mock(stdout=listing, returncode=0)
+            with mock.patch.object(isolation.subprocess, "run", return_value=listed) as run:
+                os.path.isdir(fresh)
+        self.assertEqual(self.recorded(), [])
+        self.assertEqual(run.call_count, 1)
+
+    def test_an_unregistered_path_beside_a_new_tree_is_still_recorded(self):
+        with self.synthetic_home() as (home, checkout, tree):
+            fresh = os.path.join(home, "worktrees", "fresh")
+            stranger = os.path.join(home, "worktrees", "stranger")
+            for folder in (fresh, stranger):
+                os.makedirs(folder)
+            listing = "".join("worktree %s\n\n" % item for item in (checkout, tree, fresh))
+            listed = mock.Mock(stdout=listing, returncode=0)
+            with mock.patch.object(isolation.subprocess, "run", return_value=listed):
+                os.path.isdir(fresh)
+                os.path.isdir(stranger)
+        self.assertEqual(set(self.paths()), {stranger})
+
+    def test_a_path_that_misses_again_inside_the_interval_runs_git_once(self):
+        with self.synthetic_home() as (home, checkout, tree):
+            probe = os.path.join(home, ".studio-guard-probe")
+            listing = "".join("worktree %s\n\n" % item for item in (checkout, tree))
+            listed = mock.Mock(stdout=listing, returncode=0)
+            with mock.patch.object(isolation.subprocess, "run", return_value=listed) as run:
+                for _ in range(5):
+                    os.path.exists(probe)
+        self.assertEqual(run.call_count, 1)
+        self.assertEqual([path for _test, event, path in self.recorded()
+                          if event == "os.path.exists"], [probe] * 5)
+
+    def test_a_failed_listing_keeps_the_last_good_snapshot_and_its_age(self):
+        with self.synthetic_home() as (_home, _checkout, tree):
+            isolation._environment["worktrees_at"] -= isolation._WORKTREE_REFRESH + 1
+            snapshot = dict(isolation._environment)
+            failed = mock.Mock(stdout="", returncode=128)
+            with mock.patch.object(isolation.subprocess, "run", return_value=failed):
+                os.path.isdir(tree)  # past its interval, so it grants nothing
+            kept = (isolation._environment["worktrees"], isolation._environment["worktrees_at"])
+        self.assertEqual(kept, (snapshot["worktrees"], snapshot["worktrees_at"]))
+        self.assertEqual(set(self.paths()), {tree})
+
+    def test_a_listing_that_times_out_leaves_a_fresh_snapshot_granting(self):
+        with self.synthetic_home() as (home, _checkout, tree):
+            probe = os.path.join(home, ".studio-guard-probe")
+            timeout = isolation.subprocess.TimeoutExpired(["git"], 10)
+            with mock.patch.object(isolation.subprocess, "run", side_effect=timeout):
+                os.path.exists(probe)  # a miss: the fresh listing fails
+                os.path.isdir(tree)
+        self.assertEqual(set(self.paths()), {probe})
 
     def test_a_path_like_object_returning_bytes_is_recorded(self):
         class BytesPath:

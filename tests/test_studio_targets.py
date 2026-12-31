@@ -1,3 +1,4 @@
+# test-lane: serial (wall-clock limit)
 """Immutable Studio targets and their isolated built profiles."""
 import hashlib
 import concurrent.futures

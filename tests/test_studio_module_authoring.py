@@ -264,6 +264,10 @@ class UpstreamDiffTests(unittest.TestCase):
 
 
 class DraftAuthoringTests(unittest.TestCase):
+    def setUp(self):
+        # Draft checkpoints are commits, and a hosted runner has no Git identity of its own.
+        draft_support.lend_identity(self)
+
     @contextmanager
     def real_draft(self, prefix):
         name = draft_support.draft_name(prefix + "-")
@@ -280,15 +284,10 @@ class DraftAuthoringTests(unittest.TestCase):
                            if not key.startswith("HARNESS_")}
             environment.update({"HARNESS_HOME": str(home),
                                 "HARNESS_WORKTREE_ROOT": str(base / "worktrees")})
-            # The guard covers the create too: a create that times out or fails part-way may
-            # still have registered the branch and worktree in the shared checkout.
+            created = draft_support.create_draft(self, name, environment, timeout=60,
+                                                 missing_ok=True)
+            self.assertEqual(created.returncode, 0, created.stderr or created.stdout)
             try:
-                created = subprocess.run(
-                    [sys.executable, str(ROOT / "bin" / "harness"), "draft", "create", name,
-                     "--json"],
-                    cwd=ROOT, env=environment, capture_output=True, text=True, timeout=60,
-                )
-                self.assertEqual(created.returncode, 0, created.stderr or created.stdout)
                 with mock.patch.dict(os.environ, environment, clear=True):
                     yield name, json.loads(created.stdout), environment, base
             finally:

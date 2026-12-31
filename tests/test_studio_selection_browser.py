@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# test-lane: serial (wall-clock limit)
 """Rendered effective-selection provenance and budget behavior."""
 from __future__ import annotations
 

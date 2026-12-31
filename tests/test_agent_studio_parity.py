@@ -224,17 +224,16 @@ class ShapeParityTests(unittest.TestCase):
         # Class cleanups run even when setUpClass fails, last registered first, and each runs
         # whether or not another failed: the drafts are discarded, then the directory goes.
         cls.addClassCleanup(cls.temporary.cleanup)
-        cls.created = False
-        cls.addClassCleanup(lambda: draft_support.discard_draft(
-            unittest.TestCase(), cls.draft, cls.env, missing_ok=not cls.created))
         for made in (cls.draft + "-cli", cls.draft + "-route"):
+            # Last, so a create of either that was killed part-way leaves nothing behind.
+            cls.addClassCleanup(draft_support.remove_remains, made)
             cls.addClassCleanup(draft_support.discard_draft, unittest.TestCase(), made, cls.env,
                                 missing_ok=True)
-        created = cls.cli(["draft", "create", cls.draft])
-        if created[0] != 0:
+        created = draft_support.create_draft(unittest.TestCase(), cls.draft, cls.env, timeout=600,
+                                             add_cleanup=cls.addClassCleanup)
+        if created.returncode != 0:
             raise AssertionError("draft create failed: %r" % (created,))
-        cls.created = True
-        cls.revision = created[1]["revision"]
+        cls.revision = json.loads(created.stdout)["revision"]
 
     @classmethod
     def cli(cls, argv):

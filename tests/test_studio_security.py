@@ -18,6 +18,9 @@ from unittest import mock
 
 REPO = Path(__file__).resolve().parent.parent
 CLI = REPO / "bin" / "harness"
+# How long this client waits for a route to answer. Only a guard against a server that hangs: no
+# test asserts on it, and a route that runs a real apply or lint takes as long as the machine does.
+REQUEST_HANG_GUARD_SECONDS = 120
 sys.path.insert(0, str(REPO / "lib"))
 
 from harness_core.studio import auth  # noqa: E402
@@ -57,10 +60,12 @@ class StudioSecurityFixture(unittest.TestCase):
             return
         self._studio_stopped = True
         subprocess.run([sys.executable, str(CLI), "studio", "stop", "--json"],
-                       env=self.env, capture_output=True, text=True, timeout=5)
+                       env=self.env, capture_output=True, text=True,
+                       timeout=draft_support.STUDIO_STOP_HANG_GUARD_SECONDS)
 
     def request(self, method, path, headers=None, body=None, host=None):
-        connection = http.client.HTTPConnection("127.0.0.1", self.started["port"], timeout=15)
+        connection = http.client.HTTPConnection("127.0.0.1", self.started["port"],
+                                                timeout=REQUEST_HANG_GUARD_SECONDS)
         request_headers = {"Host": self.record["host"] if host is None else host}
         request_headers.update(headers or {})
         connection.request(method, path, body=body, headers=request_headers)
@@ -95,6 +100,11 @@ class StudioSecurityFixture(unittest.TestCase):
 
 
 class HttpBoundaryTests(StudioSecurityFixture):
+    def setUp(self):
+        # Draft checkpoints are commits, and a hosted runner has no Git identity of its own.
+        draft_support.lend_identity(self)
+        super().setUp()
+
     def test_server_uses_a_unique_localhost_origin_while_binding_loopback(self):
         self.assertRegex(self.record["host"], r"^[0-9a-f]{32}\.localhost:\d+$")
         self.assertEqual(self.record["url"], "http://" + self.record["host"] + "/")
@@ -290,11 +300,8 @@ class HttpBoundaryTests(StudioSecurityFixture):
         config["primitive_roots"] = [str(REPO / "developer-primitives")]
         config_path.write_text(json.dumps(config), encoding="utf-8")
         name = draft_support.draft_name("security-module-route-")
-        created = subprocess.run(
-            [sys.executable, str(CLI), "draft", "create", name, "--json"],
-            env=self.env, capture_output=True, text=True, timeout=30, check=True,
-        )
-        draft_support.register_draft_cleanup(self, name, self.env)
+        created = draft_support.create_draft(self, name, self.env, timeout=30)
+        created.check_returncode()
         initial = json.loads(created.stdout)
         drafts.checkpoint(
             REPO, name, initial["revision"], "route-module",

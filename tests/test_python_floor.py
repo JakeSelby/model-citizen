@@ -96,7 +96,7 @@ class FloorJobTests(unittest.TestCase):
         _, job = self.job()
         self.assertIn("    name: test-py39\n", job)
         self.assertRegex(job, r'(?m)^          python-version: "3\.9"$')
-        self.assertRegex(job, r"(?m)^        run: python -m unittest discover -s tests -v$")
+        self.assertRegex(job, r"(?m)^        run: python scripts/run_tests\.py$")
 
     def test_both_floor_jobs_run_on_a_pinned_image(self):
         # `ubuntu-latest` moved to an image with no Python 3.9 build and both jobs went red on

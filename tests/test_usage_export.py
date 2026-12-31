@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# test-lane: serial (wall-clock limit)
 """OTLP export of ledger rows: the request, the credential rules, and what off means.
 
 The ledger is the record and a backend is a copy of it, so every assertion here is about the

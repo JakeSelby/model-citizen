@@ -65,7 +65,19 @@ class TrackingScopeTests(unittest.TestCase):
             self.assertEqual(os.listdir(parent), [str(supervisor.pid)])
 
     def test_an_interrupted_suite_is_stopped_before_it_is_forgotten(self):
+        started = []
+
         def interrupt(*_args):
+            # The interrupt has to find the suite running with its browser started, however long
+            # the machine takes to get there: until the stand-in has written the browser's pid,
+            # look again shortly. `run_suite`'s own timeout bounds the wait.
+            try:
+                written = started[0].read_text().strip()
+            except (IndexError, OSError):
+                written = ""
+            if not written.isdigit():
+                signal.setitimer(signal.ITIMER_REAL, 0.1)
+                return
             raise SystemExit(143)
 
         previous = signal.signal(signal.SIGALRM, interrupt)
@@ -74,6 +86,7 @@ class TrackingScopeTests(unittest.TestCase):
             tracked = Path(temporary) / "tracked"
             tracked.mkdir()
             marker = Path(temporary) / "child.pid"
+            started.append(marker)
             fake = fake_python(temporary, marker)
             env = dict(os.environ, **{MODULE.TRACK_ENV: str(tracked)})
             signal.setitimer(signal.ITIMER_REAL, 1.0)

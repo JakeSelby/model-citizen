@@ -101,6 +101,7 @@ class Home:
 
 class DraftApplyTests(unittest.TestCase):
     def setUp(self):
+        draft_support.lend_identity(self)
         config = json.loads((ROOT / "config.example.json").read_text(encoding="utf-8"))
         config["primitive_roots"] = []
         self.initial = config
@@ -110,17 +111,14 @@ class DraftApplyTests(unittest.TestCase):
         name = draft_support.draft_name(prefix + "-")
         with tempfile.TemporaryDirectory() as temporary:
             home = Home(temporary, "home", self.initial)
-            created = None
+            created = draft_support.create_draft(self, name, home.env, timeout=60,
+                                                 missing_ok=True)
+            self.assertEqual(created.returncode, 0, created.stderr or created.stdout)
             try:
-                # A create that raises (a timeout) may still have registered the draft.
-                created = home.cli("draft", "create", name, "--json", timeout=60)
-                self.assertEqual(created.returncode, 0, created.stderr or created.stdout)
                 with mock.patch.dict(os.environ, home.env, clear=True):
                     yield name, json.loads(created.stdout), home, Path(temporary)
             finally:
-                draft_support.discard_draft(
-                    self, name, home.env,
-                    missing_ok=created is None or created.returncode != 0)
+                draft_support.discard_draft(self, name, home.env)
 
     def _add_rule(self, name, revision, rule="greeting"):
         added = module_authoring.save(ROOT, name, revision, "add-" + rule, _rule(rule))

@@ -1,3 +1,4 @@
+# test-lane: serial (wall-clock limit)
 """The Studio run boundary admits catalog commands only and supervises them durably."""
 import contextlib
 import io

@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# test-lane: serial (wall-clock limit)
 """Each route around the grade-3 gate that review found grades 3, and the work it guards stays.
 
 A program that hands `os.system` on without calling it, an inline `python -c`, a `git -c` that

@@ -28,6 +28,7 @@ CLI = REPO / "bin" / "harness"
 GIT_EMAIL = "studio-qualification" + "@" + "example.invalid"
 sys.path.insert(0, str(REPO / "lib"))
 
+import draft_support  # noqa: E402
 from harness_core.studio import auth, state_root  # noqa: E402
 
 
@@ -58,6 +59,30 @@ def _chrome() -> Optional[str]:
         if candidate and Path(candidate).is_file():
             return candidate
     return None
+
+
+def devtools_port(browser: subprocess.Popen, active: Path, log: Path,
+                  seconds: float = 60.0) -> int:
+    """The port Chrome wrote to `active`. A Chrome that is alive is waited for, since a loaded
+    machine starts it slowly, and `seconds` only guards against one that hangs; a Chrome that has
+    exited fails at once. Either failure says which it was and ends with Chrome's stderr."""
+    started = time.monotonic()
+    while True:
+        # Before the read, so a port written just ahead of an exit is still seen.
+        status = browser.poll()
+        try:
+            port = int(active.read_text().splitlines()[0])
+            if port > 0:
+                return port
+        except (OSError, ValueError, IndexError):
+            pass
+        if status is not None or time.monotonic() - started >= seconds:
+            break
+        time.sleep(0.05)
+    state = "still running" if status is None else "exited with status %d" % status
+    tail = log.read_text(encoding="utf-8", errors="replace")[-2000:]
+    raise AssertionError("Chrome did not open its DevTools endpoint: %s after %.1f s; stderr: %s"
+                         % (state, time.monotonic() - started, tail.strip() or "(empty)"))
 
 
 class DevTools:
@@ -157,6 +182,36 @@ class DraftLoading:
         )
 
 
+class DevToolsPortTests(unittest.TestCase):
+    """A stand-in process, so the start-up failure is checked without a Chrome."""
+
+    def _failure(self, code: str, wait: bool, seconds: float) -> str:
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "stderr.log"
+            with log.open("wb") as stderr:
+                process = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.DEVNULL,
+                                           stderr=stderr)
+            try:
+                if wait:
+                    process.wait()
+                with self.assertRaises(AssertionError) as caught:
+                    devtools_port(process, Path(directory) / "DevToolsActivePort", log, seconds)
+            finally:
+                process.kill()
+                process.wait()
+        return str(caught.exception)
+
+    def test_an_exited_browser_is_reported_with_its_status_and_stderr(self):
+        message = self._failure("import sys; sys.stderr.write('no framework'); sys.exit(21)",
+                                wait=True, seconds=60.0)
+        self.assertIn("exited with status 21", message)
+        self.assertIn("no framework", message)
+
+    def test_a_silent_browser_is_reported_as_still_running(self):
+        message = self._failure("import time; time.sleep(600)", wait=False, seconds=0.2)
+        self.assertIn("still running", message)
+
+
 class StudioBrowserTests(unittest.TestCase):
     def setUp(self):
         chrome = _chrome()
@@ -183,25 +238,17 @@ class StudioBrowserTests(unittest.TestCase):
         self.profile = Path(self.temporary.name) / "chrome"
         # The suite runs on a disposable HOME (`isolation.SUITE_HOME`) with no login keychain;
         # macOS Chrome then stalls on keychain access past the DevTools socket timeout.
-        self.browser = subprocess.Popen(
-            [chrome, "--headless=new", "--disable-gpu", "--no-sandbox", "--use-mock-keychain",
-             "--disable-background-timer-throttling", "--disable-renderer-backgrounding",
-             "--disable-backgrounding-occluded-windows",
-             "--remote-debugging-port=0", "--user-data-dir=" + str(self.profile), "about:blank"],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        chrome_log = Path(self.temporary.name) / "chrome-stderr.log"
+        with chrome_log.open("wb") as stderr:
+            self.browser = subprocess.Popen(
+                [chrome, "--headless=new", "--disable-gpu", "--no-sandbox", "--use-mock-keychain",
+                 "--disable-background-timer-throttling", "--disable-renderer-backgrounding",
+                 "--disable-backgrounding-occluded-windows",
+                 "--remote-debugging-port=0", "--user-data-dir=" + str(self.profile),
+                 "about:blank"],
+                stdout=subprocess.DEVNULL, stderr=stderr)
         self.addCleanup(self._stop_browser)
-        active = self.profile / "DevToolsActivePort"
-        active_lines = []
-        for _ in range(400):
-            try:
-                active_lines = active.read_text().splitlines()
-                if active_lines and int(active_lines[0]) > 0:
-                    break
-            except (OSError, ValueError):
-                active_lines = []
-            time.sleep(0.05)
-        self.assertTrue(active_lines, "Chrome did not open its DevTools endpoint")
-        port = int(active_lines[0])
+        port = devtools_port(self.browser, self.profile / "DevToolsActivePort", chrome_log)
         request = urllib.request.Request(
             "http://127.0.0.1:%d/json/new?about:blank" % port, method="PUT")
         target = None
@@ -237,7 +284,8 @@ class StudioBrowserTests(unittest.TestCase):
     def _stop_studio(self):
         if hasattr(self, "env"):
             subprocess.run([sys.executable, str(CLI), "studio", "stop", "--json"],
-                           env=self.env, capture_output=True, text=True, timeout=5)
+                           env=self.env, capture_output=True, text=True,
+                           timeout=draft_support.STUDIO_STOP_HANG_GUARD_SECONDS)
 
     def _bootstrap(self, record: dict) -> str:
         connection = http.client.HTTPConnection("127.0.0.1", self.started["port"], timeout=2)
@@ -346,6 +394,15 @@ class StudioBrowserTests(unittest.TestCase):
             )
             if scheme == "light":
                 break
+            time.sleep(0.05)
+        # The scheme attribute flips first and the colours follow it, in a later render or through
+        # a transition, so the reading waits for the canvas to leave its dark value and hold still.
+        seen = None
+        for _ in range(100):
+            canvas = self.devtools.evaluate("getComputedStyle(document.body).backgroundColor")
+            if canvas != rendered["canvas"] and canvas == seen:
+                break
+            seen = canvas
             time.sleep(0.05)
         light = json.loads(self.devtools.evaluate("JSON.stringify({"
             "canvas:getComputedStyle(document.body).backgroundColor,"

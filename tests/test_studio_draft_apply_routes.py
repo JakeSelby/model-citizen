@@ -5,12 +5,11 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
 import sys
 from pathlib import Path
 from unittest import mock
 
-from test_studio_security import CLI, StudioSecurityFixture
+from test_studio_security import StudioSecurityFixture
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "lib"))
@@ -35,6 +34,10 @@ MALFORMED = {
 
 
 class DraftApplyRouteTests(StudioSecurityFixture):
+    def setUp(self):
+        draft_support.lend_identity(self)
+        super().setUp()
+
     def _session(self):
         _issued, status, bootstrap_headers, _body = self.bootstrap(origin="null")
         self.assertEqual(status, 200)
@@ -97,10 +100,7 @@ class DraftApplyRouteTests(StudioSecurityFixture):
         env.update(HOME=str(self.home), HARNESS_HOME=str(self.home),
                    HARNESS_WORKTREE_ROOT=str(self.home.parent / "worktrees"))
         name = draft_support.draft_name("apply-route-")
-        # Before create: a create that fails or times out can still leave a branch or worktree.
-        draft_support.register_draft_cleanup(self, name, env, missing_ok=True)
-        created = subprocess.run([sys.executable, str(CLI), "draft", "create", name, "--json"],
-                                 cwd=ROOT, env=env, capture_output=True, text=True, timeout=60)
+        created = draft_support.create_draft(self, name, env, timeout=60, missing_ok=True)
         self.assertEqual(created.returncode, 0, created.stderr or created.stdout)
         with mock.patch.dict(os.environ, env, clear=True):
             added = module_authoring.save(ROOT, name, json.loads(created.stdout)["revision"], "add", {

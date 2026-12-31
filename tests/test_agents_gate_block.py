@@ -32,7 +32,7 @@ class RepositoryGateBlockTests(unittest.TestCase):
         self.assertIn(SPRINT_CHECK, self.commands)
 
     def test_the_bmad_checks_run_before_the_suite(self):
-        suite = self.commands.index("python3 -m unittest discover -s tests")
+        suite = self.commands.index("python3 scripts/run_tests.py --clone")
         self.assertLess(self.commands.index(SPRINT_CHECK), suite)
         self.assertLess(self.commands.index(AUDIT), suite)
 

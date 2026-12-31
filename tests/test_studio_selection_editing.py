@@ -32,6 +32,8 @@ loader.exec_module(harness)
 
 class SelectionEditingTests(unittest.TestCase):
     def setUp(self):
+        # Draft checkpoints are commits, and a hosted runner has no Git identity of its own.
+        draft_support.lend_identity(self)
         self.config = json.loads((ROOT / "config.example.json").read_text(encoding="utf-8"))
         self.draft = {"draft": {"name": "test", "revision": "a" * 40},
                       "config": self.config}
@@ -76,11 +78,8 @@ class SelectionEditingTests(unittest.TestCase):
                 "HARNESS_HOME": str(home),
                 "HARNESS_WORKTREE_ROOT": str(Path(temporary) / "worktrees"),
             })
-            created = subprocess.run(
-                [sys.executable, str(ROOT / "bin" / "harness"), "draft", "create", name,
-                 "--json"],
-                cwd=ROOT, env=environment, capture_output=True, text=True, timeout=30,
-            )
+            created = draft_support.create_draft(self, name, environment, timeout=30,
+                                                 missing_ok=True)
             self.assertEqual(created.returncode, 0, created.stderr or created.stdout)
             try:
                 revision = json.loads(created.stdout)["revision"]
@@ -269,11 +268,8 @@ class SelectionEditingTests(unittest.TestCase):
                 "HARNESS_HOME": str(home),
                 "HARNESS_WORKTREE_ROOT": str(Path(temporary) / "worktrees"),
             })
-            created = subprocess.run(
-                [sys.executable, str(ROOT / "bin" / "harness"), "draft", "create", name,
-                 "--json"],
-                cwd=ROOT, env=environment, capture_output=True, text=True, timeout=30,
-            )
+            created = draft_support.create_draft(self, name, environment, timeout=30,
+                                                 missing_ok=True)
             self.assertEqual(created.returncode, 0, created.stderr or created.stdout)
             try:
                 revision = json.loads(created.stdout)["revision"]

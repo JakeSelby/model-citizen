@@ -46,12 +46,9 @@ class ModuleEditorBrowserTests(unittest.TestCase):
         config["primitive_roots"] = [str(browser_support.REPO / "developer-primitives")]
         config_path.write_text(json.dumps(config, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         self.draft = draft_support.draft_name("module-browser-")
-        created = subprocess.run(
-            [sys.executable, str(browser_support.CLI), "draft", "create", self.draft, "--json"],
-            env=self.env, capture_output=True, text=True, timeout=20,
-        )
+        created = draft_support.create_draft(self, self.draft, self.env, timeout=20,
+                                             stop=self._stop_studio)
         self.assertEqual(created.returncode, 0, created.stderr or created.stdout)
-        draft_support.register_draft_cleanup(self, self.draft, self.env, stop=self._stop_studio)
         self.created = json.loads(created.stdout)
         saved = drafts.checkpoint(
             browser_support.REPO, self.draft, self.created["revision"], "browser-module",
@@ -1052,11 +1049,9 @@ class ModuleEditorBrowserTests(unittest.TestCase):
 
     def test_delayed_inventory_and_keyed_reads_cannot_replace_newer_editor_ownership(self):
         other = draft_support.draft_name("module-browser-owner-")
-        created = subprocess.run(
-            [sys.executable, str(browser_support.CLI), "draft", "create", other, "--json"],
-            env=self.env, capture_output=True, text=True, timeout=20, check=True,
-        )
-        draft_support.register_draft_cleanup(self, other, self.env, stop=self._stop_studio)
+        created = draft_support.create_draft(self, other, self.env, timeout=20,
+                                             stop=self._stop_studio)
+        created.check_returncode()
         initial = json.loads(created.stdout)
         drafts.checkpoint(
             browser_support.REPO, other, initial["revision"], "ownership-modules",
@@ -1152,12 +1147,9 @@ class ModuleEditorBrowserTests(unittest.TestCase):
 
     def test_late_preview_cannot_update_a_switched_draft(self):
         other = draft_support.draft_name("module-browser-other-")
-        created = subprocess.run(
-            [sys.executable, str(browser_support.CLI), "draft", "create", other, "--json"],
-            env=self.env, capture_output=True, text=True, timeout=20,
-        )
+        created = draft_support.create_draft(self, other, self.env, timeout=20,
+                                             stop=self._stop_studio)
         self.assertEqual(created.returncode, 0, created.stderr or created.stdout)
-        draft_support.register_draft_cleanup(self, other, self.env, stop=self._stop_studio)
         other_created = json.loads(created.stdout)
         drafts.checkpoint(
             browser_support.REPO, other, other_created["revision"], "other-module",
