@@ -170,13 +170,13 @@ class Outcome(NamedTuple):
 
 
 def default_jobs() -> int:
-    """Three quarters of the cores: the tests start processes of their own."""
-    return max(1, (os.cpu_count() or 2) * 3 // 4)
+    """All the cores but one: past that the files only take longer each."""
+    return max(1, (os.cpu_count() or 2) - 1)
 
 
 def default_heavy_jobs(jobs: int) -> int:
-    """A third of the pool: a heavy file is several processes at once."""
-    return max(1, jobs // 3)
+    """Four sevenths of the pool: a heavy file is several processes at once."""
+    return max(1, jobs * 4 // 7)
 
 
 def discover(tests_dir: Path) -> List[str]:
@@ -622,10 +622,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("files", nargs="*", help="test files to run; default: every one")
     parser.add_argument("--jobs", "-j", type=int, default=default_jobs(),
-                        help="pool size (default: three quarters of the cores, %(default)s here)")
+                        help="pool size (default: all the cores but one, %(default)s here)")
     parser.add_argument("--heavy-jobs", type=int, default=None, metavar="N",
-                        help="heavy files to run at a time within the pool (default: a third "
-                             "of the pool)")
+                        help="heavy files to run at a time within the pool (default: four "
+                             "sevenths of the pool)")
     parser.add_argument("--serial-jobs", type=int, default=1, metavar="N",
                         help="serial files to run at a time once the pool has drained "
                              "(default: %(default)s)")
