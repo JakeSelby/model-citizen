@@ -691,8 +691,11 @@ class IdentityTests(unittest.TestCase):
             tests.mkdir()
             (tests / "test_probe.py").write_text(probe)
             host = {name: "host@host" for name in runner.HOST_IDENTITY}
+            # A home with no Git configuration, which is the isolation guard's part in a real run:
+            # an identity configured there is not the runner's to hide.
             host.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="core.abbrev",
-                        GIT_CONFIG_VALUE_0="12")
+                        GIT_CONFIG_VALUE_0="12", HOME=directory, XDG_CONFIG_HOME=directory,
+                        GIT_CONFIG_NOSYSTEM="1")
             with mock.patch.dict(os.environ, host), \
                     mock.patch.object(sys, "stdout", io.StringIO()) as stdout:
                 status = runner.main(["--tests-dir", str(tests), "--jobs", "1"])
