@@ -33,10 +33,15 @@ class RunStoreDurabilityTests(unittest.TestCase):
         path.write_bytes(line)
         path.chmod(0o600)
         synced = []
-        with mock.patch.object(run_store, "_sync", side_effect=synced.append):
+
+        def record(descriptor):
+            # The file's descriptor is closed by the time the append returns: read it here.
+            synced.append(os.fstat(descriptor).st_ino)
+
+        with mock.patch.object(run_store, "_sync", side_effect=record):
             run_store._ensure_append(directory, "ledger.jsonl", 0, line)
-        self.assertEqual(len(synced), 2)
-        self.assertIn(directory, synced)
+        self.assertEqual(synced, [path.stat().st_ino, os.fstat(directory).st_ino],
+                         "the ledger file is synced first, then its directory")
 
     def supervisor(self):
         catalog = self.root / "suites.json"

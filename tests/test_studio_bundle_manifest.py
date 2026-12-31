@@ -22,6 +22,29 @@ manifest = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(manifest)
 
 
+def still_running(pid: int) -> bool:
+    """Whether ``pid`` is a live process: one that exited and waits to be collected is not.
+
+    A signal reaches an exited process until its parent collects it, so the state is read from
+    the process table instead.
+    """
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    try:
+        # The state follows the command name, which may itself hold spaces and brackets.
+        state = Path("/proc/%d/stat" % pid).read_text(encoding="utf-8").rpartition(")")[2].split()[0]
+    except FileNotFoundError:
+        if Path("/proc/self/stat").exists():
+            return False
+        state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL, text=True).stdout.strip()
+        if not state:
+            return False
+    return not state.startswith("Z")
+
+
 class ManifestTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -295,20 +318,35 @@ class ManifestTests(unittest.TestCase):
             manifest.enforce_runtime(expected, {"node": "22.22.3", "npm": ".".join(("10", "9", "7"))})
 
     def test_a_stalled_rebuild_command_is_stopped_with_its_children(self):
-        marker = self.root / "child.pid"
-        script = "sleep 30 & echo $! > {}; wait".format(marker)
+        # A folder with a space in its name: the marker reaches the shell as an argument.
+        marker = self.root / "stalled rebuild" / "child.pid"
+        marker.parent.mkdir()
+        script = 'sleep 30 & echo $! > "$1"; wait'
         with self.assertRaisesRegex(manifest.RebuildTimeout, "did not finish within 1 seconds"):
-            manifest._run_bounded(["sh", "-c", script], self.root, os.environ.copy(), 1)
+            manifest._run_bounded(["sh", "-c", script, "sh", str(marker)], self.root,
+                                  os.environ.copy(), 1)
         child = int(marker.read_text(encoding="utf-8"))
         for _ in range(50):
-            try:
-                os.kill(child, 0)
-            except ProcessLookupError:
+            if not still_running(child):
                 break
             time.sleep(0.1)
         else:
             self.fail("the stalled command's child is still running")
         self.assertTrue(issubclass(manifest.RebuildTimeout, ValueError))  # preflight reports it
+
+    def test_a_child_that_exited_and_is_not_yet_collected_is_not_running(self):
+        child = os.fork()
+        if child == 0:
+            os._exit(0)
+        self.addCleanup(os.waitpid, child, 0)
+        for _ in range(50):
+            if not still_running(child):
+                break
+            time.sleep(0.1)
+        else:
+            self.fail("an exited child that nothing has collected still counts as running")
+        os.kill(child, 0)  # the process entry is still there, which is what the check must see past
+        self.assertTrue(still_running(os.getpid()))
 
     def test_a_failing_rebuild_command_still_raises_called_process_error(self):
         with self.assertRaises(subprocess.CalledProcessError):

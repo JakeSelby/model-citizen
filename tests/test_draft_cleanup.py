@@ -193,15 +193,30 @@ def _bound(target: ast.AST) -> List[ast.AST]:
     return [target]
 
 
-def _assigned(scope: ast.AST, matches) -> List[ast.AST]:
-    """The value of every binding in ``scope`` whose target ``matches``.
+COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 
-    A single-target assignment gives its value. Any other binding (a loop or comprehension
-    target, a ``with ... as``, an unpacked element) gives the target itself, which is never a
-    ``draft_name`` call, so a name it rebinds stays unproven.
+
+def _within(node: ast.AST, tree: ast.AST) -> bool:
+    return any(child is node for child in ast.walk(tree))
+
+
+def _assigned(scope: ast.AST, matches, use: ast.AST = None) -> List[ast.AST]:
+    """The value of every binding in ``scope`` whose target ``matches``, as ``use`` sees it.
+
+    A single-target assignment gives its value. Any other binding (a loop target, a
+    ``with ... as``, an unpacked element) gives the target itself, which is never a
+    ``draft_name`` call, so a name it rebinds stays unproven. A comprehension binds its targets
+    for its own body only, so they count just when ``use`` is in that body; its first iterable
+    is read outside it. With no ``use`` every comprehension target counts.
     """
     values = []
     for node in ast.walk(scope):
+        if isinstance(node, COMPREHENSIONS):
+            if use is None or (_within(use, node)
+                               and not _within(use, node.generators[0].iter)):
+                values += [name for generator in node.generators
+                           for name in _bound(generator.target) if matches(name)]
+            continue
         if isinstance(node, ast.Assign):
             for target in node.targets:
                 if matches(target):
@@ -213,7 +228,7 @@ def _assigned(scope: ast.AST, matches) -> List[ast.AST]:
         elif isinstance(node, ast.NamedExpr) and matches(node.target):
             values.append(node.value)
         else:
-            if isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)):
+            if isinstance(node, (ast.For, ast.AsyncFor)):
                 targets = [node.target]
             elif isinstance(node, ast.withitem) and node.optional_vars is not None:
                 targets = [node.optional_vars]
@@ -245,7 +260,7 @@ def unstamped_creates(source: str, filename: str = "<source>") -> List[str]:
                          if function.lineno <= node.lineno <= function.end_lineno),
                         key=lambda function: function.end_lineno - function.lineno, default=tree)
             values = _assigned(scope, lambda target: isinstance(target, ast.Name)
-                               and target.id == name.id)
+                               and target.id == name.id, node)
         elif isinstance(name, ast.Attribute):
             values = _assigned(tree, lambda target: isinstance(target, ast.Attribute)
                                and target.attr == name.attr)
@@ -492,6 +507,25 @@ class GuardScanTests(unittest.TestCase):
             "        home.cli('draft', 'create', name)\n"
         )
         self.assertEqual(unstamped_creates(source), ["<source>:4", "<source>:8", "<source>:12"])
+
+    def test_name_scan_keeps_a_comprehension_target_to_the_comprehension(self):
+        source = (
+            "def test_a(self):\n"
+            "    name = draft_support.draft_name('x-')\n"
+            "    labels = [name for name in ('one', 'two')]\n"
+            "    home.cli('draft', 'create', name)\n"
+            "def test_b(self):\n"
+            "    name = draft_support.draft_name('x-')\n"
+            "    made = [home.cli('draft', 'create', name) for name in ('one', 'two')]\n"
+            "def test_c(self):\n"
+            "    name = draft_support.draft_name('x-')\n"
+            "    made = {key: home.cli('draft', 'create', name) for key, name in pairs}\n"
+            "def test_d(self):\n"
+            "    name = draft_support.draft_name('x-')\n"
+            "    made = [label for label in home.cli('draft', 'create', name).stdout.split()\n"
+            "            for name in label]\n"
+        )
+        self.assertEqual(unstamped_creates(source), ["<source>:7", "<source>:10"])
 
     def test_scan_accepts_every_create_with_its_own_later_guard(self):
         source = (
