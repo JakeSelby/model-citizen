@@ -5,7 +5,7 @@
   "generated_at": "2026-09-22",
   "next_ids": {
     "bug": 217,
-    "chore": 125,
+    "chore": 127,
     "decision": 16,
     "epic": 30,
     "spike": 22,
@@ -10447,6 +10447,19 @@
       "type": "chore",
       "native_type": "Task",
       "artifact_path": "_bmad-output/implementation-artifacts/AH-C124.md",
+      "parent_bmad_id": null,
+      "parent_github_number": null,
+      "lifecycle": "active",
+      "provenance": "authored"
+    },
+    {
+      "bmad_id": "AH-C126",
+      "github_number": 1439,
+      "github_url": "https://github.com/JakeSelby/model-citizen/issues/1439",
+      "title": "Suspend the native qualification round as a release requirement",
+      "type": "chore",
+      "native_type": "Task",
+      "artifact_path": "_bmad-output/implementation-artifacts/AH-C126.md",
       "parent_bmad_id": null,
       "parent_github_number": null,
       "lifecycle": "active",

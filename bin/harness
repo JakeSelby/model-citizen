@@ -7569,7 +7569,9 @@ def cmd_compatibility(args):
         for limitation in data["limitations"]:
             say(limitation)
         if compatibility.source_drift(REPO, data):
-            say("Current runtime source differs from this released qualification; qualify it before release.")
+            say("Current runtime source differs from this release's frozen source; open a new version before release."
+                if compatibility.under_suspension(data) else
+                "Current runtime source differs from this released qualification; qualify it before release.")
     if args.release_check:
         errors = compatibility.release_errors(REPO)
         for error in errors:
@@ -8946,7 +8948,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("compatibility", help="show versioned native qualification and adapter gaps")
     p.add_argument("--json", action="store_true")
-    p.add_argument("--release-check", action="store_true", help="fail unless every release target has native evidence")
+    p.add_argument("--release-check", action="store_true", help="fail unless every release target has native evidence or the catalog suspends the native round")
     p.set_defaults(func=cmd_compatibility)
 
     p = sub.add_parser("evidence", help="verify a local published evidence bundle offline")

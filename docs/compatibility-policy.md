@@ -29,6 +29,12 @@ Preview capabilities may ship behind an explicit label. They still receive safe 
 data-preservation behavior, but their feature shape and native support status are not covered by
 the v1 stable promise. Promotion to stable requires a release decision and native evidence.
 
+Since 2026-12-31 the native qualification round is suspended as a release requirement, pending a
+reassessment ([#1439](https://github.com/JakeSelby/model-citizen/issues/1439)). Releases gate on the
+repository's Gate, the hosted checks and the browser suites meanwhile, and one made under the
+suspension is tested but not natively qualified. The catalog's status meanings do not change: such
+a release marks its clients `unqualified`, and no capability is promoted to stable without native evidence.
+
 ## Versioning rules
 
 - **Patch** releases restore documented behavior, fix security or data-preservation defects, update

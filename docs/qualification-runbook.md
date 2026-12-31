@@ -4,6 +4,12 @@ How an operator runs `scripts/native_acceptance.py` against a real client. What 
 and what the evidence record must contain, is in [what is supported](compatibility.md); this page
 is only the mechanics of a run.
 
+Since 2026-12-31 the native qualification round is suspended as a release requirement, pending a
+reassessment ([#1439](https://github.com/JakeSelby/model-citizen/issues/1439)), so do not run one for a
+release. Releases gate on the repository's Gate, the hosted checks and the browser suites meanwhile,
+and one made under the suspension is tested but not natively qualified. The mechanics below stay as
+they were; see [releasing](releasing.md#while-the-native-round-is-suspended).
+
 ## Before a run
 
 - The checkout must be clean. Native evidence names a source commit, and the runner refuses a

@@ -2,7 +2,8 @@
 
 A release is a verified source tag and the GitHub release published from it. A successful build is
 not native qualification. `scripts/release_preflight.py` refuses publication until every required
-client in the compatibility catalog carries native evidence. Every release follows the
+client in the compatibility catalog carries native evidence, a requirement that is
+[suspended for now](#while-the-native-round-is-suspended). Every release follows the
 [compatibility policy](compatibility-policy.md); generated notes link it and state the migration
 review or exact versioned migration action. The reference site at
 [model-citizen.dev](https://model-citizen.dev) follows releases from its own
@@ -21,6 +22,24 @@ patch. Added or changed user-visible behaviour is a minor. A major is decided by
 change. What the release must carry before it can be tagged is the next section.
 
 ## Source and qualification
+
+### While the native round is suspended
+
+Since 2026-12-31 the native qualification round is suspended as a release requirement, pending a
+reassessment ([#1439](https://github.com/JakeSelby/model-citizen/issues/1439)). Run no round for any
+release meanwhile. Releases gate on the repository's Gate, the hosted checks and the browser suites,
+and one made under the suspension is tested but not natively qualified.
+
+The switch is `native_round_suspension` in `compatibility/catalog.json`. While it is set, step 1
+below is skipped and the release check and the preflight do not ask for native evidence. A released
+catalog must then mark every client that is not `planned` or `unsupported` as `unqualified`, with no
+client `qualified`, and carry the exact limitation the validator prints, which names the suspension
+and the last natively qualified release; the release notes repeat it. Nothing else is lifted: the
+catalog still pins the frozen commit as `qualification_source_commit`, the Studio records and
+lifecycle runs of step 4 are still owed at that commit, and runtime source changed after it still
+blocks. A release made this way has no native evidence, so no later patch can carry any forward from it.
+
+Removing the field restores the requirement in full.
 
 ### Carrying native evidence through a presentation-only patch
 

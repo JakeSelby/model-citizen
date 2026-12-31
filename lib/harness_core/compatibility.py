@@ -1,4 +1,5 @@
 """Compatibility claims must carry versioned native evidence."""
+import datetime
 import hashlib
 import json
 import os
@@ -31,7 +32,9 @@ MAX_REUSE_DEPTH = 32
 SEMVER = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)")
 CATALOG_FIELDS = {"schema_version", "harness_version", "release_state", "required_cases",
                   "evidence_invalidation", "clients", "limitations",
-                  "qualification_source_commit", "qualification_reuse"}
+                  "qualification_source_commit", "qualification_reuse",
+                  "native_round_suspension"}
+SUSPENSION_FIELDS = {"schema_version", "since", "issue", "last_qualified_release", "reason"}
 
 
 def canonical_reuse_limitation(kind, current, prior_tag, evidence, includes_bootstrap):
@@ -99,6 +102,79 @@ def reuse_metadata(data):
     return declared
 
 
+def round_suspension(data):
+    """The catalog's validated `native_round_suspension` switch, or None when the round is required.
+
+    The switch lifts one release requirement: native evidence for the required clients. A key that
+    is present but malformed is refused, so it can neither lift the requirement nor be overlooked.
+    docs/releasing.md says what a release made under it still has to carry.
+    """
+    if "native_round_suspension" not in data:
+        return None
+    declared = data["native_round_suspension"]
+    if not isinstance(declared, dict):
+        raise ValueError("native round suspension must be an object")
+    unknown = sorted(set(declared) - SUSPENSION_FIELDS)
+    missing = sorted(SUSPENSION_FIELDS - set(declared))
+    if unknown:
+        raise ValueError("native round suspension has unknown field: " + unknown[0])
+    if missing:
+        raise ValueError("native round suspension requires " + missing[0])
+    if type(declared["schema_version"]) is not int or declared["schema_version"] != 1:
+        raise ValueError("native round suspension requires schema_version 1")
+    if type(declared["issue"]) is not int or declared["issue"] < 1:
+        raise ValueError("native round suspension issue must be an issue number")
+    if not isinstance(declared["reason"], str) or not declared["reason"].strip():
+        raise ValueError("native round suspension requires reason")
+    since = declared["since"]
+    if not isinstance(since, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", since):
+        raise ValueError("native round suspension since must be a YYYY-MM-DD date")
+    datetime.date.fromisoformat(since)
+    last = declared["last_qualified_release"]
+    if not isinstance(last, str) or not SEMVER.fullmatch(last):
+        raise ValueError("native round suspension last_qualified_release must be a stable "
+                         "semantic version")
+    return declared
+
+
+def under_suspension(data):
+    """Whether this version relies on the suspension: it is set, and the native evidence the
+    release would otherwise need is not there. A fully qualified version does not rely on it."""
+    if round_suspension(data) is None:
+        return False
+    required = [row for row in data["clients"] if row.get("required_for_release")]
+    return not required or any(row.get("status") != "qualified" for row in required)
+
+
+def suspension_limitation(data):
+    """The exact public limitation a version released under the suspension carries."""
+    declared = round_suspension(data)
+    return ("The v" + data["harness_version"] + " release is tested but not natively qualified: the "
+            "native qualification round has been suspended as a release requirement since "
+            + declared["since"] + " (#" + str(declared["issue"]) + "), so no round ran for it. v"
+            + declared["last_qualified_release"] + " is the last natively qualified release.")
+
+
+def suspension_errors(data):
+    """What keeps a version that relies on the suspension from saying so honestly."""
+    if not under_suspension(data):
+        return []
+    errors = [row["id"] + " is qualified in a version that relies on the native round suspension"
+              for row in data["clients"] if row.get("status") == "qualified"]
+    errors += [row["id"] + " is " + str(row.get("status")) + "; a required client under the native "
+               "round suspension must be unqualified" for row in data["clients"]
+               if row.get("required_for_release") and row.get("status") not in ("qualified", "unqualified")]
+    last, current = round_suspension(data)["last_qualified_release"], data["harness_version"]
+    if not SEMVER.fullmatch(current) or \
+            tuple(map(int, last.split("."))) >= tuple(map(int, current.split("."))):
+        errors.append("native round suspension last_qualified_release must be older than v" + current)
+    limitation = suspension_limitation(data)
+    if limitation not in (data.get("limitations") or []):
+        errors.append("a version that relies on the native round suspension must carry the "
+                      "limitation: " + limitation)
+    return errors
+
+
 def evidence_version(data):
     """The harness version an evidence record truthfully observed."""
     reuse = reuse_metadata(data)
@@ -106,7 +182,10 @@ def evidence_version(data):
 
 
 def qualification_disclosure(data):
-    """Describe whether the release has new evidence, carried evidence, or the bootstrap exception."""
+    """Describe whether the release has new evidence, carried evidence, the bootstrap exception, or
+    no evidence because the native round is suspended."""
+    if under_suspension(data):
+        return suspension_limitation(data)
     reuse = reuse_metadata(data)
     if not reuse:
         return "native evidence recorded for this release"
@@ -157,6 +236,9 @@ def qualification_reuse(root, data, target=None, seen=None, depth=0):
                 if (required or staged_catalog.get("qualification_reuse") is not None) and not same_json(data, staged_catalog):
                     raise ValueError("compatibility catalog differs from the staged catalog; stage the validated catalog")
         return None
+    if under_suspension(data):
+        raise ValueError("a version that relies on the native round suspension has no native evidence "
+                         "to carry forward")
     if depth >= MAX_REUSE_DEPTH:
         raise ValueError("qualification reuse chain exceeds " + str(MAX_REUSE_DEPTH) + " releases")
     if data.get("release_state") != "released":
@@ -575,6 +657,9 @@ def catalog(root):
             errors = evidence_errors(root, data, row)
             if errors:
                 raise ValueError(row["id"] + ": " + "; ".join(errors))
+    dishonest = suspension_errors(data)
+    if dishonest and data.get("release_state") == "released":
+        raise ValueError("; ".join(dishonest))
     return data
 
 
@@ -659,8 +744,11 @@ def evidence_errors(root, data, client):
 
 def release_errors(root):
     data = catalog(root)
-    errors = [row["id"] + " is " + row["status"] for row in data["clients"]
-              if row.get("required_for_release") and row["status"] != "qualified"]
+    if under_suspension(data):
+        errors = suspension_errors(data)
+    else:
+        errors = [row["id"] + " is " + row["status"] for row in data["clients"]
+                  if row.get("required_for_release") and row["status"] != "qualified"]
     errors += reconciliation_errors(root, data)
     if source_drift(root, data):
         errors.append("current runtime source differs from the released qualification source")
