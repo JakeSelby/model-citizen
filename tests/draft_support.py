@@ -71,6 +71,27 @@ def _inherited_token() -> str:
 
 RUN_TOKEN = _inherited_token()
 
+# A draft checkpoint is a commit, made as whoever Git says is committing. A hosted runner has no
+# Git identity, and `scripts/run_tests.py` hands a test process none either, so a fixture whose
+# drafts are checkpointed brings its own.
+FIXTURE_IDENTITY = {
+    "GIT_AUTHOR_NAME": "Studio Fixture",
+    "GIT_AUTHOR_EMAIL": "studio-fixture" + "@" + "example.invalid",
+    "GIT_COMMITTER_NAME": "Studio Fixture",
+    "GIT_COMMITTER_EMAIL": "studio-fixture" + "@" + "example.invalid",
+}
+
+
+def lend_identity(test: unittest.TestCase,
+                  add_cleanup: Optional[Callable[..., object]] = None) -> None:
+    """Give this process `FIXTURE_IDENTITY` until `test` ends, for commits made in-process and by
+    every child started with a copy of this environment. Call it before the fixture builds one.
+    Pass `add_cleanup` (`addClassCleanup`, `unittest.addModuleCleanup`) for a wider fixture."""
+    from unittest import mock
+    lent = mock.patch.dict(os.environ, FIXTURE_IDENTITY)
+    lent.start()
+    (add_cleanup or test.addCleanup)(lent.stop)
+
 
 def draft_name(prefix: str, token: Optional[str] = None) -> str:
     """A unique draft name ``<prefix><token>-<random>`` stamped with this run's token."""

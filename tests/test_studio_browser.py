@@ -395,6 +395,15 @@ class StudioBrowserTests(unittest.TestCase):
             if scheme == "light":
                 break
             time.sleep(0.05)
+        # The scheme attribute flips first and the colours follow it, in a later render or through
+        # a transition, so the reading waits for the canvas to leave its dark value and hold still.
+        seen = None
+        for _ in range(100):
+            canvas = self.devtools.evaluate("getComputedStyle(document.body).backgroundColor")
+            if canvas != rendered["canvas"] and canvas == seen:
+                break
+            seen = canvas
+            time.sleep(0.05)
         light = json.loads(self.devtools.evaluate("JSON.stringify({"
             "canvas:getComputedStyle(document.body).backgroundColor,"
             "foreground:getComputedStyle(document.querySelector('.nav-link[aria-current=page]')).color,"
