@@ -43,8 +43,12 @@ from a `prices` override in `config.json` that names no `as_of` of its own, and 
 in the window was priced from the table; an entry read for a row that ended unpriced does not count.
 A Studio run's dollars are the spend its runner recorded, not a table price, so each group and the
 totals of a token grouping also carry `actual_spend_runs` and `actual_spend_usd`, the share of `usd`
-under `actual_spend_basis: "actual_spend"`. `--by rebuild` also carries `unpriced`, the window's
-unpriced breaks, and `unpriced_calls`; both are the `all` scope's, which holds every `long` session.
+under `actual_spend_basis: "actual_spend"`. A run that left no spend result was charged its whole
+spend cap, an upper bound rather than a spend, so its row carries `spend_basis: "cap"` and its
+dollars go to `assumed_spend_runs` and `assumed_spend_usd` under `assumed_spend_basis:
+"spend_cap"`, beside `usd` and never in it. Both pairs are `0` and `0.0` where a group has none.
+`--by rebuild` also carries `unpriced`, the window's unpriced breaks, and `unpriced_calls`; both
+are the `all` scope's, which holds every `long` session.
 The Studio's spend report is these documents as `citizen usage --json` prints them, so a dollar
 figure there and here comes from one computation and one pricing date.
 
@@ -900,7 +904,11 @@ beside its output percentiles.
 
 These figures are list-price API equivalents computed from token counts, not an invoice: a
 subscription plan pays differently, and fast-mode and data-residency multipliers are not
-modelled.
+modelled. A Studio run's `usd` is the spend its runner recorded instead: the cost each Claude Code
+session reported for itself, which is the same list-price figure whether the run was billed to API
+credit or ran against a subscription. It stays in `usd` because it is that kind of figure, and the
+table says how much of TOTAL it is on a `studio:` line. Spend assumed at a run's cap is not a
+figure of that kind, so it is left out of `usd` and printed on an `assumed:` line below TOTAL.
 
 The rates are in [`policy/prices.json`](../policy/prices.json): USD per million tokens for input,
 output, cache read and cache write, per model id, each entry carrying the `as_of` date it was

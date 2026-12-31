@@ -6266,6 +6266,8 @@ USAGE_JSON_VERSION = 1
 COST_BASIS = "list_price_equivalent"
 # The basis of a Studio run's dollars: the spend its runner recorded, not a table price.
 ACTUAL_SPEND_BASIS = "actual_spend"
+# The basis of a Studio run's dollars when it left no spend result and its spend cap was charged.
+ASSUMED_SPEND_BASIS = "spend_cap"
 
 
 class UsedPrices(dict):
@@ -6879,6 +6881,10 @@ def cmd_usage(args: argparse.Namespace) -> int:
     # group says how much of its `usd` is that, under its own basis.
     actual: Dict[str, List[Any]] = {}
     actual_total = [0, 0.0]
+    # A run that left no spend result was charged its whole cap, an upper bound and not a
+    # spend, so that figure is reported beside `usd` and never added to it.
+    assumed: Dict[str, List[Any]] = {}
+    assumed_total = [0, 0.0]
     ledger = usage_ledger(path)
     if by == "prefix":
         # Read-only and retrospective: `cache_prefix` derives the miss ratio from the cache
@@ -7026,13 +7032,17 @@ def cmd_usage(args: argparse.Namespace) -> int:
         elif kind != "studio_run":
             dedup_unknown += 1
         if cost is not None:
-            acc[5] += cost
+            capped = kind == "studio_run" and row.get("spend_basis") == "cap"
+            if not capped:
+                acc[5] += cost
             if kind == "studio_run":
-                spent = actual.setdefault(key, [0, 0.0])
+                spent, spent_total = ((assumed, assumed_total) if capped
+                                      else (actual, actual_total))
+                spent = spent.setdefault(key, [0, 0.0])
                 spent[0] += 1
                 spent[1] += cost
-                actual_total[0] += 1
-                actual_total[1] += cost
+                spent_total[0] += 1
+                spent_total[1] += cost
         for i, name in enumerate(RATE_FIELDS):
             if kind == "studio_run":
                 continue
@@ -7058,9 +7068,11 @@ def cmd_usage(args: argparse.Namespace) -> int:
         for line in coverage:
             say(line)
         return status
-    def record_for(label: str, acc: List[Any], spent: Optional[List[Any]] = None) -> Dict[str, Any]:
+    def record_for(label: str, acc: List[Any], spent: Optional[List[Any]] = None,
+                   capped: Optional[List[Any]] = None) -> Dict[str, Any]:
         served = acc[1] + acc[3] + acc[4]
         spent = spent or [0, 0.0]
+        capped = capped or [0, 0.0]
         cache_unknown = any(acc[6][name] for name in ("input", "cache_read", "cache_write"))
         return {"name": label, "runs": acc[0],
                 "tokens": {name: None if acc[6][name] else acc[index + 1]
@@ -7069,7 +7081,8 @@ def cmd_usage(args: argparse.Namespace) -> int:
                 "cache_hit_rate": acc[3] / served if served and not cache_unknown else None,
                 "cache_hit_denominator": None if cache_unknown else served,
                 "usd": None if acc[7] else acc[5], "unpriced_runs": acc[7],
-                "actual_spend_runs": spent[0], "actual_spend_usd": spent[1]}
+                "actual_spend_runs": spent[0], "actual_spend_usd": spent[1],
+                "assumed_spend_runs": capped[0], "assumed_spend_usd": capped[1]}
 
     total = usage_accumulator()
     group_records = []
@@ -7077,16 +7090,17 @@ def cmd_usage(args: argparse.Namespace) -> int:
         acc = groups[key]
         for index in range(6):
             total[index] += acc[index]
-        group_records.append(record_for(key, acc, actual.get(key)))
+        group_records.append(record_for(key, acc, actual.get(key), assumed.get(key)))
     total[6], total[7] = total_unknown, total_unpriced
-    total_record = record_for("TOTAL", total, actual_total)
+    total_record = record_for("TOTAL", total, actual_total, assumed_total)
     dedup = {"ratio": dedup_raw / dedup_counted if dedup_counted else None,
              "runs": dedup_runs, "unknown_runs": dedup_unknown}
     if json_output:
         return usage_json("usage", by, args.days, group_records, total_record,
                           unpriced=unpriced, unknown_metrics=sorted(unknown_metrics),
                           raw_vs_deduped=dedup, price_table=bool(table), rescan=rescan_result,
-                          actual_spend_basis=ACTUAL_SPEND_BASIS, **price_basis(table))
+                          actual_spend_basis=ACTUAL_SPEND_BASIS,
+                          assumed_spend_basis=ASSUMED_SPEND_BASIS, **price_basis(table))
     if not groups:
         say(f"no sessions recorded in the last {args.days} day(s); looked in {path}")
         return 0
@@ -7109,6 +7123,12 @@ def cmd_usage(args: argparse.Namespace) -> int:
         say(line_for(key, groups[key]))
     say("-" * len(head))
     say(line_for("TOTAL", total))
+    if actual_total[0]:
+        say(f"studio: {actual_total[0]} run(s), {actual_total[1]:.2f} usd the runner recorded, "
+            "included in TOTAL")
+    if assumed_total[0]:
+        say(f"assumed: {assumed_total[0]} run(s), {assumed_total[1]:.2f} usd assumed at the spend "
+            "cap, the run left no spend result; not in TOTAL")
     say(f"unpriced: {unpriced} run(s), unknown model or partial tokens" if unpriced
         else "unpriced: none")
     if dedup_counted:

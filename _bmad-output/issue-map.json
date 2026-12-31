@@ -10076,6 +10076,19 @@
       "provenance": "authored"
     },
     {
+      "bmad_id": "AH-B196",
+      "github_number": 1375,
+      "github_url": "https://github.com/JakeSelby/model-citizen/issues/1375",
+      "title": "The usage report labels a total that mixes Studio run spend as list-price equivalent",
+      "type": "bug",
+      "native_type": "Bug",
+      "artifact_path": "_bmad-output/implementation-artifacts/AH-B196.md",
+      "parent_bmad_id": null,
+      "parent_github_number": null,
+      "lifecycle": "active",
+      "provenance": "authored"
+    },
+    {
       "bmad_id": "AH-B214",
       "github_number": 1376,
       "github_url": "https://github.com/JakeSelby/model-citizen/issues/1376",

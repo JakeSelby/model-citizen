@@ -158,6 +158,29 @@ class SessionGroupingAndBasisTests(unittest.TestCase):
         by_name = {item["name"]: item for item in sessions}
         self.assertEqual(by_name["a"]["actual_spend_usd"], 0.0)
         self.assertEqual(by_name["run-1"]["actual_spend_usd"], by_name["run-1"]["usd"])
+        self.assertEqual(data["assumed_spend_basis"], "spend_cap")
+        self.assertEqual((group["assumed_spend_runs"], group["assumed_spend_usd"]), (0, 0.0))
+
+    def test_spend_assumed_at_the_cap_is_reported_beside_usd_and_never_in_it(self):
+        reported = {"kind": "studio_run", "runtime": "studio", "run_id": "run-1",
+                    "spend_usd": 0.5, "ended": NOW}
+        capped = dict(reported, run_id="run-2", spend_usd=5.0, spend_basis="cap")
+        before = self.document([row(session_id="a"), reported], by="day")
+        after = self.document([row(session_id="a"), reported, capped], by="day")
+        for part in (lambda data: data["groups"][0], lambda data: data["totals"]):
+            with self.subTest(part=part):
+                self.assertEqual(part(after)["usd"], part(before)["usd"])
+                self.assertEqual((part(after)["actual_spend_runs"],
+                                  part(after)["actual_spend_usd"]), (1, 0.5))
+                self.assertEqual((part(after)["assumed_spend_runs"],
+                                  part(after)["assumed_spend_usd"]), (1, 5.0))
+                self.assertEqual(part(after)["unpriced_runs"], 0)
+        by_name = {item["name"]: item for item in
+                   self.document([reported, capped], by="session")["groups"]}
+        self.assertEqual((by_name["run-2"]["usd"], by_name["run-2"]["assumed_spend_usd"]),
+                         (0.0, 5.0))
+        self.assertEqual((by_name["run-1"]["usd"], by_name["run-1"]["assumed_spend_usd"]),
+                         (0.5, 0.0))
 
     def test_provider_rebuild_and_adherence_reports_carry_the_basis(self):
         provider = {"kind": harness.decision_ledger.KIND, "point": "grade-bash", "mode": "ask",

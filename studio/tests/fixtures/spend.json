@@ -107,6 +107,7 @@
     "days": 3660,
     "ledger": {
       "actual_spend_basis": "actual_spend",
+      "assumed_spend_basis": "spend_cap",
       "by": "session",
       "cost_basis": "list_price_equivalent",
       "days": 3660,
@@ -114,6 +115,8 @@
         {
           "actual_spend_runs": 0,
           "actual_spend_usd": 0.0,
+          "assumed_spend_runs": 0,
+          "assumed_spend_usd": 0.0,
           "cache_hit_denominator": 2100,
           "cache_hit_rate": 0.7142857142857143,
           "name": "codex-parent",
@@ -136,6 +139,8 @@
         {
           "actual_spend_runs": 1,
           "actual_spend_usd": 0.42,
+          "assumed_spend_runs": 0,
+          "assumed_spend_usd": 0.0,
           "cache_hit_denominator": 0,
           "cache_hit_rate": null,
           "name": "run-0001",
@@ -158,6 +163,8 @@
         {
           "actual_spend_runs": 0,
           "actual_spend_usd": 0.0,
+          "assumed_spend_runs": 0,
+          "assumed_spend_usd": 0.0,
           "cache_hit_denominator": 65000,
           "cache_hit_rate": 0.8615384615384616,
           "name": "sess-alpha",
@@ -180,6 +187,8 @@
         {
           "actual_spend_runs": 0,
           "actual_spend_usd": 0.0,
+          "assumed_spend_runs": 0,
+          "assumed_spend_usd": 0.0,
           "cache_hit_denominator": 34800,
           "cache_hit_rate": 0.8620689655172413,
           "name": "sess-beta",
@@ -202,6 +211,8 @@
         {
           "actual_spend_runs": 0,
           "actual_spend_usd": 0.0,
+          "assumed_spend_runs": 0,
+          "assumed_spend_usd": 0.0,
           "cache_hit_denominator": 2350,
           "cache_hit_rate": 0.851063829787234,
           "name": "worker-1",
@@ -235,6 +246,8 @@
       "totals": {
         "actual_spend_runs": 1,
         "actual_spend_usd": 0.42,
+        "assumed_spend_runs": 0,
+        "assumed_spend_usd": 0.0,
         "cache_hit_denominator": 104250,
         "cache_hit_rate": 0.8585131894484412,
         "name": "TOTAL",
