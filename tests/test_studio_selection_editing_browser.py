@@ -47,6 +47,18 @@ class SelectionEditingBrowserTests(unittest.TestCase):
         body = self.devtools.evaluate("document.body.textContent")
         self.fail(message + ": " + str(body)[-2000:])
 
+    def _read_saved(self):
+        """The draft's configuration, read past the page's own reads: each holds the draft's lock
+        for a moment after a save, and a read that meets one is told to try again."""
+        for _ in range(100):
+            try:
+                return drafts.read_config(browser_support.REPO, self.draft)
+            except drafts.DraftError as exc:
+                if exc.code != "busy":
+                    raise
+                time.sleep(0.05)
+        self.fail("the draft stayed busy for five seconds")
+
     def _press(self, key: str, code: str, virtual_key: int, text: str = ""):
         payload = {"type": "keyDown", "key": key, "code": code,
                    "windowsVirtualKeyCode": virtual_key}
@@ -192,15 +204,7 @@ class SelectionEditingBrowserTests(unittest.TestCase):
             time.sleep(0.05)
         else:
             self.fail("acknowledged selection was not checkpointed")
-        saved = None
-        for _ in range(100):
-            try:
-                saved = drafts.read_config(browser_support.REPO, self.draft)
-                break
-            except drafts.DraftError as exc:
-                if exc.code != "busy":
-                    raise
-                time.sleep(0.05)
+        saved = self._read_saved()
         self.assertIsNotNone(saved)
         assert saved is not None
         self.assertNotEqual(saved["draft"]["revision"], self.created["revision"])
@@ -229,7 +233,7 @@ class SelectionEditingBrowserTests(unittest.TestCase):
             "CLI dependency refusal was not shown",
         )
         self.assertEqual(drafts._read_state(worktree)["revision"], self.created["revision"])
-        saved = drafts.read_config(browser_support.REPO, self.draft)
+        saved = self._read_saved()
         self.assertEqual(saved["config"]["skills"]["design-loop"], "off")
         self.assertEqual(self.config_path.read_bytes(), self.live_before)
 
@@ -370,7 +374,7 @@ class SelectionEditingBrowserTests(unittest.TestCase):
             "successful retry did not clear the failure",
         )
         worktree, _ = drafts.find(browser_support.REPO, self.draft)
-        saved = drafts.read_config(browser_support.REPO, self.draft)
+        saved = self._read_saved()
         self.assertEqual(saved["config"]["rules"]["cache-hygiene"], "off")
         commits = subprocess.run(
             ["git", "-C", str(worktree), "rev-list", "--count",
@@ -609,15 +613,7 @@ class SelectionEditingBrowserTests(unittest.TestCase):
         saves = [call for call in calls if call["kind"] == "save"]
         self.assertEqual(len(saves), 1)
         self.assertEqual(saves[0]["body"]["changes"], {"mode": "minimal"})
-        saved = None
-        for _ in range(100):
-            try:
-                saved = drafts.read_config(browser_support.REPO, self.draft)
-                break
-            except drafts.DraftError as exc:
-                if exc.code != "busy":
-                    raise
-                time.sleep(0.05)
+        saved = self._read_saved()
         self.assertIsNotNone(saved)
         assert saved is not None
         self.assertEqual(saved["config"]["mode"], "minimal")
