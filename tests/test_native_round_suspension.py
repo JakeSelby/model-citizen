@@ -142,6 +142,17 @@ class SuspendedTests(Fixture):
         self.write()
         self.assertIn("must be unqualified", compatibility.release_errors(self.root)[0])
 
+    def test_a_required_client_keeps_no_evidence_link_from_an_earlier_release(self):
+        self.release()
+        self.assertEqual(self.data["clients"][0]["evidence"], [])
+        self.assertEqual(compatibility.release_errors(self.root), [])
+        self.data["clients"][0]["evidence"] = [
+            {"path": "compatibility/evidence/cli-macos-1.2.3.json", "sha256": "0" * 64}]
+        self.write()
+        self.commit("stale link")
+        with self.assertRaisesRegex(ValueError, "cli-macos links evidence .* evidence list must be empty"):
+            compatibility.catalog(self.root)
+
     def test_dropping_the_required_clients_does_not_drop_the_disclosure(self):
         for row in self.data["clients"]:
             row["required_for_release"] = False

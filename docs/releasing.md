@@ -34,7 +34,10 @@ The switch is `native_round_suspension` in `compatibility/catalog.json`. While i
 below is skipped and the release check and the preflight do not ask for native evidence. A released
 catalog must then mark every client that is not `planned` or `unsupported` as `unqualified`, with no
 client `qualified`, and carry the exact limitation the validator prints, which names the suspension
-and the last natively qualified release; the release notes repeat it. Nothing else is lifted: the
+and the last natively qualified release; the release notes repeat it. Clear each required client's
+`evidence` array to `[]` for the new version: the links to the earlier release's records do not carry
+over. Leave that release's own entry, which its tag keeps, and the files under
+`compatibility/evidence/` untouched. Nothing else is lifted: the
 catalog still pins the frozen commit as `qualification_source_commit`, the Studio records and
 lifecycle runs of step 4 are still owed at that commit, and runtime source changed after it still
 blocks. A release made this way has no native evidence, so no later patch can carry any forward from it.

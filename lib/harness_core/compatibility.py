@@ -164,6 +164,10 @@ def suspension_errors(data):
     errors += [row["id"] + " is " + str(row.get("status")) + "; a required client under the native "
                "round suspension must be unqualified" for row in data["clients"]
                if row.get("required_for_release") and row.get("status") not in ("qualified", "unqualified")]
+    # Linked evidence is validated only for a qualified client, so a leftover link would go unread.
+    errors += [row["id"] + " links evidence in a version that relies on the native round suspension; "
+               "its evidence list must be empty" for row in data["clients"]
+               if row.get("required_for_release") and row.get("evidence")]
     last, current = round_suspension(data)["last_qualified_release"], data["harness_version"]
     if not SEMVER.fullmatch(current) or \
             tuple(map(int, last.split("."))) >= tuple(map(int, current.split("."))):
