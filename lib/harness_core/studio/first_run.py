@@ -240,18 +240,29 @@ def clear_partial(repo: Path, name: str) -> str:
     as initializing, with no state file, so `find` reports not-found and every later create fails
     on the existing branch. Returns `cleared`, `nothing` when there was no leftover, `kept` when
     the leftover may hold work (draft state present or unknown, or a commit beyond the installed
-    revision) and is left for the user, `failed` when git did not remove it, or `busy` when a
-    create holds the repository's create lock, since what looks half-built may be its checkout.
+    revision) and is left for the user, `failed` when git did not remove it, or `busy` when
+    there is something to remove and a create holds the repository's create lock, since what
+    looks half-built may be its checkout.
+
+    Looking removes nothing, so it takes no lock: `nothing` and `kept` are answered whatever
+    else the repository is creating. Only a removal waits for the lock, and looks again under it.
     """
     repo = Path(repo).resolve()
+    verdict = _clear_partial(repo, name, remove=False)
+    if verdict != _REMOVABLE:
+        return verdict
     try:
         with drafts.create_lock(repo, CLEAR_LOCK_TIMEOUT):
-            return _clear_partial_locked(repo, name)
+            return _clear_partial(repo, name, remove=True)
     except drafts.DraftError as exc:
         return BUSY if exc.code == "busy" else FAILED
 
 
-def _clear_partial_locked(repo: Path, name: str) -> str:
+_REMOVABLE = "removable"
+
+
+def _clear_partial(repo: Path, name: str, remove: bool) -> str:
+    """Judge the leftover and, when `remove` is set, remove one that holds no work."""
     branch = "draft/" + name
     shown = drafts._git(repo, "show-ref", "--verify", "--quiet", "refs/heads/" + branch, check=False)
     listed = targets.worktree_records(repo)
@@ -285,6 +296,8 @@ def _clear_partial_locked(repo: Path, name: str) -> str:
         ahead = drafts._git(repo, "rev-list", "--count", "HEAD.." + branch, check=False)
         if ahead.returncode != 0 or ahead.stdout.strip() != "0":
             return KEPT
+    if not remove:
+        return _REMOVABLE
     if worktree is not None:
         # Twice forced: a create killed mid-checkout leaves the worktree locked as initializing.
         removed = drafts._git(repo, "worktree", "remove", "--force", "--force", str(worktree), check=False)
