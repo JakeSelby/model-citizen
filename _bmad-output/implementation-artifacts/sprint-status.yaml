@@ -696,6 +696,7 @@ development_status:
   ah-d004-decide-whether-repeated-agent-pairs-get-an: done
   ah-d012-record-the-layered-configurable-measurable: done
   ah-d013-align-the-prd-architecture-spine-and-milestone: done
+  ah-d015-effort-and-surface-drift-stops-stay-marked-as: ready-for-dev
   ah-s001-feat-hook-stop-hook-runs-the-repo-gate-and: done
   ah-s002-feat-agents-ship-gatherer-reviewer-and-log: done
   ah-s003-feat-stance-add-cost-stance-and-cache-hygiene: done
