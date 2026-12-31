@@ -31,3 +31,18 @@ export function saveColorScheme(colorScheme: ColorScheme): Promise<void> {
   saveQueue = saveQueue.catch(() => undefined).then(() => writeColorScheme(colorScheme));
   return saveQueue;
 }
+
+/** Reads the saved theme for the shell's first paint. The read answers once: a theme the person
+ * picks while it is in flight, or any time after, is never replaced by what was saved before. */
+export type SavedSchemeRead = { picked: () => void; apply: (set: (scheme: ColorScheme) => void) => Promise<void> };
+
+export function savedSchemeRead(load: () => Promise<ColorScheme> = loadColorScheme): SavedSchemeRead {
+  let picked = false;
+  return {
+    picked: () => { picked = true; },
+    apply: async (set) => {
+      const saved = await load();
+      if (!picked) set(saved);
+    },
+  };
+}

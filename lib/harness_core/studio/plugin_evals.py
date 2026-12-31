@@ -39,7 +39,7 @@ def _safe_relative(value: Any) -> Optional[PurePosixPath]:
 def _inside(root: Path, candidate: Path) -> bool:
     try:
         candidate.resolve().relative_to(root)
-    except (OSError, ValueError):
+    except (OSError, RuntimeError, ValueError):  # RuntimeError: a symlink loop on Python 3.9
         return False
     return True
 

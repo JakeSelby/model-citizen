@@ -576,6 +576,16 @@ class RunStoreTests(unittest.TestCase):
             "token_negative": -1, "token_bool": True, "passed": "yes", "error": {},
             "error_kind": [], "cost": {}, "tag": [], "cli_version": [], "date": [],
         }
+        row_has = "benchmark result row has invalid "
+        schema = "benchmark result row does not match schema 1"
+        reasons = {
+            "arm": 'replay row arm "control" is not an arm of its two-arm contract',
+            "rep_negative": schema, "rep_bool": schema, "tag": schema,
+            "token_negative": row_has + "input_tokens", "token_bool": row_has + "input_tokens",
+            "passed": row_has + "passed", "error": row_has + "error",
+            "error_kind": row_has + "error kind", "cost": row_has + "cost_usd",
+            "cli_version": row_has + "cli_version", "date": row_has + "date",
+        }
         for name, malformed in mutations.items():
             with self.subTest(name=name):
                 repository = self.root / ("result-" + name)
@@ -587,12 +597,15 @@ class RunStoreTests(unittest.TestCase):
                     "token_bool": "input_tokens", "cost": "cost_usd",
                 }.get(name, name)
                 row[field] = malformed
+                # The valid row has its own identity, so only the malformed scalar, never a
+                # source identity collision, can skip the source.
                 (results / "results.jsonl").write_text(
-                    json.dumps(base) + "\n" + json.dumps(row) + "\n")
+                    json.dumps(dict(base, task="other-case")) + "\n" + json.dumps(row) + "\n")
                 supervisor = self.supervisor(self.root / ("result-state-" + name))
                 report = supervisor.reindex(repository)
                 self.assertEqual(report["imported_runs"], 0)
                 self.assertEqual(len(report["skipped"]), 1)
+                self.assertEqual(report["skipped"][0]["reason"], reasons[name])
                 self.assertEqual(supervisor.history.list(), [])
 
     def test_every_malformed_static_nested_shape_skips_the_entire_source(self):

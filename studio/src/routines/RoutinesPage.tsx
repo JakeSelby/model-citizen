@@ -10,8 +10,8 @@ import "../harness/harness.css";
 import { CommandChip, EvidenceState } from "../components/StudioKit";
 import { RoutineRefused, changeRoutine, routinesQuery, runRoutine } from "./api";
 import {
-  changeFor, confirmationBlocker, duration, outcomeColor, outcomeLabel, refusalText, scheduleText, triggerLabel, when,
-  type RoutineRun, type RoutineStatus, type RoutinesListing,
+  changeFor, clearedAfter, confirmationBlocker, duration, outcomeColor, outcomeLabel, refusalText, scheduleText, triggerLabel,
+  typedFor, when, type Confirmation, type RoutineRun, type RoutineStatus, type RoutinesListing,
 } from "./model";
 
 export const ROUTINE_PARAM = "routine";
@@ -166,12 +166,15 @@ export function RoutineDetail({ routine, runs, typed, busy, onType, onChange }: 
 }
 
 /** The page body for a loaded listing. Kept free of hooks so tests render it directly. */
-export function RoutinesView({ listing, selected, typed = "", busy = "", message = null, onSelect = () => {}, onRun = () => {}, onType = () => {}, onChange = () => {} }: {
+export function RoutinesView({ listing, selected, typed = "", busy = "", message = null, refreshError = "", onRetry = () => {}, onSelect = () => {}, onRun = () => {}, onType = () => {}, onChange = () => {} }: {
   listing: RoutinesListing;
   selected: string;
   typed?: string;
   busy?: string;
   message?: { tone: "error" | "info"; text: string } | null;
+  /** Why the latest re-read failed while an earlier listing is still shown; empty when it did not. */
+  refreshError?: string;
+  onRetry?: () => void;
   onSelect?: (name: string) => void;
   onRun?: (name: string) => void;
   onType?: (value: string) => void;
@@ -184,6 +187,10 @@ export function RoutinesView({ listing, selected, typed = "", busy = "", message
       <Text c="dimmed" mt="xs">Checks that run on a schedule on this Mac. A routine reads; it never changes your setup.</Text>
     </div>
     <Text size="sm">Scheduled with launchd, so your transcripts never leave the machine. A run missed while the Mac sleeps runs when it wakes.</Text>
+    {refreshError && <Alert color="red" variant="light" role="alert" title="Routines could not be refreshed" data-refresh-error="yes">
+      {refreshError} The list below is from the last read.{" "}
+      <Button size="compact-sm" variant="default" onClick={onRetry}>Try again</Button>
+    </Alert>}
     {message && <Alert color={message.tone === "error" ? "red" : "teal"} variant="light" role={message.tone === "error" ? "alert" : "status"}>{message.text}</Alert>}
     <RoutinesTable routines={listing.routines} selected={routine?.name ?? ""} onSelect={onSelect} onRun={onRun} busy={busy} />
     {routine && <RoutineDetail routine={routine} runs={listing.history[routine.name] ?? []} typed={typed}
@@ -195,14 +202,16 @@ export function RoutinesPage() {
   const query = useQuery(routinesQuery);
   const client = useQueryClient();
   const [search, setSearch] = useSearchParams();
-  const [typed, setTyped] = useState("");
+  const [confirmation, setConfirmation] = useState<Confirmation>({ routine: "", value: "" });
   const [busy, setBusy] = useState("");
   const [message, setMessage] = useState<{ tone: "error" | "info"; text: string } | null>(null);
   if (query.isPending) return <EvidenceState kind="loading" title="Reading routines">Run history is kept on this Mac.</EvidenceState>;
-  if (query.isError) return <EvidenceState kind="error" title="Routines could not be read">{query.error.message}</EvidenceState>;
+  // A failed re-read keeps the listing already shown; the full-page error is for a first read only.
+  if (query.isError && !query.data) return <EvidenceState kind="error" title="Routines could not be read">{query.error.message}</EvidenceState>;
   const listing = query.data;
   const selected = search.get(ROUTINE_PARAM) ?? listing.routines[0]?.name ?? "";
   const routine = listing.routines.find((row) => row.name === selected) ?? listing.routines[0];
+  const typed = typedFor(confirmation, routine?.name ?? "");
 
   const failed = (error: unknown) => setMessage({
     tone: "error",
@@ -224,17 +233,19 @@ export function RoutinesPage() {
     setBusy(`${action}:${routine.name}`); setMessage(null);
     try {
       const after = await changeRoutine(action, routine.name, typed);
-      setTyped("");
+      setConfirmation((current) => clearedAfter(current, routine.name));
       setMessage({ tone: "info", text: after.installed ? `${routine.title} is installed; next run ${when(after.next_run)}.` : `${routine.title} is removed.` });
     } catch (error) { failed(error); }
     await settle();
   };
   const select = (name: string) => {
-    setTyped("");
+    setConfirmation({ routine: name, value: "" });
     const next = new URLSearchParams(search);
     next.set(ROUTINE_PARAM, name);
     setSearch(next, { replace: true });
   };
   return <RoutinesView listing={listing} selected={selected} typed={typed} busy={busy} message={message}
-    onSelect={select} onRun={(name) => { void run(name); }} onType={setTyped} onChange={() => { void change(); }} />;
+    refreshError={query.isError ? query.error.message : ""} onRetry={() => { void query.refetch(); }}
+    onSelect={select} onRun={(name) => { void run(name); }}
+    onType={(value) => setConfirmation({ routine: routine?.name ?? "", value })} onChange={() => { void change(); }} />;
 }

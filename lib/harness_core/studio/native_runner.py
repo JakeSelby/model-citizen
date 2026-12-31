@@ -44,8 +44,9 @@ def main(argv=None) -> int:
     if (args.progress.name != expected_progress or args.out.name != expected_out
             or args.progress.parent != args.out.parent):
         return 2
-    retry = args.retry_source != "fresh" or args.retry_case != "fresh"
-    if retry != (args.retry_source != "fresh" and args.retry_case != "fresh"):
+    # `fresh` marks "no retry" only in the case slot: a catalog case id is never `fresh`, while
+    # `fresh` is a valid progress id, so a retry may name it as its source.
+    if args.retry_case == "fresh" and args.retry_source != "fresh":
         return 2
     command = [
         sys.executable, str(script), "--client", args.client, "--cases", args.cases,

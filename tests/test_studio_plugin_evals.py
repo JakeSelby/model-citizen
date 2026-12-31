@@ -173,6 +173,21 @@ class PluginEvalImportTests(PluginEvalFixture):
         result = self.supervisor.reindex(self.repository)
         self.assertEqual((result["imported_runs"], result["skipped"]), (0, []))
 
+    def test_a_looping_result_path_is_skipped_and_discovery_continues(self):
+        kept = self.write_result(fixture()) / "aggregate-result.json"
+        looping = self.write_result(fixture(), stamp="2026-01-02T00-00-00") / "aggregate-result.json"
+        original = Path.resolve
+
+        def resolve(path, *args, **kwargs):
+            # Python 3.9 raises RuntimeError for a symlink loop where later versions do not.
+            if path == looping:
+                raise RuntimeError("Symlink loop from %r" % str(path))
+            return original(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "resolve", resolve):
+            found = plugin_evals.discover(self.repository, 10)
+        self.assertEqual(found, [kept])
+
     def test_an_out_of_range_time_skips_only_that_file(self):
         for stamp, started, duration in (("huge", "2026-09-29T00:00:00Z", 1e300),
                                          ("edge", "9999-12-31T23:59:59Z", 10)):

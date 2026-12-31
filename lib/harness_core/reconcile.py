@@ -70,17 +70,24 @@ def lock(directory, holder=None):
             raise ValueError("another harness configuration operation is running"
                              + (": " + current if current else ""))
         try:
-            if holder:
-                since = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
-                atomic_text(named, json.dumps({"holder": holder, "pid": os.getpid(),
-                                               "since": since.isoformat()}) + "\n")
-            elif named.exists():
-                named.unlink()
+            # The holder record is advisory; the flock decides. A record that cannot be
+            # written or cleared (a directory in its place, say) never blocks the holder.
+            try:
+                if holder:
+                    since = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+                    atomic_text(named, json.dumps({"holder": holder, "pid": os.getpid(),
+                                                   "since": since.isoformat()}) + "\n")
+                elif named.exists():
+                    named.unlink()
+            except OSError:
+                pass
             yield
         finally:
             try:
                 if holder and named.exists():
                     named.unlink()
+            except OSError:
+                pass
             finally:
                 fcntl.flock(stream, fcntl.LOCK_UN)
 

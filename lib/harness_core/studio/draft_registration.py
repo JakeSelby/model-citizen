@@ -48,7 +48,7 @@ import re
 import stat
 import subprocess
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Mapping, Optional, Tuple
 
@@ -410,9 +410,11 @@ def plan_text(record: Mapping[str, Any], sample: Mapping[str, Any], today: str,
     return header + _fill(text, fields, rewrites, extra)
 
 
-def _write_once(directory: int, name: str, content: bytes) -> None:
+def _write_once(directory: int, name: str, content: bytes,
+                linked: Optional[List[str]] = None) -> None:
     """Write `name` whole or not at all, read-only; an existing file is never replaced
-    (FileExistsError)."""
+    (FileExistsError). `linked`, when given, receives `name` once this call has created it, so
+    a caller can tell its own file from one that already existed when a later step fails."""
     temporary = ".%s.%s.tmp" % (name, uuid.uuid4().hex)
     descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o400,
                          dir_fd=directory)
@@ -424,6 +426,8 @@ def _write_once(directory: int, name: str, content: bytes) -> None:
         finally:
             os.close(descriptor)
         os.link(temporary, name, src_dir_fd=directory, dst_dir_fd=directory)
+        if linked is not None:
+            linked.append(name)
     finally:
         os.unlink(temporary, dir_fd=directory)
     os.fsync(directory)
@@ -582,9 +586,21 @@ def claim(root: Path, registration_id: str) -> None:
     try:
         with _locked(root) as directory:
             records = _private_dir(directory, REGISTRATIONS_DIR)
+            linked: List[str] = []
             try:
                 _write_once(records, registration_id + USED_SUFFIX, (
-                    datetime.datetime.now(datetime.timezone.utc).isoformat() + "\n").encode("utf-8"))
+                    datetime.datetime.now(datetime.timezone.utc).isoformat() + "\n").encode("utf-8"),
+                    linked)
+            except FileExistsError:
+                raise
+            except OSError:
+                # The start is refused, so a marker this attempt made must not read as a claim.
+                # Removed under the same lock; if that fails too it stays: never reusable.
+                for name in linked:
+                    with suppress(OSError):
+                        os.unlink(name, dir_fd=records)
+                        os.fsync(records)
+                raise
             finally:
                 os.close(records)
     except FileExistsError as exc:

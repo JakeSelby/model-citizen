@@ -45,6 +45,11 @@ def bounded_text(value: str, aliases: Mapping[str, str], limit: int = MAX_MESSAG
     return result[:max(0, limit - len(TRUNCATED))] + TRUNCATED
 
 
+# The line `bounded_diagnostics` appends when it leaves findings out.
+OMITTED = re.compile(r"[1-9][0-9]* more findings not shown; run `citizen lint` in the draft for "
+                     r"the full list")
+
+
 def bounded_diagnostics(items: List[Dict[str, Any]],
                         limit: int = MAX_DIAGNOSTICS) -> List[Dict[str, Any]]:
     """Keep at most `limit` findings and say how many were left out."""

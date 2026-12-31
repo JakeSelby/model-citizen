@@ -65,13 +65,18 @@ def candidates(repository: Path) -> List[Path]:
     found: List[Path] = []
     for parent in parents:
         try:
-            children = sorted(parent.iterdir())[:MAX_CANDIDATES]
+            children = sorted(parent.iterdir())
         except OSError:
             continue
+        # The cap counts packs, so unrelated siblings that sort first never hide one.
+        taken = 0
         for child in children:
+            if taken >= MAX_CANDIDATES:
+                break
             if (not child.is_symlink() and child.is_dir() and (child / PACK_FILE).is_file()
                     and child.resolve() not in found):
                 found.append(child.resolve())
+                taken += 1
     return found
 
 

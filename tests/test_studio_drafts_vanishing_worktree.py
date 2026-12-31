@@ -62,12 +62,19 @@ class VanishingWorktreeTests(unittest.TestCase):
         self.assertEqual(state["draft_id"], "kept-id")
 
     def test_list_skips_a_worktree_removed_after_listing(self):
+        described = []
+
+        def describe(repo, worktree):
+            described.append(worktree)
+            return {"name": "kept", "draft_id": "kept-id"}
+
         with mock.patch.object(drafts, "_registered_worktrees",
                                lambda repo: self.listing_then_removing_other()), \
-                mock.patch.object(drafts, "describe",
-                                  lambda repo, worktree: {"name": "kept", "draft_id": "kept-id"}):
+                mock.patch.object(drafts, "describe", describe):
             listed = drafts.list_drafts(self.repo)
         self.assertEqual([item["draft_id"] for item in listed], ["kept-id"])
+        # Only the surviving draft is described; the vanished worktree never reaches describe.
+        self.assertEqual(described, [self.draft])
 
     def give_other_a_state_then_remove_it_after_the_probe(self):
         """Other is a draft too; its checkout vanishes after `_state_path` says it has state."""

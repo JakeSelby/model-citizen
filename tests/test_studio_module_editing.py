@@ -108,6 +108,20 @@ class FakeHarness:
 
 
 class ModuleEditingTests(unittest.TestCase):
+    def test_the_workers_omitted_findings_count_survives_the_parent_cap(self):
+        found = [{"message": "finding %d" % index, "line": index, "severity": "error"}
+                 for index in range(module_evaluator.MAX_DIAGNOSTICS + 5)]
+        answer = json.dumps({"ok": True, "line_cap": 225, "token_cap": 3500,
+                             "diagnostics": module_evaluator.bounded_diagnostics(found)})
+        done = subprocess.CompletedProcess([], 0, stdout=answer, stderr="")
+        with tempfile.TemporaryDirectory() as candidate, \
+                mock.patch.object(module_editing.subprocess, "run", return_value=done):
+            result = module_editing._evaluate_candidate(
+                Path(candidate), {}, {"_relative": "rule.md", "kind": "rules", "name": "rule"},
+                {}, True)
+        self.assertEqual(len(result["diagnostics"]), module_evaluator.MAX_DIAGNOSTICS + 1)
+        self.assertTrue(result["diagnostics"][-1]["message"].startswith("5 more findings not shown"))
+
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
@@ -319,6 +333,8 @@ class ModuleEditingTests(unittest.TestCase):
             result = module_editing.preview(
                 self.worktree, "draft-one", self.item["key"], candidate,
             )
+        self.assertFalse(result["valid"], result)
+        self.assertEqual([row["label"] for row in result["budgets"]], ["Claude Code", "Codex"])
         self.assertTrue(all(row["lines"] < row["line_cap"] for row in result["budgets"]))
         self.assertTrue(all(row["tokens"] > row["token_cap"] for row in result["budgets"]))
         self.assertTrue(all(row["over_cap"] for row in result["budgets"]), result)
@@ -515,16 +531,17 @@ class ModuleEditingTests(unittest.TestCase):
         link = self.source.with_name("linked.md")
         link.symlink_to(self.source)
         linked["source"] = {"path": str(link), "text": ""}
-        core = dict(self.item)
-        core["key"] = "core:rules:sample"
-        core["root"] = dict(self.item["root"], core=True)
-        outside = dict(self.item)
-        outside["key"] = "root-2:rules:outside"
-        outside["root"] = dict(self.item["root"], path=str(Path(self.temporary.name) / "outside"))
+        core = self.worktree / "primitives" / "rules" / "core.md"
+        core.parent.mkdir(parents=True)
+        core.write_text("# Core\n", encoding="utf-8")
+        outside = Path(self.temporary.name) / "outside" / "rules" / "outside.md"
+        outside.parent.mkdir(parents=True)
+        outside.write_text("# Outside\n", encoding="utf-8")
         @contextmanager
         def locked(*_args, **_kwargs):
             yield self.worktree, self.state, {
                 "primitive_roots": [str(self.worktree / "custom"),
+                                    str(self.worktree / "primitives"),
                                     str(Path(self.temporary.name) / "outside")],
             }
         with mock.patch.object(module_editing.drafts, "locked_context", side_effect=locked):
@@ -627,6 +644,25 @@ class ModuleEditingTests(unittest.TestCase):
             findings = harness.lint_files(root, list(paths), terms=([], []))
         self.assertFalse([finding for finding in findings if "broken local link" in finding])
 
+    def test_markdown_link_definitions_parse_escaped_characters(self):
+        harness = selection._harness_module(ROOT)
+        text = ("[pointy][r] [spaced][s] [trailing][t] [plain][u]\n\n"
+                "[r]: <docs/a\\>b.md>\n"
+                "[s]: docs/b\\ c.md\n"
+                "[t]: docs/c\\\n"
+                "[u]: docs/d.md \"Title\"\n")
+        destinations = [destination for _line, _spelling, destination in harness._markdown_links(text)]
+        self.assertEqual(destinations, ["docs/a>b.md", "docs/b c.md", "docs/c\\", "docs/d.md"])
+
+    def test_markdown_link_definition_with_many_escapes_parses_in_linear_time(self):
+        """A backslash once matched both the escape and the plain character, so an unclosed
+        pointy destination of many escapes backtracked exponentially."""
+        harness = selection._harness_module(ROOT)
+        for unclosed in ("[r]: <" + "\\=" * 5000 + "\n", "[r]: <" + "\\" * 10001 + "\n"):
+            started = time.monotonic()
+            list(harness._markdown_links(unclosed))
+            self.assertLess(time.monotonic() - started, 2.0)
+
     def test_markdown_destinations_cover_balanced_parentheses_uri_schemes_and_all_kinds(self):
         harness = selection._harness_module(ROOT)
         with tempfile.TemporaryDirectory() as temporary:
@@ -685,6 +721,55 @@ class ModuleEditingTests(unittest.TestCase):
         broken = [finding for finding in findings if "broken local link" in finding]
         self.assertEqual(len(broken), 1)
         self.assertIn("http://[broken", broken[0])
+
+    def test_markdown_code_span_closes_only_on_a_run_of_its_own_length(self):
+        harness = selection._harness_module(ROOT)
+        text = "``a ``` ` [x](missing.md) ``\n"
+        self.assertEqual(list(harness._markdown_links(text)), [])
+        self.assertEqual([d for _n, _s, d in harness._markdown_links("``a `` [x](missing.md)\n")],
+                         ["missing.md"])
+
+    def test_markdown_reference_definition_inside_a_block_quote_resolves(self):
+        harness = selection._harness_module(ROOT)
+        text = "> [guide][ref]\n>\n> [ref]: missing.md\n"
+        self.assertEqual(list(harness._markdown_links(text)), [(1, "missing.md", "missing.md")])
+
+    def test_markdown_scan_continues_past_an_unmatched_opening_bracket(self):
+        harness = selection._harness_module(ROOT)
+        text = "An [ unmatched opener.\n\nThen [guide](missing.md).\n"
+        self.assertEqual(list(harness._markdown_links(text)), [(3, "missing.md", "missing.md")])
+
+    def test_markdown_unterminated_inline_link_is_literal_text(self):
+        harness = selection._harness_module(ROOT)
+        for text in ("[example](missing.md", "[example](<missing.md", "[example](missing.md \"t\""):
+            self.assertEqual(list(harness._markdown_links(text)), [], text)
+        self.assertEqual([d for _n, _s, d in harness._markdown_links("[a](m.md 'title' )")], ["m.md"])
+        for unterminated in ("[a](" * 10000, "[a](<" * 8000, "[a](b (" * 6000, "[" * 40000):
+            started = time.monotonic()
+            self.assertEqual(list(harness._markdown_links(unterminated)), [])
+            self.assertLess(time.monotonic() - started, 2.0)
+
+    def test_a_link_into_a_symlink_loop_is_reported_broken_and_lint_continues(self):
+        harness = selection._harness_module(ROOT)
+        original = Path.resolve
+
+        def resolve(path, *args, **kwargs):
+            # Python 3.9 to 3.12 raise this for a loop; later versions return the path.
+            if path.name == "loop.md":
+                raise RuntimeError("Symlink loop from %r" % str(path))
+            return original(path, *args, **kwargs)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "rules" / "sample.md"
+            source.parent.mkdir()
+            (source.parent / "loop.md").symlink_to(source.parent / "loop.md")
+            source.write_text("[loop](loop.md) and [missing](missing.md).\n", encoding="utf-8")
+            with mock.patch.object(Path, "resolve", resolve):
+                findings = harness.lint_files(root, [source], terms=([], []))
+        broken = [finding for finding in findings if "broken local link" in finding]
+        self.assertEqual(broken, ["rules/sample.md:1: broken local link loop.md",
+                                  "rules/sample.md:1: broken local link missing.md"])
 
     def test_configured_draft_root_uses_the_public_authored_cap_measurement(self):
         harness = selection._harness_module(ROOT)
@@ -751,6 +836,20 @@ class ModuleEditingTests(unittest.TestCase):
         self.assertEqual(len(claude["text"]), module_editing.MAX_PROJECTION_CHARS)
         self.assertTrue(claude["truncated"])
 
+    def _await(self, predicate, what, timeout=2):
+        deadline = time.monotonic() + timeout
+        while not predicate():
+            if time.monotonic() > deadline:
+                self.fail("timed out waiting for " + what)
+            time.sleep(0.005)
+
+    def _await_waiter(self, name):
+        def queued():
+            with module_editing._PREVIEW_GUARD:
+                state = module_editing._PREVIEW_STATES.get(name)
+                return state is not None and state.users == 2 and state.pending is not None
+        self._await(queued, "the second preview to queue behind the first")
+
     def test_latest_preview_supersedes_the_queued_request_and_cleans_registry(self):
         started = threading.Event()
         release = threading.Event()
@@ -777,9 +876,9 @@ class ModuleEditingTests(unittest.TestCase):
         threads[0].start()
         self.assertTrue(started.wait(2))
         threads[1].start()
-        time.sleep(0.05)
+        self._await_waiter("bounded")
         threads[2].start()
-        time.sleep(0.05)
+        self._await(lambda: "second" in results, "the third preview to supersede the second")
         release.set()
         for thread in threads:
             thread.join(5)
@@ -817,9 +916,9 @@ class ModuleEditingTests(unittest.TestCase):
             threads[0].start()
             self.assertTrue(started.wait(2))
             threads[1].start()
-            time.sleep(0.05)
+            self._await_waiter("public-bounded")
             threads[2].start()
-            time.sleep(0.05)
+            self._await(lambda: "second" in results, "the third preview to supersede the second")
             release.set()
             for thread in threads:
                 thread.join(5)
@@ -832,12 +931,26 @@ class ModuleEditingTests(unittest.TestCase):
         guard = threading.Lock()
         active = 0
         maximum = 0
+        arrived = 0
+        entered = 0
         release = threading.Event()
+        slots = module_editing._GLOBAL_PREVIEWS
+
+        class CountingSlots:
+            def __enter__(self):
+                nonlocal arrived
+                with guard:
+                    arrived += 1
+                return slots.__enter__()
+
+            def __exit__(self, *exc):
+                return slots.__exit__(*exc)
 
         def evaluate(_repo, _name, _key, content):
-            nonlocal active, maximum
+            nonlocal active, maximum, entered
             with guard:
                 active += 1
+                entered += 1
                 maximum = max(maximum, active)
             release.wait(5)
             with guard:
@@ -850,20 +963,22 @@ class ModuleEditingTests(unittest.TestCase):
                 "_content": content.encode(), "_config": {},
             }
 
-        with mock.patch.object(module_editing, "_preview", side_effect=evaluate):
+        with mock.patch.object(module_editing, "_preview", side_effect=evaluate), \
+                mock.patch.object(module_editing, "_GLOBAL_PREVIEWS", CountingSlots()):
             threads = [threading.Thread(
                 target=module_editing.preview,
                 args=(self.worktree, "global-" + str(index), self.item["key"], str(index)),
             ) for index in range(8)]
             for thread in threads:
                 thread.start()
-            deadline = time.time() + 2
-            while maximum < 4 and time.time() < deadline:
-                time.sleep(0.01)
+            # Every caller has reached the bound and four hold a slot; the rest must stay out.
+            self._await(lambda: arrived == 8 and active == 4, "four held slots and four waiters")
+            time.sleep(0.1)
+            self.assertEqual((maximum, entered), (4, 4))
             release.set()
             for thread in threads:
                 thread.join(5)
-        self.assertEqual(maximum, 4)
+        self.assertEqual((maximum, entered), (4, 8))
 
     def test_ephemeral_harness_import_cleanup_restores_process_state_on_success_and_failure(self):
         baseline_path = list(sys.path)
@@ -1689,9 +1804,20 @@ class ModuleEditingTests(unittest.TestCase):
                        name, key, "--base-revision", seeded["revision"],
                        "--source-digest", loaded["source_digest"],
                        "--idempotency-key", "shared-process-key", "--content", str(content), "--json"]
-            processes = [subprocess.Popen(command, cwd=ROOT, env=environment, stdout=subprocess.PIPE,
-                                          stderr=subprocess.PIPE, text=True) for _ in range(2)]
-            outputs = [process.communicate(timeout=600) for process in processes]
+            processes = []
+            try:
+                for _ in range(2):
+                    processes.append(subprocess.Popen(
+                        command, cwd=ROOT, env=environment, stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE, text=True,
+                    ))
+                outputs = [process.communicate(timeout=600) for process in processes]
+            finally:
+                # Never let real_draft discard the draft while a save may still hold its lock.
+                for process in processes:
+                    if process.returncode is None:
+                        process.kill()
+                        process.communicate()
             for process, (stdout, stderr) in zip(processes, outputs):
                 self.assertEqual(process.returncode, 0, stderr or stdout)
             payloads = [json.loads(stdout) for stdout, _stderr in outputs]

@@ -23,15 +23,20 @@ def items(ctx: "periods.Context") -> Dict[str, Dict[str, Any]]:
     for unit in configured:
         out[unit] = {"label": _label(unit), "observations": [],
                      "current": config_value(ctx.config, unit)}
-    for row in ctx.usage:
-        stances = row.get("stances")
-        # A rescanned row carries the profile at the rescan, not the one the session ran under.
-        if not isinstance(stances, dict) or not stances or row.get("stances_source") == "rescan":
-            continue
+    # A rescanned row carries the profile at the rescan, not the one the session ran under.
+    eligible = [row for row in ctx.usage
+                if isinstance(row.get("stances"), dict) and row.get("stances")
+                and row.get("stances_source") != "rescan"]
+    # Every unit seen in any eligible row is known up front, so a row before its first
+    # appearance records it as unset rather than leaving that span out.
+    for row in eligible:
+        for unit in row["stances"]:
+            out.setdefault(unit, {"label": _label(unit), "observations": [], "current": None})
+    for row in eligible:
+        stances = row["stances"]
         stream = periods.stream_of(row)
-        for unit in set(stances) | set(out):
-            entry = out.setdefault(unit, {"label": _label(unit), "observations": [],
-                                          "current": None})
+        for unit in out:
+            entry = out[unit]
             value = stances.get(unit)
             entry["observations"].append((row["_ts"], value if isinstance(value, str) and value
                                           else "(unset)", stream))

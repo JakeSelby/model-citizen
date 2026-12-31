@@ -545,7 +545,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-Components: react-router 7.18.4 (MIT), react-router-dom 7.18.4 (MIT)
+Components: react-router 7.18.7 (MIT), react-router-dom 7.18.7 (MIT)
 Evidence: bundled LICENSE.md
 License-file SHA-256: 77c9ee6a9c5d5782fb0c50b50d101189116314c14f7df0a1b0d385fc96a7ba49
 ------------------------------------------------------------------------------
@@ -574,7 +574,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-Components: set-cookie-parser 2.7.2 (MIT)
+Components: set-cookie-parser 2.7.3 (MIT)
 Evidence: bundled LICENSE
 License-file SHA-256: c5c6c5183a789d122f267c405f685037efb87e27fcde28ab1dd7378a2d2f5962
 ------------------------------------------------------------------------------

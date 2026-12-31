@@ -134,10 +134,12 @@ untouched; do not move or replace either tag.
 
    Preflight reads `studio-<platform>-<VERSION>.json` and refuses a record whose `candidate_commit`
    is not the catalog's frozen qualification source, so a record from any other commit is never
-   committed. Each job also checks the frozen commit's `stable_major` before running; when stable
-   Chrome has moved past it, the job fails with "Studio Chrome pin is behind". No valid record can
-   then name that frozen commit: update the platform's `stable_major` in
-   `compatibility/studio.json`, freeze the new commit as the candidate, and qualify it again.
+   committed. Each job also checks the frozen commit's `stable_major` against the Chrome it is
+   about to drive, and queries no release channel: when that Chrome's major is past the pin, the job
+   fails with "Studio Chrome pin is behind". On macOS that Chrome is Google's current stable; on
+   Linux it is the runner image's, which can trail stable by a major without failing the check.
+   When the pin is behind, no valid record can name that frozen commit: update the platform's
+   `stable_major` in `compatibility/studio.json`, freeze the new commit as the candidate, and qualify it again.
 
 5. Tag the verified commit with the matching immutable `v<version>` tag and push that tag.
    The release workflow repeats qualification and source gates before publishing. Never move an

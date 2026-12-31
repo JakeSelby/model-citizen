@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import concurrent.futures
 import copy
 import contextlib
 import datetime
@@ -311,15 +312,32 @@ def _state_path(worktree: Path) -> Optional[Path]:
         raise
 
 
+SCAN_WORKERS = 8
+
+
+def _state_paths(worktrees: List[Path]) -> List[Optional[Path]]:
+    """Each worktree's draft state path, in the order given, resolved a few at a time.
+
+    Resolving one costs a git process, and a shared repository can register hundreds of worktrees
+    that are not drafts, so the processes overlap instead of queueing. The first failure in
+    listing order is the one raised, as it would be one at a time.
+    """
+    if len(worktrees) < 2:
+        return [_state_path(worktree) for worktree in worktrees]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(SCAN_WORKERS, len(worktrees))) as pool:
+        return list(pool.map(_state_path, worktrees))
+
+
 def _draft_worktrees(repo: Path) -> Iterable[Path]:
     """Yield registered worktrees holding draft state, skipping any removed mid-scan.
 
     Other sessions add and remove worktrees of a shared repository at any time, so one listed a
     moment ago can be gone before its git directory resolves; only that failure is skipped. A
-    checkout that still exists and cannot be read is an error.
+    checkout that still exists and cannot be read is an error. Every registered worktree is
+    resolved through git, because only git can say a checkout is unreadable.
     """
-    for worktree in _registered_worktrees(repo):
-        state_path = _state_path(worktree)
+    worktrees = list(_registered_worktrees(repo))
+    for worktree, state_path in zip(worktrees, _state_paths(worktrees)):
         if state_path is not None and state_path.is_file():
             yield worktree
 
@@ -538,17 +556,21 @@ def _text_diff(before: Optional[bytes], after: Optional[bytes], before_name: str
 
 
 def diff(repo: Path, name: str) -> Dict[str, Any]:
-    worktree, state = find(repo, name)
-    paths = _paths(worktree)
-    source = _git(worktree, "diff", "--binary", state["base_revision"] + ".." + state["revision"])
-    base_config = paths["base_config"].read_bytes() if paths["base_config"].is_file() else None
-    config = paths["config"].read_bytes() if paths["config"].is_file() else None
-    return {
-        "draft": describe(repo, worktree, state),
-        "source_patch": source.stdout,
-        "config_patch": _text_diff(base_config, config, "config@base", "config@draft"),
-        "nothing_applied": True,
-    }
+    """Both patches from one checkpoint: read inside a snapshot, so a save between the source
+    diff and the configuration read cannot pair two revisions."""
+    def operation(worktree: Path, state: Dict[str, Any], _config: Dict[str, Any]) -> Dict[str, Any]:
+        paths = _paths(worktree)
+        source = _git(worktree, "diff", "--binary", state["base_revision"] + ".." + state["revision"])
+        base_config = paths["base_config"].read_bytes() if paths["base_config"].is_file() else None
+        config = paths["config"].read_bytes() if paths["config"].is_file() else None
+        return {
+            "draft": describe(repo, worktree, state),
+            "source_patch": source.stdout,
+            "config_patch": _text_diff(base_config, config, "config@base", "config@draft"),
+            "nothing_applied": True,
+        }
+
+    return read_snapshot(repo, name, operation)
 
 
 def _request_digest(
@@ -974,10 +996,14 @@ def _git_index(worktree: Path, index: Path, *args: str,
 
 
 def _tree_entry(worktree: Path, tree: str, relative: str) -> Optional[Tuple[str, str]]:
-    shown = _git(worktree, "ls-tree", tree, "--", relative).stdout.strip()
+    # -z: git quotes a non-ASCII or special path in display output; compare the raw name.
+    shown = _git(worktree, "ls-tree", "-z", tree, "--", relative).stdout
     if not shown:
         return None
-    header, _tab, name = shown.partition("\t")
+    entry, _nul, rest = shown.partition("\0")
+    if rest:
+        raise DraftError("commit-failed", "validated tree contains an unexpected path")
+    header, _tab, name = entry.partition("\t")
     fields = header.split()
     if len(fields) != 3 or name != relative:
         raise DraftError("commit-failed", "validated tree contains an unexpected path")
@@ -1015,10 +1041,10 @@ def _validated_commit(worktree: Path, state: Dict[str, Any], base_revision: str,
             if prior != (mode, blob):
                 expected_changed.add(relative)
         tree = _git_index(worktree, index, "write-tree").stdout.decode("ascii").strip()
-        changed = set(_git(
-            worktree, "diff-tree", "--no-commit-id", "--name-only", "-r",
+        changed = set(name for name in _git(
+            worktree, "diff-tree", "-z", "--no-commit-id", "--name-only", "-r",
             base_revision, tree,
-        ).stdout.splitlines())
+        ).stdout.split("\0") if name)
         if changed != expected_changed:
             raise DraftError("commit-failed", "validated tree changed an unexpected path")
         for relative, expected in expected_entries.items():
@@ -1145,8 +1171,10 @@ def checkpoint(
                     written.append(relative)
                     _write_target_at(parent, leaf, relative, files[relative], before_images[relative])
                 if config is not None:
-                    _atomic_bytes(paths["config"], config)
+                    # Set first: the replace can succeed before a later fsync fails, and the
+                    # failure path must then restore the before-image.
                     config_written = True
+                    _atomic_bytes(paths["config"], config)
                 command = check_command or [sys.executable, "bin/harness", "lint"]
                 try:
                     checked = subprocess.run(

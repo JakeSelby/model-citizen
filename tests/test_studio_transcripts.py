@@ -340,12 +340,16 @@ class SnapshotTests(unittest.TestCase):
 
     def test_one_warm_runs_per_home_at_a_time(self):
         gate = __import__("threading").Event()
-        with mock.patch.object(transcripts, "_warm", side_effect=lambda *a: gate.wait(5)):
-            self.assertTrue(transcripts.warm(self.home.root))
-            self.assertFalse(transcripts.warm(self.home.root))
-            self.assertTrue(transcripts.warming(self.home.root))
-            gate.set()
-            self.join()
+        # The worker holds until the assertions finish, however slow the runner; the finally
+        # releases it on a failure too.
+        with mock.patch.object(transcripts, "_warm", side_effect=lambda *a: gate.wait()):
+            try:
+                self.assertTrue(transcripts.warm(self.home.root))
+                self.assertFalse(transcripts.warm(self.home.root))
+                self.assertTrue(transcripts.warming(self.home.root))
+            finally:
+                gate.set()
+                self.join()
         self.assertFalse(transcripts.warming(self.home.root))
 
 

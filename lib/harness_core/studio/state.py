@@ -140,12 +140,16 @@ class Store:
         except BlockingIOError:
             os.close(handle)
             return None
+        except BaseException:
+            os.close(handle)
+            raise
         return handle
 
     def read(self) -> Optional[Dict[str, Any]]:
         assert self.fd is not None
         try:
-            handle = os.open(STATE_NAME, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=self.fd)
+            handle = os.open(STATE_NAME, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                             dir_fd=self.fd)
         except FileNotFoundError:
             return None
         try:
@@ -232,7 +236,8 @@ class Store:
         """Read the small origin-independent Studio chrome preference record."""
         assert self.fd is not None
         try:
-            handle = os.open(UI_PREFERENCES_NAME, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=self.fd)
+            handle = os.open(UI_PREFERENCES_NAME, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                             dir_fd=self.fd)
         except FileNotFoundError:
             return {"color_scheme": "auto"}
         try:
@@ -252,6 +257,7 @@ class Store:
             if handle >= 0:
                 os.close(handle)
         if (not isinstance(value, dict) or set(value) != {"color_scheme"}
+                or not isinstance(value["color_scheme"], str)
                 or value["color_scheme"] not in UI_COLOR_SCHEMES):
             raise StateError("Studio UI preferences are invalid")
         return value
@@ -260,6 +266,7 @@ class Store:
         """Atomically persist Studio chrome preferences across random-host restarts."""
         assert self.fd is not None
         if (not isinstance(value, dict) or set(value) != {"color_scheme"}
+                or not isinstance(value["color_scheme"], str)
                 or value["color_scheme"] not in UI_COLOR_SCHEMES):
             raise StateError("Studio UI preferences are invalid")
         temporary = ".ui-preferences-" + secrets.token_hex(12)
@@ -267,6 +274,7 @@ class Store:
         try:
             handle = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
                              0o600, dir_fd=self.fd)
+            os.fchmod(handle, 0o600)
             with os.fdopen(handle, "w", encoding="utf-8") as stream:
                 handle = -1
                 json.dump(value, stream, sort_keys=True, separators=(",", ":"))

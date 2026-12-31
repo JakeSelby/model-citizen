@@ -343,8 +343,11 @@ class DraftConfigurationTests(unittest.TestCase):
         calls, launch = self.launch_with([None, None])
         with tempfile.TemporaryDirectory() as temporary, \
                 mock.patch.object(replay, "engine_snapshot", FakeEngine(refuse=("config_root_unreadable", "gone"))), \
-                self.assertRaises(replay.ReplayError):
+                self.assertRaises(replay.ReplayExecutionError) as caught:
             replay.execute(resolved, self.repo, Path(temporary) / "out", launch)
+        # The engine's refusal reaches the caller as its own reason, not a generic error.
+        self.assertEqual(str(caught.exception), "gone")
+        self.assertEqual(caught.exception.summary["spend_usd"], 0)
         self.assertEqual(calls, [])
 
     def test_a_summary_whose_measures_contradict_its_digests_is_refused(self):

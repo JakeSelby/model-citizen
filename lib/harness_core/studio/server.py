@@ -276,6 +276,17 @@ class Server(ThreadingHTTPServer):
         super().server_close()
 
 
+def _same(supplied: Optional[str], expected: str) -> bool:
+    """Constant-time equality for a header; a non-ASCII value, which `compare_digest` raises on
+    rather than refusing, never matches."""
+    return (isinstance(supplied, str) and bool(supplied) and supplied.isascii()
+            and hmac.compare_digest(supplied, expected))
+
+
+def _ascii_or_none(value: Optional[str]) -> Optional[str]:
+    return value if isinstance(value, str) and value.isascii() else None
+
+
 class Handler(BaseHTTPRequestHandler):
     server: Server
 
@@ -285,7 +296,7 @@ class Handler(BaseHTTPRequestHandler):
     def _control_authorized(self) -> bool:
         supplied = self.headers.get("Authorization", "")
         expected = "Bearer " + self.server.control_credential
-        return hmac.compare_digest(supplied, expected)
+        return _same(supplied, expected)
 
     def _send(self, code: int, body: bytes, content_type: str,
               extra_headers: Tuple[Tuple[str, str], ...] = (),
@@ -335,7 +346,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _host_allowed(self) -> bool:
         supplied = self.headers.get("Host")
-        return bool(supplied) and hmac.compare_digest(str(supplied), self.server.host)
+        return _same(supplied, self.server.host)
 
     def _dispatch(self) -> None:
         if not self._host_allowed():
@@ -355,9 +366,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if self.command not in ("GET", "HEAD"):
                 origin = self.headers.get("Origin")
-                if (not origin or not hmac.compare_digest(origin, self.server.sessions.origin)
+                if (not _same(origin, self.server.sessions.origin)
                         or not self.server.sessions.csrf_matches(
-                            session, self.headers.get("X-Studio-CSRF"))):
+                            session, _ascii_or_none(self.headers.get("X-Studio-CSRF")))):
                     self._error(403, "request_refused")
                     return
         if route is None:
@@ -1509,6 +1520,30 @@ def _save_run_progress(server: Server, run_id: str, saved: Dict[str, object],
     _prune_run_progress(server, current)
 
 
+LINT_CARRY_MAX = 64 * 1024
+
+
+def _lint_lines(server: Server, run_id: str, request: Dict[str, Any],
+                reads: Dict[str, Dict[str, Any]], terminal: bool) -> Dict[str, str]:
+    """Each stream's complete lines for the lint parser. A line split across reads is carried, per
+    stream, to the next read that continues at the same cursors, and flushed at the stream's EOF."""
+    cursors = (request["stdout_cursor"], request["stderr_cursor"])
+    saved = server.run_progress.get(run_id)
+    carry = saved["carry"] if saved is not None and saved.get("lint_cursors") == cursors else {}
+    texts, kept = {}, {}
+    for name in ("stdout", "stderr"):
+        text = carry.get(name, "") + reads[name]["chunk"]
+        if reads[name]["eof"]:
+            texts[name], kept[name] = text, ""
+        else:
+            head, newline, tail = text.rpartition("\n")
+            texts[name], kept[name] = head + newline, tail if len(tail) <= LINT_CARRY_MAX else ""
+    _save_run_progress(server, run_id, {
+        "lint_cursors": (reads["stdout"]["next_cursor"], reads["stderr"]["next_cursor"]),
+        "carry": kept}, terminal)
+    return texts
+
+
 def _link_lint_findings(server: Server, progress: Dict[str, object]) -> None:
     sources = _library_source_paths(server)
     for finding in progress["lint_findings"]:
@@ -1721,9 +1756,15 @@ def _run_stream(handler: Handler, route: Route) -> None:
                 saved["cursor"] = stderr["next_cursor"]
                 _save_run_progress(handler.server, request["run_id"], saved,
                                    record.get("status") in runs.TERMINAL)
+            texts = {"stdout": stdout["chunk"], "stderr": stderr["chunk"]}
+            if record.get("suite_id") == "lint":
+                texts = _lint_lines(handler.server, request["run_id"], request,
+                                    {"stdout": stdout, "stderr": stderr},
+                                    record.get("status") in runs.TERMINAL)
             progress = free_suites.progress_payload(
-                record, stdout["chunk"], stderr["chunk"], unit_state, stderr["eof"])
-            if (record.get("suite_id") == "unit-tests" and stdout["eof"] and stderr["eof"]):
+                record, texts["stdout"], texts["stderr"], unit_state, stderr["eof"])
+            if (record.get("suite_id") in ("unit-tests", "lint")
+                    and stdout["eof"] and stderr["eof"]):
                 handler.server.run_progress.pop(request["run_id"], None)
             if record.get("suite_id") == "lint" and progress["lint_findings"]:
                 _link_lint_findings(handler.server, progress)
@@ -3006,14 +3047,21 @@ def run(static_root: Path, store: Store, requested_port: int,
         except StopRequested:
             pass
     finally:
-        for signum, handler in old_handlers.items():
-            signal.signal(signum, handler)
-        if server is not None:
-            for form_name in server.sessions.pending_forms():
-                store.remove_private(form_name)
-            server.server_close()
-        store.remove()
-        os.close(lock)
+        # Each step runs even when one before it raises, so the instance lock is always freed.
+        try:
+            for signum, handler in old_handlers.items():
+                signal.signal(signum, handler)
+            if server is not None:
+                try:
+                    for form_name in server.sessions.pending_forms():
+                        store.remove_private(form_name)
+                finally:
+                    server.server_close()
+        finally:
+            try:
+                store.remove()
+            finally:
+                os.close(lock)
 
 
 def public_result(record: Dict[str, object], requested_port: int = 0,

@@ -1,5 +1,5 @@
-"""On Linux a target's sync really starts inside its network namespace, not only on paper."""
-import shutil
+"""A target's sync really starts without network access, not only on paper: a Linux network
+namespace, or the macOS sandbox profile."""
 import subprocess
 import sys
 import unittest
@@ -20,18 +20,25 @@ PROBE = ("import socket,sys; s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)"
 class SyncNamespaceTests(unittest.TestCase):
     def test_an_unprivileged_user_starts_the_sync_isolated(self):
         """`unshare --net` alone is refused to every user but root, so the sync never ran."""
-        if not sys.platform.startswith("linux"):
-            return  # network namespaces are Linux only; macOS isolates with sandbox-exec
-        unshare = shutil.which("unshare", path="/usr/sbin:/usr/bin:/sbin:/bin")
-        allowed = unshare is not None and subprocess.run(
-            [unshare, "--map-root-user", "--net", "true"], capture_output=True).returncode == 0
-        if not allowed:
-            # This host lets no unprivileged user hold a network namespace (no user namespaces,
-            # or Ubuntu's AppArmor restriction on them), so the sync fails closed here instead;
-            # test_studio_targets covers that refusal.
-            return
         command = [sys.executable, "bin/harness", "sync"]
-        prefix = targets._sync_command()[:-len(command)]
+        if sys.platform == "darwin":
+            # macOS isolates with sandbox-exec; the same probe must be refused under its profile.
+            prefix = targets._sync_command()[:-len(command)]
+            self.assertEqual(Path(prefix[0]).name, "sandbox-exec", prefix)
+        elif sys.platform.startswith("linux"):
+            try:
+                prefix = targets._sync_command()[:-len(command)]
+            except targets.TargetError:
+                return  # no unshare: the sync fails closed; test_studio_targets covers that
+            # The gate runs the production prefix itself, so it admits exactly the hosts where
+            # the sync's own namespace mode can start.
+            if subprocess.run(prefix + ["true"], capture_output=True).returncode != 0:
+                # This host lets no unprivileged user hold a network namespace (no user
+                # namespaces, or Ubuntu's AppArmor restriction on them), so the sync fails
+                # closed here instead; test_studio_targets covers that refusal.
+                return
+        else:
+            return  # the sync isolates only on macOS and Linux
         probe = subprocess.run(prefix + [sys.executable, "-c", PROBE],
                                capture_output=True, text=True, check=False)
         self.assertEqual(probe.returncode, 0, probe.stderr)

@@ -144,8 +144,9 @@ def index_file(home: Path, path: Path, table: Optional[Mapping[str, Any]] = None
     hit = _cached(cache, key)
     if hit is not None:
         return hit
-    built = build(path, subagents, table)
-    _write_cache(cache, {"key": key, "session": built})
+    built, complete = _build(path, subagents, table)
+    if complete:  # a file that could not be opened is read again next time, never cached
+        _write_cache(cache, {"key": key, "session": built})
     return built
 
 
@@ -173,6 +174,7 @@ def _cached(cache: Path, key: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
 # --- non-blocking reads ------------------------------------------------------------------------
 
 _WARMING: Dict[str, threading.Thread] = {}
+_WANTED: Dict[str, Tuple[int, Optional[dt.datetime]]] = {}  # a wider window asked for mid-warm
 _WARM_LOCK = threading.Lock()
 
 
@@ -203,7 +205,10 @@ def warm(home: Path, *, days: int = 30, now: Optional[dt.datetime] = None) -> bo
     with _WARM_LOCK:
         running = _WARMING.get(name)
         if running is not None and running.is_alive():
+            if days > _WANTED.get(name, (0, None))[0]:
+                _WANTED[name] = (days, now)  # the running warm takes it up when its pass ends
             return False
+        _WANTED.pop(name, None)
         thread = threading.Thread(target=_warm, args=(Path(home), days, now),
                                   name="studio-transcripts-warm", daemon=True)
         _WARMING[name] = thread
@@ -217,22 +222,38 @@ def warming(home: Path) -> bool:
 
 
 def _warm(home: Path, days: int, now: Optional[dt.datetime]) -> None:
-    try:
-        sessions(home, days=days, now=now)
-    except Exception:
-        pass  # A failed warm leaves the cache as it was; the next request tries again.
+    name = str(Path(home))
+    while True:
+        try:
+            sessions(home, days=days, now=now)
+        except Exception:
+            pass  # A failed warm leaves the cache as it was; the next request tries again.
+        with _WARM_LOCK:
+            wanted = _WANTED.pop(name, None)
+            if wanted is None or wanted[0] <= days:
+                if _WARMING.get(name) is threading.current_thread():
+                    del _WARMING[name]  # so a request from here on starts a fresh warm
+                return
+            days, now = wanted
 
 
 def build(path: Path, subagents: Iterable[Path] = (),
           table: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
     """Index one transcript and its subagent files. Never raises on a malformed line."""
+    return _build(path, subagents, table)[0]
+
+
+def _build(path: Path, subagents: Iterable[Path],
+           table: Optional[Mapping[str, Any]]) -> Tuple[Dict[str, Any], bool]:
+    """The index, and whether every file in it could be opened."""
     path = Path(path)
     state = _State(path.stem)
-    _read(path, state, agent_id=None)
+    complete = _read(path, state, agent_id=None)
     for sub in subagents:
         stem = Path(sub).stem
-        _read(Path(sub), state, agent_id=stem[len("agent-"):] if stem.startswith("agent-") else stem)
-    return _finish(state, path, table or {})
+        complete = _read(Path(sub), state, agent_id=stem[len("agent-"):]
+                         if stem.startswith("agent-") else stem) and complete
+    return _finish(state, path, table or {}), complete
 
 
 class _State:
@@ -244,6 +265,7 @@ class _State:
         self.events: List[Dict[str, Any]] = []
         self.pending: Optional[str] = None
         self.turn_starts: List[str] = []
+        self.turn_at: List[str] = []  # the same starts at full precision, for ordering only
         self.loaded: set = set()
         self.invoked: Dict[str, int] = {}
         self.tool_ids: set = set()
@@ -254,11 +276,12 @@ class _State:
         self.malformed = 0
 
 
-def _read(path: Path, state: _State, agent_id: Optional[str]) -> None:
+def _read(path: Path, state: _State, agent_id: Optional[str]) -> bool:
+    """Index one file into `state`; False when it could not be read."""
     try:
         stream = open(str(path), encoding="utf-8", errors="replace")
     except OSError:
-        return
+        return False
     with stream:
         for number, line in enumerate(stream):
             if not line.strip():
@@ -272,11 +295,13 @@ def _read(path: Path, state: _State, agent_id: Optional[str]) -> None:
                 state.malformed += 1
                 continue
             _entry(entry, state, agent_id, (str(path), number))
+    return True
 
 
 def _entry(entry: Dict[str, Any], state: _State, agent_id: Optional[str], where: Tuple[str, int]) -> None:
     kind = entry.get("type")
     ts = _ts(entry.get("timestamp"))
+    precise = _precise(entry.get("timestamp"))
     side = agent_id is not None or bool(entry.get("isSidechain"))
     if ts:
         state.stamps.append(ts)
@@ -294,9 +319,9 @@ def _entry(entry: Dict[str, Any], state: _State, agent_id: Optional[str], where:
     elif kind == "attachment" and isinstance(entry.get("attachment"), dict):
         _attachment(entry["attachment"], state, ts, side)
     elif kind == "user" and not side:
-        _user(entry, state, ts)
+        _user(entry, state, ts, precise)
     elif kind == "assistant":
-        _assistant(entry, state, ts, agent_id, side, where)
+        _assistant(entry, state, ts, agent_id, side, where, precise)
 
 
 def _attachment(item: Dict[str, Any], state: _State, ts: Optional[str], side: bool) -> None:
@@ -314,7 +339,8 @@ def _attachment(item: Dict[str, Any], state: _State, ts: Optional[str], side: bo
             state.pending = "reseed"
 
 
-def _user(entry: Dict[str, Any], state: _State, ts: Optional[str]) -> None:
+def _user(entry: Dict[str, Any], state: _State, ts: Optional[str],
+          precise: Optional[str] = None) -> None:
     """A prompt the user sent opens a turn; tool results and meta records do not."""
     if entry.get("isMeta") or entry.get("isCompactSummary"):
         return
@@ -331,15 +357,17 @@ def _user(entry: Dict[str, Any], state: _State, ts: Optional[str]) -> None:
         return
     state.commands.extend(COMMAND.findall(text))
     state.turn_starts.append(ts or (state.turn_starts[-1] if state.turn_starts else ""))
+    state.turn_at.append(precise or (state.turn_at[-1] if state.turn_at else ""))
 
 
 def _assistant(entry: Dict[str, Any], state: _State, ts: Optional[str], agent_id: Optional[str],
-               side: bool, where: Tuple[str, int]) -> None:
+               side: bool, where: Tuple[str, int], precise: Optional[str] = None) -> None:
     message = entry.get("message") if isinstance(entry.get("message"), dict) else {}
     model = message.get("model") if isinstance(message.get("model"), str) else ""
     if model == SYNTHETIC:
         return
-    for block in message.get("content") or []:
+    content = message.get("content")
+    for block in content if isinstance(content, list) else ():
         if isinstance(block, dict) and block.get("type") == "tool_use" and block.get("name") == "Skill":
             ident = block.get("id") or (where, len(state.tool_ids))
             skill = (block.get("input") or {}).get("skill") if isinstance(block.get("input"), dict) else None
@@ -355,7 +383,7 @@ def _assistant(entry: Dict[str, Any], state: _State, ts: Optional[str], agent_id
         slot = dict((name, 0) for name in TOKEN_NAMES)
         slot.update({"session_id": state.session_id, "ts": ts, "model": model,
                      "message_id": message.get("id") if isinstance(message.get("id"), str) else None,
-                     "event": None, "sidechain": side, "agent_id": agent_id})
+                     "event": None, "sidechain": side, "agent_id": agent_id, "_at": precise})
         if not side and state.pending:
             slot["event"], state.pending = state.pending, None
         state.slots[key] = slot
@@ -395,16 +423,21 @@ def _finish(state: _State, path: Path, table: Mapping[str, Any]) -> Dict[str, An
     for key in state.order:
         slot = state.slots[key]
         call = dict(slot)
+        at = call.pop("_at", None) or ""
         call["context_tokens"] = slot["input"] + slot["cache_read"] + slot["cache_write"]
         call["cost"] = _cost(call, table)
-        call["turn"] = max(bisect.bisect_right(starts, call["ts"] or "") - 1, 0) if starts else 0
+        # Full precision: two turns inside one second each keep their own calls.
+        call["turn"] = max(bisect.bisect_right(state.turn_at, at) - 1, 0) if starts else 0
         rows.append(call)
     rows.sort(key=lambda c: (c["ts"] or "", c["sidechain"]))
     main = [c for c in rows if not c["sidechain"]]
     contexts = [c["context_tokens"] for c in main]
+    by_turn: Dict[int, List[Dict[str, Any]]] = {}
+    for c in rows:
+        by_turn.setdefault(c["turn"], []).append(c)
     turns = []
     for number in range(max(len(starts), 1 if rows else 0)):
-        mine = [c for c in rows if c["turn"] == number]
+        mine = by_turn.get(number, [])
         priced = [c["cost"] for c in mine if c["cost"] is not None]
         turns.append({"turn": number, "ts": starts[number] if number < len(starts) else (mine[0]["ts"] if mine else None),
                       "calls": len(mine), "cost": round(sum(priced), 6) if priced else None,
@@ -534,6 +567,11 @@ def _cutoff(days: int, now: Optional[dt.datetime]) -> dt.datetime:
 def _ts(value: Any) -> Optional[str]:
     parsed = periods.parse_ts(value)
     return periods.iso(parsed) if parsed else None
+
+
+def _precise(value: Any) -> Optional[str]:
+    parsed = periods.parse_ts(value)
+    return parsed.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ") if parsed else None
 
 
 def _int(value: Any) -> Optional[int]:

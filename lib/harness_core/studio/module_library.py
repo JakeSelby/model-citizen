@@ -154,7 +154,8 @@ def _manifest(root_path: Path, kind: str, name: str,
         if root_path not in manifests:
             manifests[root_path] = _manifests(root_path)
         data = manifests[root_path]
-    value = ((data or {}).get(kind) or {}).get(name)
+    entries = (data or {}).get(kind)
+    value = entries.get(name) if isinstance(entries, dict) else None
     return copy.deepcopy(value) if isinstance(value, dict) else None
 
 
@@ -192,7 +193,8 @@ def module_files(primitives: Path, kind: str, name: str) -> Optional[Dict[str, P
         return None
     if kind == "rules":
         path = primitives / "rules" / (name + ".md")
-        if not path.is_file() or path.is_symlink() or not _inside(primitives, path):
+        if (not path.is_file() or path.is_symlink() or not _inside(primitives, path)
+                or path.stat().st_size > MAX_FORK_FILE_BYTES):
             return None
         return {name + ".md": path}
     directory = primitives / "skills" / name
@@ -407,7 +409,8 @@ def inventory(root: Path, config: Optional[Mapping[str, Any]] = None,
                         "root": {"id": "core", "label": "Core", "path": str(root / "policy"), "core": True},
                         "state": _state("hooks", name, selection), "collision": False,
                         "manifest": hook_manifests.get(name), "fork": None,
-                        "source": {"path": str(path), "text": path.read_text(encoding="utf-8")},
+                        "source": {"path": str(path),
+                                   "text": "" if metadata_only else path.read_text(encoding="utf-8")},
                         "rendered": {"text": "Registered through the shared lifecycle adapter."},
                         "projections": _projection_paths("hooks", name, True),
                         "context_cost": _cost("hooks", path, name)})

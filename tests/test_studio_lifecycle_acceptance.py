@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: MIT
 """The Studio release lifecycle is executable and records only completed checks."""
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -63,9 +65,12 @@ class StudioLifecycleAcceptanceTests(unittest.TestCase):
         record = {"schema_version": 1, "cases": [{"name": "clean-stop", "status": "passed"}]}
         with tempfile.TemporaryDirectory() as temporary:
             output = Path(temporary) / "record.json"
-            with patch.object(MODULE, "run", return_value=record):
+            printed = io.StringIO()
+            with patch.object(MODULE, "run", return_value=record), \
+                    contextlib.redirect_stdout(printed):
                 self.assertEqual(MODULE.main(["--output", str(output)]), 0)
             self.assertEqual(json.loads(output.read_text()), record)
+            self.assertEqual(json.loads(printed.getvalue()), record)
 
     def test_release_evidence_requires_every_case_on_both_platforms(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -128,12 +133,22 @@ class StudioLifecycleAcceptanceTests(unittest.TestCase):
                 "duplicate": lambda data: data["cases"].append(dict(data["cases"][0])),
                 "unknown": lambda data: data["cases"].append({"name": "invented", "status": "passed"}),
             }
+            # The untouched record passes under this matrix, so each refusal below is its own.
+            path.write_text(json.dumps(base))
+            self.assertEqual(MODULE.evidence_errors(root, "a" * 40), [])
+            relative = support["release_evidence"].format(platform="linux", version="1.2.3")
+            first = base["cases"][0]["name"]
+            not_passed = [relative + ": cases were not passed: " + first,
+                          relative + ": cases did not pass: " + first]
+            expected = {"failed": not_passed, "skipped": not_passed,
+                        "duplicate": [relative + ": duplicate cases: " + first],
+                        "unknown": [relative + ": unknown cases: invented"]}
             for name, corrupt in corruptions.items():
                 with self.subTest(name=name):
                     data = json.loads(json.dumps(base))
                     corrupt(data)
                     path.write_text(json.dumps(data))
-                    self.assertNotEqual(MODULE.evidence_errors(root, "a" * 40), [])
+                    self.assertEqual(MODULE.evidence_errors(root, "a" * 40), expected[name])
 
     def test_cleanup_starts_for_malformed_launch_json_and_state(self):
         for malformed in ("launch-json", "state-json"):

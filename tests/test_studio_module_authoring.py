@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import types
 import unittest
 from contextlib import contextmanager
 from pathlib import Path
@@ -55,6 +56,59 @@ class RequestValidationTests(unittest.TestCase):
                 with self.assertRaises(module_authoring.AuthoringError) as caught:
                     module_authoring._normalized(request)
                 self.assertEqual(caught.exception.code, code)
+                # The entry points refuse the same way before they touch the draft.
+                with mock.patch.object(drafts, "read_snapshot") as read_snapshot:
+                    previewed = module_authoring.preview(ROOT, "no-such-draft", request)
+                read_snapshot.assert_not_called()
+                self.assertEqual(previewed["error_code"], code)
+                with mock.patch.object(drafts, "request_lock") as request_lock:
+                    saved = module_authoring.save(ROOT, "no-such-draft", "a" * 40, "key", request)
+                request_lock.assert_not_called()
+                self.assertEqual((saved["error_code"], saved["saved"]), (code, False))
+
+    def test_the_preview_copy_never_writes_through_a_linked_path(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(os.path.realpath(temporary))
+            outside = base / "outside"
+            outside.mkdir()
+            (outside / "manifests.json").write_text("{}", encoding="utf-8")
+            own_path = base / "personal"
+            own_path.mkdir()
+            (own_path / "rules").symlink_to(outside, target_is_directory=True)
+            (own_path / "manifests.json").symlink_to(outside / "manifests.json")
+            own = {"path": own_path, "label": "personal", "id": "root-1"}
+            for relative in ("rules/new.md", "manifests.json"):
+                with self.subTest(relative=relative), \
+                        mock.patch.object(module_authoring, "resolution_findings", return_value=[]):
+                    with self.assertRaises(drafts.DraftError) as caught:
+                        module_authoring._candidate_findings(
+                            None, base, {"primitive_roots": [str(own_path)]}, own,
+                            {relative: b"planned\n"})
+                    self.assertEqual(caught.exception.code, "symlink-path")
+            self.assertEqual(sorted(path.name for path in outside.iterdir()), ["manifests.json"])
+            self.assertEqual((outside / "manifests.json").read_text(encoding="utf-8"), "{}")
+
+    def test_the_preview_copy_writes_planned_files_into_ordinary_directories(self):
+        seen = {}
+
+        def findings(_posture, config, _root):
+            candidate = Path(config["primitive_roots"][0])
+            seen["text"] = (candidate / "rules" / "new.md").read_bytes()
+            return []
+
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(os.path.realpath(temporary))
+            for exists in (True, False):
+                own_path = base / ("personal-%s" % exists)
+                if exists:
+                    (own_path / "rules").mkdir(parents=True)
+                own = {"path": own_path, "label": "personal", "id": "root-1"}
+                with mock.patch.object(module_authoring, "resolution_findings", side_effect=findings):
+                    self.assertEqual(module_authoring._candidate_findings(
+                        None, base, {"primitive_roots": [str(own_path)]}, own,
+                        {"rules/new.md": b"planned\n"}), [])
+                self.assertEqual(seen.pop("text"), b"planned\n")
+                self.assertFalse((own_path / "rules" / "new.md").exists())
 
     def test_a_fork_is_named_apart_from_its_source_so_its_switch_stays_its_own(self):
         normalized = module_authoring._normalized({"action": "fork", "source": "core:rules:secrets"})
@@ -109,7 +163,8 @@ class UpstreamDiffTests(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(content)
         self._git(checkout, "add", "-A")
-        self._git(checkout, "commit", "-q", "-m", "update")
+        # A signing requirement in the developer's git config must not reach a fixture commit.
+        self._git(checkout, "commit", "-q", "--no-gpg-sign", "-m", "update")
         return self._git(checkout, "rev-parse", "HEAD")
 
     @staticmethod
@@ -225,16 +280,32 @@ class DraftAuthoringTests(unittest.TestCase):
                            if not key.startswith("HARNESS_")}
             environment.update({"HARNESS_HOME": str(home),
                                 "HARNESS_WORKTREE_ROOT": str(base / "worktrees")})
-            created = subprocess.run(
-                [sys.executable, str(ROOT / "bin" / "harness"), "draft", "create", name, "--json"],
-                cwd=ROOT, env=environment, capture_output=True, text=True, timeout=60,
-            )
-            self.assertEqual(created.returncode, 0, created.stderr or created.stdout)
+            # The guard covers the create too: a create that times out or fails part-way may
+            # still have registered the branch and worktree in the shared checkout.
             try:
+                created = subprocess.run(
+                    [sys.executable, str(ROOT / "bin" / "harness"), "draft", "create", name,
+                     "--json"],
+                    cwd=ROOT, env=environment, capture_output=True, text=True, timeout=60,
+                )
+                self.assertEqual(created.returncode, 0, created.stderr or created.stdout)
                 with mock.patch.dict(os.environ, environment, clear=True):
                     yield name, json.loads(created.stdout), environment, base
             finally:
-                draft_support.discard_draft(self, name, environment)
+                draft_support.discard_draft(self, name, environment, missing_ok=True)
+
+    @staticmethod
+    def _route(path, request):
+        """The status and JSON body a Studio route answers, run in process with no server."""
+        route = next(entry for entry in server.ROUTES.entries if entry.path == path)
+        answered = []
+        handler = types.SimpleNamespace(
+            request_json=request, server=types.SimpleNamespace(repo_root=ROOT),
+            _json=lambda status, value: answered.append((status, json.loads(json.dumps(value)))),
+            _error=lambda status, name, reason=None: answered.append((status, {"error": name})))
+        route.handler(handler, route)
+        assert len(answered) == 1, answered
+        return answered[0]
 
     def _config(self, name):
         return drafts.read_config(ROOT, name)["config"]
@@ -333,8 +404,9 @@ class DraftAuthoringTests(unittest.TestCase):
             executed = subprocess.run(command, cwd=ROOT, env=environment, capture_output=True,
                                       text=True, timeout=120)
             self.assertEqual(executed.returncode, 0, executed.stderr or executed.stdout)
-            self.assertEqual(json.loads(executed.stdout), module_authoring.preview(
-                ROOT, name, json.loads(request_path.read_text(encoding="utf-8"))))
+            self.assertEqual(self._route("/api/configure/authoring/preview", {
+                "draft": name, "request": json.loads(request_path.read_text(encoding="utf-8"))}),
+                (200, json.loads(executed.stdout)))
 
     def test_a_forked_skill_is_renamed_copied_whole_and_diffed_across_files(self):
         skill = "workflow-status"
@@ -419,10 +491,12 @@ class DraftAuthoringTests(unittest.TestCase):
             def overlapped(worktree_path, state, config):
                 calls.append(state["revision"])
                 if len(calls) == 1:
-                    with self.assertRaises(drafts.DraftError):
+                    with self.assertRaises(drafts.DraftError) as caught:
                         drafts.checkpoint(ROOT, name, initial["revision"], "rolled-back",
                                           files={"rolled.md": b"# Never committed\n"},
                                           check_command=[sys.executable, "-c", "raise SystemExit(1)"])
+                    # The check ran and failed, so the absence below is a rollback, not a refusal.
+                    self.assertEqual(caught.exception.code, "check-failed", caught.exception)
                 return (worktree_path / "rolled.md").exists()
 
             self.assertFalse(drafts.read_snapshot(ROOT, name, overlapped))
@@ -448,23 +522,38 @@ class DraftAuthoringTests(unittest.TestCase):
             self.assertEqual(drafts.read_snapshot(ROOT, name, lambda *_args: "recovered"), "recovered")
             self.assertEqual(drafts._generation(paths) % 2, 0)
 
-            # A write longer than the fast retries is waited for, not refused busy.
-            held, release = threading.Event(), threading.Event()
+            # A write longer than the fast retries is waited for, not refused busy. The writer is
+            # released only once the reader reaches its blocking lock wait, and the read must run
+            # after the writer has finished.
+            held, release, unlocking, reached = (threading.Event(), threading.Event(),
+                                                 threading.Event(), threading.Event())
 
             def writer():
                 with drafts._locked(worktree):
                     held.set()
                     release.wait(30)
+                    unlocking.set()
+
+            real_held = drafts._held
+
+            def reader_held(worktree_path, blocking_timeout=None):
+                if blocking_timeout is not None:  # only the reader's fallback waits on the lock
+                    reached.set()
+                    release.set()
+                return real_held(worktree_path, blocking_timeout=blocking_timeout)
 
             thread = threading.Thread(target=writer)
             thread.start()
             self.assertTrue(held.wait(30))
-            threading.Timer(3.0, release.set).start()
             try:
-                self.assertEqual(drafts.read_snapshot(ROOT, name, lambda *_args: "waited"), "waited")
+                with mock.patch.object(drafts, "_held", reader_held):
+                    read = drafts.read_snapshot(ROOT, name,
+                                                lambda *_args: ("waited", unlocking.is_set()))
             finally:
                 release.set()
                 thread.join(30)
+            self.assertTrue(reached.is_set(), "the reader never fell back to waiting on the lock")
+            self.assertEqual(read, ("waited", True))
 
     def test_a_fork_after_a_draft_edit_of_the_core_module_still_diffs_upstream(self):
         with self.real_draft("authoring-edited-core") as (name, initial, _environment, _base):

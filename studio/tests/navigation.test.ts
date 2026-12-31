@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { createElement as h } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MantineProvider } from "@mantine/core";
@@ -158,7 +159,7 @@ test("colours are declared once, in the theme, and no page's CSS copies them", (
   const walk = (directory: URL) => {
     for (const entry of readdirSync(directory, { withFileTypes: true })) {
       if (entry.isDirectory()) walk(new URL(`${entry.name}/`, directory));
-      else if (entry.name.endsWith(".css")) sheets.push(new URL(entry.name, directory).pathname);
+      else if (entry.name.endsWith(".css")) sheets.push(fileURLToPath(new URL(entry.name, directory)));
     }
   };
   walk(source);

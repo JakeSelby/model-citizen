@@ -347,6 +347,33 @@ class Figures(unittest.TestCase):
         self.assertIn("shadowed: its name's detectors measure", rows[1]["tokens"]["reason"])
         self.assertFalse(rows[1]["try_without"]["available"])
 
+    def test_a_shadowed_copy_of_a_rule_borrows_no_advice(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        repo = Path(os.path.realpath(tmp.name))
+        first, second = repo / "one" / "primitives" / "rules", repo / "two" / "primitives" / "rules"
+        for folder in (first, second):
+            folder.mkdir(parents=True)
+            (folder / "b.md").write_text("# B\n\nDo b.\n", encoding="utf-8")
+        engine = rule_health.selection._harness_module(REPO).load_detectors()
+        classified = rule_coverage.classify([("b", first / "b.md"), ("b", second / "b.md")],
+                                            [], {}, {}, engine.read_rule_file)
+        self.assertTrue(rule_health._shadowed(classified[0][1]))
+        advice = {"groups": [{"section": "adherence", "kind": "b-scan", "figures": {}}], "footer": "f"}
+        with mock.patch.object(rule_health, "_classified", return_value=classified), \
+                mock.patch.object(rule_health, "_advice_modules", return_value={"rules/b": ["b-scan"]}):
+            document = rule_health.report(REPO, cwd=repo, run=fake_runner(advice=advice))
+        rows = document["rows"]
+        self.assertEqual(rows[0]["advice"]["status"], "measured")
+        self.assertEqual(rows[1]["advice"]["status"], "not measured")
+        self.assertTrue(rows[1]["advice"]["reason"].startswith("shadowed: "))
+
+    def test_a_rule_under_an_unrelated_stances_ancestor_is_still_a_rule(self):
+        rule = mock.Mock(path="/srv/stances/pack/primitives/rules/check.md")
+        self.assertEqual(rule_health._module_key(rule), "rules/check")
+        stance = mock.Mock(path="/srv/pack/primitives/stances/voice/concise.md")
+        self.assertEqual(rule_health._module_key(stance), "stances/voice")
+
     def test_the_report_names_the_directory_it_read_from(self):
         self.assertEqual(fixture_report()["working_directory"], "/repo")
         with mock.patch.object(rule_health, "_classified", return_value=fake_rules()):

@@ -34,6 +34,15 @@ class OverspendTests(unittest.TestCase):
             self.assertEqual((spend["charged_spend_usd"], spend["stopped_at_cap"]), (2.75, True))
 
 
+    def test_a_launch_that_raises_after_a_charged_run_leaves_that_charge_recorded(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            results = Path(tmp) / "results.jsonl"
+            launch = Launch([json.dumps(result(cost=0.5)), OSError("no space left on device")])
+            with self.assertRaises(OSError):
+                BENCH.replay([TASK], options(tmp, reps=1), launch, out=results)
+            spend = json.loads((Path(tmp) / BENCH.SPEND).read_text(encoding="utf-8"))
+        self.assertEqual((spend["charged_spend_usd"], spend["stopped_at_cap"]), (0.5, False))
+
 class StaleStopRefusalTests(unittest.TestCase):
     def test_a_refusal_beside_an_earlier_stop_record_records_zero_spend(self):
         with tempfile.TemporaryDirectory() as tmp:

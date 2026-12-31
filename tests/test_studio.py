@@ -15,6 +15,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import urllib.error
@@ -33,6 +34,22 @@ from harness_core.studio import lifecycle as studio_lifecycle  # noqa: E402
 from harness_core.studio import server as studio_server  # noqa: E402
 from harness_core.studio.state import (PROTOCOL_VERSION, SCHEMA_VERSION, StateError,  # noqa: E402
                                        Store)
+
+
+# The fixture talks only to a loopback Studio: never route it through a proxy from the
+# environment, which would otherwise receive the session cookie and control credential.
+OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+READY_TIMEOUT = 30
+
+
+def reap(process):
+    """Kill a launcher still running and collect it; safe for one that already exited."""
+    if process.poll() is None:
+        process.kill()
+    process.wait()
+    for stream in (process.stdout, process.stderr):
+        if stream is not None:
+            stream.close()
 
 
 class StudioFixture(unittest.TestCase):
@@ -272,11 +289,14 @@ class LifecycleTests(StudioFixture):
         with Store(root) as store:
             store.write(record)
         with mock.patch.object(studio_lifecycle.sys, "platform", "darwin"), \
-                mock.patch.object(studio_lifecycle.os, "kill"), \
+                mock.patch.object(studio_lifecycle.os, "kill") as kill, \
                 mock.patch.object(studio_lifecycle, "_request", return_value=health) as request:
             with self.assertRaisesRegex(studio_lifecycle.InstanceError,
                                        "handshake does not match"):
                 studio_lifecycle.stop(root)
+        # Only the liveness probe may reach the recorded pid; never a terminating signal.
+        self.assertEqual([call.args[1] for call in kill.call_args_list
+                          if call.args[1] != 0], [])
         self.assertEqual(request.call_count, 1)
         self.assertEqual(request.call_args.args[1], studio_server.CONTROL_HEALTH)
 
@@ -301,7 +321,7 @@ class LifecycleTests(StudioFixture):
         assert static_route is not None and health_route is not None
         cookie = self.session_cookie(started)
         static_request = urllib.request.Request(started["url"], headers={"Cookie": cookie})
-        with urllib.request.urlopen(static_request, timeout=2) as response:
+        with OPENER.open(static_request, timeout=2) as response:
             body = response.read()
             self.assertEqual(response.headers.get_content_type(), "text/html")
             self.assertEqual(response.headers["Content-Type"], static_route.media_type)
@@ -313,7 +333,7 @@ class LifecycleTests(StudioFixture):
         assert asset_route is not None
         asset_request = urllib.request.Request(started["url"] + relative,
                                                headers={"Cookie": cookie})
-        with urllib.request.urlopen(asset_request, timeout=2) as response:
+        with OPENER.open(asset_request, timeout=2) as response:
             asset_body = response.read()
             self.assertEqual(response.headers["Content-Type"], asset_route.media_type)
             self.assertEqual(response.headers["Cache-Control"],
@@ -323,7 +343,7 @@ class LifecycleTests(StudioFixture):
         request = urllib.request.Request(started["url"] + studio_server.CONTROL_HEALTH,
                                          headers={"Authorization": "Bearer " +
                                                   record["control_credential"]})
-        with urllib.request.urlopen(request, timeout=2) as response:
+        with OPENER.open(request, timeout=2) as response:
             payload = json.loads(response.read())
             self.assertEqual(response.headers["Content-Type"], health_route.media_type)
             health_route.response_schema.validate(payload)
@@ -334,7 +354,7 @@ class LifecycleTests(StudioFixture):
         request = urllib.request.Request(started["url"] + "not-registered",
                                          headers={"Cookie": cookie})
         with self.assertRaises(urllib.error.HTTPError) as caught:
-            urllib.request.urlopen(request, timeout=2)
+            OPENER.open(request, timeout=2)
         self.assertEqual(caught.exception.code, 404)
         self.assertEqual(json.loads(caught.exception.read()), {"error": "not_found"})
         caught.exception.close()
@@ -345,7 +365,7 @@ class LifecycleTests(StudioFixture):
         request = urllib.request.Request(started["url"], method="PATCH",
                                          headers={"Cookie": cookie})
         with self.assertRaises(urllib.error.HTTPError) as caught:
-            urllib.request.urlopen(request, timeout=2)
+            OPENER.open(request, timeout=2)
         response = caught.exception
         body = response.read()
         payload = json.loads(body)
@@ -365,12 +385,12 @@ class LifecycleTests(StudioFixture):
         self.assertNotIn("control_credential", started)
         cookie = self.session_cookie(started)
         request = urllib.request.Request(started["url"], headers={"Cookie": cookie})
-        with urllib.request.urlopen(request, timeout=2) as response:
+        with OPENER.open(request, timeout=2) as response:
             self.assertEqual(response.status, 200)
             self.assertIn("Model Citizen Studio", response.read().decode())
         request = urllib.request.Request(started["url"], method="HEAD",
                                          headers={"Cookie": cookie})
-        with urllib.request.urlopen(request, timeout=2) as response:
+        with OPENER.open(request, timeout=2) as response:
             self.assertEqual(response.status, 200)
             self.assertEqual(response.read(), b"")
 
@@ -397,8 +417,10 @@ class LifecycleTests(StudioFixture):
         command = [sys.executable, str(CLI), "studio", "--detach", "--no-open", "--json"]
         first = subprocess.Popen(command, env=self.env, stdout=subprocess.PIPE,
                                  stderr=subprocess.PIPE, text=True)
+        self.addCleanup(reap, first)
         second = subprocess.Popen(command, env=self.env, stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE, text=True)
+        self.addCleanup(reap, second)
         first_out, first_err = first.communicate(timeout=45)
         second_out, second_err = second.communicate(timeout=45)
         self.assertEqual(first.returncode, 0, first_err)
@@ -416,10 +438,13 @@ class LifecycleTests(StudioFixture):
         requested = [probe.getsockname()[1] for probe in probes]
         for probe in probes:
             probe.close()
-        processes = [subprocess.Popen(
-            [sys.executable, str(CLI), "studio", "--detach", "--no-open", "--json",
-             "--port", str(port)], env=self.env, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, text=True) for port in requested]
+        processes = []
+        for port in requested:
+            processes.append(subprocess.Popen(
+                [sys.executable, str(CLI), "studio", "--detach", "--no-open", "--json",
+                 "--port", str(port)], env=self.env, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, text=True))
+            self.addCleanup(reap, processes[-1])
         completed = [process.communicate(timeout=45) for process in processes]
         for process, (_stdout, stderr) in zip(processes, completed):
             self.assertEqual(process.returncode, 0, stderr)
@@ -501,10 +526,11 @@ class LifecycleTests(StudioFixture):
                 mock.patch.object(studio_lifecycle.server, "run",
                                   side_effect=serve_after_isolation) as run:
             studio_lifecycle.serve(Path("/static"), state_root(self.home), 0)
+            # Inside the patch: leaving the block restores the environment either way.
+            self.assertNotIn(studio_lifecycle.CHILD_SESSION_ENV, os.environ)
         setsid.assert_called_once_with()
         close_fds.assert_called_once_with()
         run.assert_called_once()
-        self.assertNotIn(studio_lifecycle.CHILD_SESSION_ENV, os.environ)
 
     def test_detached_child_closes_only_descriptors_present_in_dev_fd(self):
         with mock.patch.object(studio_lifecycle.os, "listdir",
@@ -555,8 +581,9 @@ class LifecycleTests(StudioFixture):
         self.assertEqual(opened.returncode, 0, opened.stderr)
         self.assertEqual(len(opened.stdout.splitlines()), 1)
         opened_row = json.loads(opened.stdout)
+        # The stub creates the file before printf fills it, so wait for its content.
         deadline = time.monotonic() + 2
-        while not report.exists() and time.monotonic() < deadline:
+        while not (report.exists() and report.read_text()) and time.monotonic() < deadline:
             time.sleep(0.02)
         self.assertTrue(report.read_text().startswith("file://"))
         self.assertNotEqual(report.read_text(), opened_row["url"])
@@ -574,7 +601,7 @@ class LifecycleTests(StudioFixture):
     def test_control_route_requires_the_private_credential(self):
         started = self.start()
         with self.assertRaises(urllib.error.HTTPError) as caught:
-            urllib.request.urlopen(started["url"] + "__studio/control/health", timeout=2)
+            OPENER.open(started["url"] + "__studio/control/health", timeout=2)
         self.assertEqual(caught.exception.code, 401)
         caught.exception.close()
 
@@ -610,13 +637,23 @@ class SignalTests(StudioFixture):
         process = subprocess.Popen([sys.executable, str(CLI), "studio", "--no-open", "--json"],
                                    env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                    text=True)
+        self.addCleanup(reap, process)
         assert process.stdout is not None
-        row = json.loads(process.stdout.readline())
+        lines = []
+        reader = threading.Thread(target=lambda: lines.append(process.stdout.readline()),
+                                  daemon=True)
+        reader.start()
+        reader.join(READY_TIMEOUT)
+        if not lines:
+            reap(process)
+            self.fail("foreground Studio printed no readiness line within %ss" % READY_TIMEOUT)
+        row = json.loads(lines[0])
         return process, row
 
     def child_pids(self, parent):
         done = subprocess.run(["ps", "-axo", "pid=,ppid="], capture_output=True, text=True,
                               timeout=2)
+        self.assertEqual(done.returncode, 0, done.stderr)
         return [int(line.split()[0]) for line in done.stdout.splitlines()
                 if len(line.split()) == 2 and line.split()[1] == str(parent)]
 

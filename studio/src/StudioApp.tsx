@@ -5,7 +5,7 @@ import {
   NativeSelect,
   useMantineColorScheme,
 } from "@mantine/core";
-import { type ChangeEvent, type MouseEvent, useEffect, useState } from "react";
+import { type ChangeEvent, type MouseEvent, useEffect, useRef, useState } from "react";
 import { Navigate, NavLink, Route, Routes, useLocation } from "react-router-dom";
 
 import { documentTitle, fallbackLocation, pageCommand, pageTitle } from "./navigation";
@@ -25,7 +25,7 @@ import { FirstRunEntry } from "./firstrun/FirstRunEntry";
 import { BaselinePage } from "./baseline/BaselinePage";
 import { HomePage } from "./home/HomePage";
 import { version } from "../package.json";
-import { loadColorScheme, saveColorScheme, type ColorScheme } from "./preferences";
+import { saveColorScheme, savedSchemeRead, type ColorScheme } from "./preferences";
 import { LiveUpdateControls, LiveUpdatesProvider } from "./live/LiveUpdates";
 import { EvalsPage } from "./evals/EvalsPage";
 import { StudioNav } from "./shell/StudioNav";
@@ -59,17 +59,22 @@ function StudioFrame() {
     document.title = documentTitle(location.pathname);
   }, [location.pathname]);
 
+  // The saved theme is read once, when the shell mounts. Mantine hands back a new setter on every
+  // render, so depending on it would read again each time and could put back a theme just replaced.
+  const applyScheme = useRef(setColorScheme);
+  applyScheme.current = setColorScheme;
+  const savedScheme = useRef(savedSchemeRead());
   useEffect(() => {
     let active = true;
-    void loadColorScheme()
-      .then((saved) => { if (active) setColorScheme(saved); })
+    void savedScheme.current.apply((saved) => { if (active) applyScheme.current(saved); })
       .catch(() => undefined)
       .finally(() => { if (active) setThemeReady(true); });
     return () => { active = false; };
-  }, [setColorScheme]);
+  }, []);
 
   function changeTheme(event: ChangeEvent<HTMLSelectElement>) {
     const selected = event.currentTarget.value as ColorScheme;
+    savedScheme.current.picked();
     setColorScheme(selected);
     void saveColorScheme(selected).catch(() => undefined);
   }

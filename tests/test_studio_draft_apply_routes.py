@@ -97,10 +97,11 @@ class DraftApplyRouteTests(StudioSecurityFixture):
         env.update(HOME=str(self.home), HARNESS_HOME=str(self.home),
                    HARNESS_WORKTREE_ROOT=str(self.home.parent / "worktrees"))
         name = draft_support.draft_name("apply-route-")
+        # Before create: a create that fails or times out can still leave a branch or worktree.
+        draft_support.register_draft_cleanup(self, name, env, missing_ok=True)
         created = subprocess.run([sys.executable, str(CLI), "draft", "create", name, "--json"],
                                  cwd=ROOT, env=env, capture_output=True, text=True, timeout=60)
         self.assertEqual(created.returncode, 0, created.stderr or created.stdout)
-        draft_support.register_draft_cleanup(self, name, env)
         with mock.patch.dict(os.environ, env, clear=True):
             added = module_authoring.save(ROOT, name, json.loads(created.stdout)["revision"], "add", {
                 "action": "add", "kind": "rules", "name": "greeting",

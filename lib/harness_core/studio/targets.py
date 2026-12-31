@@ -40,7 +40,7 @@ class ResolvedTarget:
 @dataclass(frozen=True)
 class WorktreeImage:
     revision: str
-    patch: str
+    patch: bytes
     untracked: Tuple[Tuple[str, str, int, bytes], ...]
 
 
@@ -55,14 +55,22 @@ class TargetService:
 
 
 def _run(argv, *, cwd: Optional[Path] = None, env=None, input_text: Optional[str] = None,
-         timeout: int = 120) -> subprocess.CompletedProcess:
+         timeout: int = 120, input_bytes: Optional[bytes] = None,
+         binary: bool = False) -> subprocess.CompletedProcess:
+    """Run one target command. `binary` keeps stdin and stdout as bytes: a patch's CRLF line
+    content and non-UTF-8 text survive only untranslated."""
     try:
-        done = subprocess.run(argv, cwd=str(cwd) if cwd else None, env=env, input=input_text,
-                              capture_output=True, text=True, timeout=timeout, check=False)
+        done = subprocess.run(argv, cwd=str(cwd) if cwd else None, env=env,
+                              input=input_bytes if binary else input_text,
+                              capture_output=True, text=not binary, timeout=timeout, check=False)
     except (OSError, subprocess.SubprocessError) as exc:
         raise TargetError("target command could not run") from exc
     if done.returncode:
-        detail = done.stderr.strip() or done.stdout.strip() or "target command failed"
+        stderr, stdout = done.stderr, done.stdout
+        if binary:
+            stderr = stderr.decode("utf-8", "replace")
+            stdout = stdout.decode("utf-8", "replace")
+        detail = stderr.strip() or stdout.strip() or "target command failed"
         raise TargetError(detail)
     return done
 
@@ -159,7 +167,7 @@ def _registered_worktree(repo: Path, requested: str) -> Path:
 
 def _worktree_image(worktree: Path) -> WorktreeImage:
     revision = _revision(worktree)
-    patch = _run(["git", "-C", str(worktree), "diff", "--binary", "HEAD", "--"]).stdout
+    patch = _run(["git", "-C", str(worktree), "diff", "--binary", "HEAD", "--"], binary=True).stdout
     raw = subprocess.run(
         ["git", "-C", str(worktree), "ls-files", "--others", "--exclude-standard", "-z"],
         capture_output=True, timeout=120, check=False,
@@ -207,7 +215,7 @@ def _snapshot_worktree(worktree: Path, source: Path) -> Tuple[str, bool]:
         dirty = bool(before.patch or before.untracked)
         if before.patch:
             _run(["git", "apply", "--index", "--binary", "-"], cwd=source,
-                 input_text=before.patch, timeout=300)
+                 input_bytes=before.patch, binary=True, timeout=300)
         _copy_untracked(before, source)
         _validate_symlinks(source, (source,))
         after = _worktree_image(worktree)

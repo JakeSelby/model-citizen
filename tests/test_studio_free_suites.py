@@ -137,6 +137,45 @@ class FreeSuiteTests(unittest.TestCase):
         self.assertEqual(failure["status"], "failed")
         self.assertIn("AssertionError", failure["detail"])
 
+    def test_progress_parser_keeps_each_method_of_python_3_9_output(self):
+        output = "\n".join((
+            "test_fails (test_sample.SampleTests) ... FAIL",
+            "test_passes (test_sample.SampleTests) ... ok",
+            "", "======================================================================",
+            "FAIL: test_fails (test_sample.SampleTests)",
+            "----------------------------------------------------------------------",
+            "AssertionError: 'actual' != 'expected'",
+            "----------------------------------------------------------------------",
+        ))
+        parsed = {item["id"]: item for item in free_suites.parse_unit_output(output)}
+        self.assertEqual(set(parsed), {"test_sample.SampleTests.test_fails",
+                                       "test_sample.SampleTests.test_passes"})
+        self.assertEqual(parsed["test_sample.SampleTests.test_passes"]["status"], "passed")
+        self.assertIn("AssertionError", parsed["test_sample.SampleTests.test_fails"]["detail"])
+
+    def test_progress_parser_reads_a_result_after_its_docstring_line(self):
+        for identity in ("test_sample.SampleTests", "test_sample.SampleTests.test_documented"):
+            with self.subTest(identity=identity):
+                parsed = free_suites.parse_unit_output(
+                    "test_documented (%s)\nWhat the test proves ... ok\n" % identity)
+                self.assertEqual(parsed, [{"id": "test_sample.SampleTests.test_documented",
+                                           "status": "passed", "detail": ""}])
+
+    def test_progress_parser_reads_real_verbose_output_with_docstrings(self):
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "test_probe.py").write_text(
+                "import unittest\n\n\nclass Probe(unittest.TestCase):\n"
+                "    def test_plain(self):\n        pass\n\n"
+                "    def test_documented(self):\n        \"\"\"Says what it checks.\"\"\"\n"
+                "        self.fail('no')\n", encoding="utf-8")
+            completed = subprocess.run(
+                [sys.executable, "-m", "unittest", "-v", "test_probe"], cwd=directory,
+                capture_output=True, text=True, timeout=60)
+        parsed = {item["id"]: item["status"]
+                  for item in free_suites.parse_unit_output(completed.stderr)}
+        self.assertEqual(parsed, {"test_probe.Probe.test_plain": "passed",
+                                  "test_probe.Probe.test_documented": "failed"})
+
     def test_progress_parser_carries_split_results_and_late_tracebacks_across_chunks(self):
         parser = free_suites.UnitOutputState()
         first = parser.feed("test_fails (test_sample.SampleTests.test_fa")

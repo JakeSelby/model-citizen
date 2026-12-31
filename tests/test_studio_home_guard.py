@@ -8,10 +8,12 @@ prove each part of the guard bites, and clear their own deliberate records so th
 
 Run: python3 -m unittest discover -s tests
 """
+import contextlib
 import os
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -34,6 +36,26 @@ class StudioHomeGuardTests(unittest.TestCase):
 
     def tearDown(self):
         del isolation.STUDIO_HOME_TOUCHES[self.before:]  # the deliberate reads, cleared
+
+    @contextlib.contextmanager
+    def synthetic_home(self):
+        """A home holding a checkout and one more registered working tree, guarded as the real
+        ones are, so a check that needs the checkout under the home runs wherever it really is."""
+        with tempfile.TemporaryDirectory() as tmp:
+            home = os.path.join(os.path.realpath(tmp), "home")
+            checkout = os.path.join(home, "repos", "checkout")
+            tree = os.path.join(home, "worktrees", "other")
+            for folder in (checkout, tree):
+                os.makedirs(folder)
+            with mock.patch.multiple(isolation, _HOME=home, CHECKOUT=checkout,
+                                     ALLOWED_ROOTS=(checkout,)), \
+                    mock.patch.dict(isolation._environment, {
+                        "worktrees": frozenset((checkout, tree)),
+                        "worktrees_at": time.monotonic()}):
+                yield home, checkout, tree
+
+    def paths(self):
+        return [path for _test, _event, path in self.recorded()]
 
     def test_a_fixture_read_is_not_recorded(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -64,13 +86,13 @@ class StudioHomeGuardTests(unittest.TestCase):
         inner.join()
         self.assertIn((ME, "os.listdir", HOME), self.recorded())
 
-    def test_pack_discovery_beside_a_checkout_under_the_real_home_is_recorded(self):
-        parent = os.path.realpath(os.path.dirname(isolation.CHECKOUT))
-        if not isolation.outside_fixtures(parent):
-            self.skipTest("this checkout's parent is outside the real home")
-        with mock.patch.dict(os.environ, {packs.PACKS_ENV: ""}):
-            packs.candidates(Path(isolation.CHECKOUT))
-        self.assertIn(parent, [path for _test, _event, path in self.recorded()])
+    def test_pack_discovery_beside_a_checkout_under_the_home_is_recorded(self):
+        with self.synthetic_home() as (_home, checkout, _tree):
+            parent = os.path.dirname(checkout)
+            os.makedirs(os.path.join(parent, "model-citizen-evals"))
+            with mock.patch.dict(os.environ, {packs.PACKS_ENV: ""}):
+                packs.candidates(Path(checkout))
+        self.assertIn(parent, self.paths())
 
     def test_a_studio_test_that_reads_the_real_home_fails_in_any_order(self):
         class Leaky(unittest.TestCase):
@@ -85,15 +107,69 @@ class StudioHomeGuardTests(unittest.TestCase):
         self.assertIn(HOME, result.failures[0][1])
 
     def test_a_stat_of_the_environment_passes_but_reading_beside_the_checkout_does_not(self):
-        parent = os.path.dirname(isolation.CHECKOUT)
-        main = os.path.dirname(isolation._git_common_dir(isolation.CHECKOUT) or isolation.CHECKOUT)
-        os.path.isdir(main)  # a registered working tree: an existence probe only
-        os.lstat(parent)  # an ancestor of the checkout
-        self.assertEqual(self.recorded(), [])
-        absent = os.path.join(parent, ".studio-guard-absent")
-        with self.assertRaises(OSError):
-            open(absent, "rb").close()
-        self.assertIn((ME, "open", os.path.realpath(absent)), self.recorded())
+        with self.synthetic_home() as (_home, checkout, tree):
+            parent = os.path.dirname(checkout)
+            os.path.isdir(tree)  # a registered working tree: an existence probe only
+            os.lstat(parent)  # an ancestor of the checkout
+            self.assertEqual(self.recorded(), [])
+            absent = os.path.join(parent, ".studio-guard-absent")
+            with self.assertRaises(OSError):
+                open(absent, "rb").close()
+        self.assertIn((ME, "open", absent), self.recorded())
+
+    def test_a_link_in_a_fixture_is_judged_by_where_it_leads(self):
+        with self.synthetic_home() as (home, checkout, _tree):
+            secret = os.path.join(home, "secret")
+            os.mkdir(secret)
+            link = os.path.join(checkout, "fixture-link")
+            os.symlink(secret, link)
+            os.listdir(link)
+            os.listdir(checkout)  # the checkout itself stays exempt
+        self.assertEqual(self.paths(), [secret])
+
+    def test_a_checkout_that_holds_the_home_grants_nothing(self):
+        with self.synthetic_home() as (home, _checkout, _tree):
+            with mock.patch.multiple(isolation, CHECKOUT=os.path.dirname(home),
+                                     ALLOWED_ROOTS=()):
+                os.listdir(home)
+        self.assertEqual(self.paths(), [home])
+
+    def test_an_expired_worktree_snapshot_is_re_read_before_it_exempts(self):
+        with self.synthetic_home() as (_home, _checkout, tree):
+            isolation._environment["worktrees_at"] -= isolation._WORKTREE_REFRESH + 1
+            listed = mock.Mock(stdout="", returncode=0)
+            with mock.patch.object(isolation.subprocess, "run", return_value=listed) as run:
+                os.path.isdir(tree)
+        self.assertEqual(run.call_count, 1)
+        self.assertEqual(set(self.paths()), {tree})
+
+    def test_a_path_like_object_returning_bytes_is_recorded(self):
+        class BytesPath:
+            def __init__(self, path):
+                self.path = os.fsencode(path)
+
+            def __fspath__(self):
+                return self.path
+
+        with self.synthetic_home() as (home, _checkout, _tree):
+            probe = os.path.join(home, ".studio-guard-probe")
+            os.path.exists(BytesPath(probe))
+        self.assertIn((ME, "os.path.exists", probe), self.recorded())
+        self.assertEqual(set(self.paths()), {probe})
+
+    def test_a_relative_stat_under_a_directory_descriptor_is_recorded(self):
+        with self.synthetic_home() as (home, checkout, _tree):
+            probe = os.path.join(home, ".studio-guard-probe")
+            with open(probe, "w"):
+                pass
+            del isolation.STUDIO_HOME_TOUCHES[self.before:]  # the setup write, not the probe
+            descriptor = os.open(home, os.O_RDONLY)
+            try:
+                with mock.patch("os.getcwd", return_value=checkout):
+                    os.stat(".studio-guard-probe", dir_fd=descriptor)
+            finally:
+                os.close(descriptor)
+        self.assertIn((ME, "os.stat", probe), self.recorded())
 
     def test_no_allowed_root_holds_the_home_itself(self):
         for root in isolation.ALLOWED_ROOTS:

@@ -38,11 +38,19 @@ class ForeignCheckCheckoutTests(unittest.TestCase):
         foreign = Path(os.path.realpath(temporary)) / "checkout"
         added = _git("worktree", "add", "--detach", "--quiet", str(foreign), self.revision)
         self.assertEqual(added.returncode, 0, added.stderr)
-        self.addCleanup(_git, "worktree", "prune")
-        self.addCleanup(_git, "worktree", "remove", "--force", str(foreign))
+        # Remove exactly this checkout: a prune would touch every stale registration in the
+        # shared repository, including ones another checkout owns.
+        self.addCleanup(self._remove_foreign, foreign)
         return foreign
 
+    def _remove_foreign(self, foreign: Path) -> None:
+        removed = _git("worktree", "remove", "--force", str(foreign))
+        self.assertEqual(removed.returncode, 0, removed.stderr)
+        self.assertNotIn(foreign.resolve(), apply_tests.registered_worktrees())
+
     def test_a_foreign_check_checkout_planted_mid_run_is_ignored(self):
+        # The same revision and configuration without a sibling: the sibling must not change it.
+        baseline = draft_apply.checks_for(ROOT, ROOT, self.config, self.revision)
         planted = []
         original = draft_apply._checks
 
@@ -54,6 +62,8 @@ class ForeignCheckCheckoutTests(unittest.TestCase):
                 apply_tests.own_check_checkouts() as made:
             checks = draft_apply.checks_for(ROOT, ROOT, self.config, self.revision)
         self.assertIn(checks["status"], ("passed", "failed"))
+        self.assertEqual((checks["status"], checks["findings"]),
+                         (baseline["status"], baseline["findings"]))
         foreign = planted[0].resolve()
         # The sibling's checkout is visible to a whole-repository listing...
         self.assertIn(foreign, apply_tests.registered_worktrees())
@@ -69,8 +79,9 @@ class ForeignCheckCheckoutTests(unittest.TestCase):
         foreign = self._plant_foreign().resolve()
         listed = drafts.list_drafts(ROOT)
         self.assertNotIn(str(foreign), json.dumps(listed))
-        with self.assertRaises(drafts.DraftError):
+        with self.assertRaises(drafts.DraftError) as caught:
             drafts.find(ROOT, "no-such-draft-" + foreign.parent.name)
+        self.assertEqual(caught.exception.code, "not-found", caught.exception)
 
 
 if __name__ == "__main__":

@@ -204,8 +204,10 @@ class EngineReportTests(unittest.TestCase):
         run_id = next(record["run_id"] for record in mutations.call(lambda: supervisor.history.list(limit=10))
                       if record["source"]["kind"] == "benchmark-result")
         entered, release = threading.Event(), threading.Event()
+        judged_on = []
 
         def slow_judge(_folder):
+            judged_on.append(threading.current_thread())
             entered.set()
             release.wait(30)
             return {"pairs": []}
@@ -221,13 +223,17 @@ class EngineReportTests(unittest.TestCase):
         with mock.patch.object(definitive, "judge_report", slow_judge):
             worker = threading.Thread(target=server._run_detail, args=(handler, route))
             worker.start()
-            self.assertTrue(entered.wait(30), "the judge was never asked")
-            # The judge is still running; a mutation gets the thread at once.
-            started = time.monotonic()
-            self.assertEqual(mutations.call(lambda: "free"), "free")
-            self.assertLess(time.monotonic() - started, 5)
-            release.set()
-            worker.join(30)
+            try:
+                self.assertTrue(entered.wait(30), "the judge was never asked")
+                self.assertEqual(judged_on, [worker], "the judge ran off the request thread")
+                # The judge is still running; a mutation gets the thread at once.
+                started = time.monotonic()
+                self.assertEqual(mutations.call(lambda: "free"), "free")
+                self.assertLess(time.monotonic() - started, 5)
+            finally:
+                release.set()
+                worker.join(30)
+            self.assertFalse(worker.is_alive(), "the request thread did not finish")
         self.assertEqual(handler.response[0], 200, handler.response)
         self.assertEqual(handler.response[1]["engine_reports"]["judge"], {"pairs": []})
 
@@ -337,18 +343,36 @@ class JudgeReadTests(unittest.TestCase):
     def test_concurrent_reads_start_one_judge_process_and_a_reload_starts_none(self):
         self.copy_judge(self.tag / definitive.JUDGE_FOLDER)
         real, started, gate = subprocess.run, [], threading.Event()
+        looked = threading.Condition()
+        readers = set()
+
+        class WatchedCache(dict):
+            """The judge cache, noting each reader thread that looked a folder state up."""
+
+            def get(self, key, default=None):
+                with looked:
+                    readers.add(threading.get_ident())
+                    looked.notify_all()
+                return super().get(key, default)
 
         def counted(*args, **kwargs):
             started.append(args[0])
             gate.wait(10)
             return real(*args, **kwargs)
 
-        with mock.patch.object(definitive.subprocess, "run", counted):
+        with mock.patch.object(definitive.subprocess, "run", counted), \
+                mock.patch.object(definitive, "_JUDGE_CACHE", WatchedCache()):
             with concurrent.futures.ThreadPoolExecutor(4) as pool:
                 futures = [pool.submit(definitive.engine_reports, self.repository, self.relative)
                            for _ in range(4)]
-                time.sleep(0.5)
-                gate.set()
+                # Every reader has missed the cache before the first judge may finish, so a
+                # second launch would be seen here, not hidden by scheduling.
+                try:
+                    with looked:
+                        self.assertTrue(looked.wait_for(lambda: len(readers) == 4, 30),
+                                        "only %d of 4 readers reached the cache" % len(readers))
+                finally:
+                    gate.set()
                 results = [future.result(60) for future in futures]
             self.assertEqual(len(started), 1)
             self.assertTrue(all(item["judge"] == results[0]["judge"] for item in results))
@@ -422,6 +446,45 @@ class JudgeReadTests(unittest.TestCase):
         self.assertEqual(len(calls), 3)
         self.assertEqual(refused["errors"], again["errors"])
         self.assertTrue(refused["errors"][0].startswith("diff-quality judge: "))
+
+
+    def test_a_complete_nearest_judge_with_a_linked_file_is_an_error_never_a_farther_report(self):
+        self.copy_judge(self.tag / definitive.JUDGE_FOLDER)
+        nearest = self.tag / "m-one" / definitive.JUDGE_FOLDER
+        self.copy_judge(nearest)
+        (nearest / "verdicts.jsonl").unlink()
+        (nearest / "verdicts.jsonl").symlink_to(self.tag / definitive.JUDGE_FOLDER / "verdicts.jsonl")
+        with mock.patch.object(definitive.subprocess, "run") as launch:
+            reports = definitive.engine_reports(self.repository, self.relative)
+        launch.assert_not_called()
+        self.assertIsNone(reports["judge"])
+        self.assertEqual(reports["errors"],
+                         ["diff-quality judge: a judge file is a link or not a regular file"])
+
+    def test_an_incomplete_nearest_judge_still_falls_back_to_a_farther_one(self):
+        self.copy_judge(self.tag / definitive.JUDGE_FOLDER)
+        (self.tag / "m-one" / definitive.JUDGE_FOLDER).mkdir()
+        reports = definitive.engine_reports(self.repository, self.relative)
+        self.assertEqual(reports["errors"], [])
+        self.assertIsNotNone(reports["judge"])
+
+    def test_a_judge_file_changed_while_the_child_reads_is_not_kept(self):
+        self.copy_judge(self.tag / definitive.JUDGE_FOLDER)
+        verdicts = self.tag / definitive.JUDGE_FOLDER / "verdicts.jsonl"
+        real, calls = subprocess.run, []
+
+        def changing(*args, **kwargs):
+            calls.append(args[0])
+            if len(calls) == 1:
+                verdicts.write_bytes(verdicts.read_bytes() + b"\n")
+            return real(*args, **kwargs)
+
+        with mock.patch.object(definitive.subprocess, "run", changing):
+            definitive.engine_reports(self.repository, self.relative)
+            self.assertEqual(definitive._JUDGE_CACHE, {})
+            definitive.engine_reports(self.repository, self.relative)
+            definitive.engine_reports(self.repository, self.relative)
+        self.assertEqual(len(calls), 2)
 
 
 class EngineOutputTests(unittest.TestCase):

@@ -146,6 +146,18 @@ export function registerBody(draft: string, form: DraftTestForm): Record<string,
   };
 }
 
+/** What a plan was made for: the draft, its checkpoint, and the registration it was checked
+ * against (null when not pre-registering). Start may use the plan only while all three still hold. */
+export type DraftTestPlanKey = { draft: string; revision: string; registration: string | null };
+
+export function planKey(draft: string, revision: string, preRegister: boolean, registration: DraftTestRegistration | null): DraftTestPlanKey {
+  return { draft, revision, registration: preRegister && registration ? registration.registration_id : null };
+}
+
+export function samePlanKey(a: DraftTestPlanKey, b: DraftTestPlanKey): boolean {
+  return a.draft === b.draft && a.revision === b.revision && a.registration === b.registration;
+}
+
 /** The registration a new test may run under: the newest that is current, intact and unused. */
 export function currentRegistration(verdicts: DraftTestVerdicts | null): DraftTestRegistration | null {
   return verdicts?.registrations.find((item) => !item.stale && item.problems.length === 0 && item.used_by === null) ?? null;

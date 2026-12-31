@@ -221,20 +221,20 @@ class ShapeParityTests(unittest.TestCase):
         Path(cls.files["empty"]).write_text("{}", encoding="utf-8")
         Path(cls.files["text"]).write_text("text\n", encoding="utf-8")
         cls.draft = draft_support.draft_name("parity-")
+        # Class cleanups run even when setUpClass fails, last registered first, and each runs
+        # whether or not another failed: the drafts are discarded, then the directory goes.
+        cls.addClassCleanup(cls.temporary.cleanup)
+        cls.created = False
+        cls.addClassCleanup(lambda: draft_support.discard_draft(
+            unittest.TestCase(), cls.draft, cls.env, missing_ok=not cls.created))
+        for made in (cls.draft + "-cli", cls.draft + "-route"):
+            cls.addClassCleanup(draft_support.discard_draft, unittest.TestCase(), made, cls.env,
+                                missing_ok=True)
         created = cls.cli(["draft", "create", cls.draft])
         if created[0] != 0:
-            cls.temporary.cleanup()
             raise AssertionError("draft create failed: %r" % (created,))
+        cls.created = True
         cls.revision = created[1]["revision"]
-
-    @classmethod
-    def tearDownClass(cls):
-        try:
-            for created in (cls.draft + "-cli", cls.draft + "-route"):
-                draft_support.discard_draft(unittest.TestCase(), created, cls.env, missing_ok=True)
-            draft_support.discard_draft(unittest.TestCase(), cls.draft, cls.env)
-        finally:
-            cls.temporary.cleanup()
 
     @classmethod
     def cli(cls, argv):
@@ -280,6 +280,10 @@ class ShapeParityTests(unittest.TestCase):
                     self.assertEqual(printed, sent)
                     continue
                 self.assertEqual(status, 200, sent)
+                # A draft action the route answers 200 with a refusal in its result shape exits
+                # 1 on the CLI; every other answered route exits 0.
+                refusal = sent.get("status") == "refused" or bool(sent.get("refusals"))
+                self.assertEqual(code, 1 if refusal else 0, printed)
                 if expected == "ledger":
                     shown = [word.replace("{by}", request["by"]).replace(
                         "{days}", str(request["days"]))

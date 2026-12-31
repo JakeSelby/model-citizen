@@ -119,7 +119,8 @@ def metrics(rows: Sequence[Mapping[str, Any]], unit: str, _value: str = "") -> D
                            "invoked_in": len(invoked), "invocations": sum(invoked),
                            "use": use(loaded, len(invoked))}
     # A share of the sessions that loaded it; a skill invoked without a listing has none.
-    out["invoked_rate"] = round(len(invoked) / loaded, 3) if loaded else NOT_LOADED
+    both = sum(1 for row in sessions if unit in row["loaded"] and row["invoked"].get(unit))
+    out["invoked_rate"] = round(both / loaded, 3) if loaded else NOT_LOADED
     text = indexing_text(getattr(_REQUEST, "state", None))
     if text:
         out["indexing"] = text

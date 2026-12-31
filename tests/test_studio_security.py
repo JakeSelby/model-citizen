@@ -41,6 +41,10 @@ class StudioSecurityFixture(unittest.TestCase):
         base = {key: value for key, value in os.environ.items() if key != "HARNESS_QUIET"}
         self.env = dict(base, HOME=str(self.home), HARNESS_HOME=str(self.home),
                         PYTHONDONTWRITEBYTECODE="1")
+        # Registered after the home's cleanup, so it runs first, and before the start, so a
+        # setUp that fails later (here or in a subclass) still stops the detached Studio.
+        self._studio_stopped = False
+        self.addCleanup(StudioSecurityFixture.tearDown, self)
         done = subprocess.run(
             [sys.executable, str(CLI), "studio", "--detach", "--no-open", "--json"],
             env=self.env, capture_output=True, text=True, timeout=45)
@@ -49,6 +53,9 @@ class StudioSecurityFixture(unittest.TestCase):
         self.record = json.loads((state_root(self.home) / "instance.json").read_text())
 
     def tearDown(self):
+        if self._studio_stopped:
+            return
+        self._studio_stopped = True
         subprocess.run([sys.executable, str(CLI), "studio", "stop", "--json"],
                        env=self.env, capture_output=True, text=True, timeout=5)
 
@@ -436,6 +443,42 @@ class SerializationAndFileBoundaryTests(unittest.TestCase):
                                                  st_dev=-1, st_ino=-1)
                 with self.assertRaisesRegex(auth.SecurityError, "file request refused"):
                     roots.read_bytes("static", "index.html")
+
+
+    def test_a_writerless_fifo_is_refused_without_blocking(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(os.path.realpath(temporary))
+            os.mkfifo(str(root / "index.html"))
+            outcome = []
+
+            def read():
+                try:
+                    roots.read_bytes("static", "index.html")
+                except auth.SecurityError as error:
+                    outcome.append(str(error))
+
+            with auth.KnownRoots({"static": root}) as roots:
+                reader = threading.Thread(target=read, daemon=True)
+                reader.start()
+                reader.join(5)
+                if reader.is_alive():
+                    with open(str(root / "index.html"), "wb"):
+                        pass
+                    reader.join(5)
+                    self.fail("opening a writerless FIFO blocked")
+            self.assertEqual(outcome, ["file request refused"])
+
+    def test_non_ascii_session_cookie_and_csrf_are_refused_not_raised(self):
+        sessions = auth.Sessions("127.0.0.1:1")
+        token, _ = sessions.issue()
+        session, _ = sessions.consume(token)
+        for header in ('%s="\u00e9"' % auth.SESSION_COOKIE, "%s=\u00e9" % auth.SESSION_COOKIE):
+            with self.subTest(header=header):
+                self.assertIsNone(sessions.authenticate(header))
+        self.assertEqual(sessions.authenticate("%s=%s" % (auth.SESSION_COOKIE, session.cookie)),
+                         session)
+        self.assertFalse(sessions.csrf_matches(session, "\u00e9"))
+        self.assertTrue(sessions.csrf_matches(session, session.csrf))
 
 
 class StaticServerBoundaryTests(unittest.TestCase):

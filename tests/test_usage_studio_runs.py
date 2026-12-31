@@ -67,6 +67,12 @@ class StudioUsageTests(unittest.TestCase):
         self.assertEqual(attrs["harness.row_key"],
                          {"stringValue": "run-a|studio|studio_run|"})
 
+    def test_telemetry_leaves_a_non_finite_studio_spend_unpriced(self):
+        rows = [self.row("run-a", 10 ** 400), self.row("run-b", float("inf")),
+                self.row("run-c", 1.25)]
+        self.assertEqual(telemetry.row_prices(rows, {}),
+                         [(None, ""), (None, ""), (1.25, self.ended[:10])])
+
     def test_usage_report_counts_studio_spend_without_token_pricing(self):
         usage_log.upsert(self.row("run-a", 2.5), path=self.ledger)
         args = argparse.Namespace(action=None, days=30, by="day", rules=False,

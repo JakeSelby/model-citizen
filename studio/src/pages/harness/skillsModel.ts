@@ -79,7 +79,8 @@ export type LeadFigures = {
 };
 
 function tokenSum(rows: SkillSummaryRow[], tokens: Map<string, number>): number | undefined {
-  if (!tokens.size || !rows.length) return undefined;
+  // A skill missing from Settings (no longer in the library) leaves the total unknown, not smaller.
+  if (!tokens.size || !rows.length || rows.some((row) => !tokens.has(row.skill))) return undefined;
   return rows.reduce((sum, row) => sum + (tokens.get(row.skill) ?? 0), 0);
 }
 
