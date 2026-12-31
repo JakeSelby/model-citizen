@@ -20,6 +20,7 @@ the same commit, a round skips every case the log already holds a verdict for, p
 and reruns only the unverified and the unfinished.
 """
 import argparse
+import contextlib
 import fcntl
 import functools
 import hashlib
@@ -35,6 +36,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
@@ -154,6 +156,8 @@ class SpendBudget:
         self.case_turns = 0
 
     def turn_limit(self):
+        if self.error:  # A case that swallowed the error must not launch again.
+            raise SpendAccountingError(self.error)
         remaining = self.cap - self.total
         if remaining <= 0:
             raise SpendCapReached("spend cap reached before the next native turn")
@@ -481,7 +485,11 @@ class Home:
         if self.keychain_error:
             raise Unverified(self.keychain_error)
         if budget is not None and budget.log_turn is not None:
-            budget.log_turn()
+            try:
+                budget.log_turn()
+            except OSError as error:
+                budget.unknown("a native turn could not be logged, so it was not launched: %s"
+                               % error)
         self.launched += 1
         try:
             result = run(args, cwd=str(self.project), env=self.env(),
@@ -3776,17 +3784,31 @@ def append_routing(descriptor, header):
     os.fsync(descriptor)
 
 
-def append_turn(descriptor, header, case, cap):
+def append_turn(descriptor, header, case, attempt, cap):
     """Record that a budgeted turn is about to launch, so one a kill interrupts is still charged.
 
-    Like the routing line it names no `case`, so it is never read as a result.
+    Like the routing line it names no `case`, so it is never read as a result. An `OSError` means
+    the turn is not durably logged and must not launch; what was written of it is taken back, so
+    the row that follows starts on a line of its own.
     """
     if descriptor is None:
         return
-    os.write(descriptor, (json.dumps(dict(header, declared="turn", turn_case=case,
-                                          max_budget_usd=dollars(cap)), sort_keys=True)
-                          + "\n").encode())
-    os.fsync(descriptor)
+    size = os.fstat(descriptor).st_size
+    line = (json.dumps(dict(header, declared="turn", turn_case=case, attempt_id=attempt,
+                            max_budget_usd=dollars(cap)), sort_keys=True) + "\n").encode()
+    if size and os.pread(descriptor, 1, size - 1) != b"\n":
+        line = b"\n" + line  # Joined to a torn line, this one would be unreadable too.
+    try:
+        while line:
+            written = os.write(descriptor, line)
+            if written <= 0:
+                raise OSError("the progress log accepted no bytes")
+            line = line[written:]
+        os.fsync(descriptor)
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.ftruncate(descriptor, size)
+        raise
 
 
 def logged_routing(items):
@@ -3833,27 +3855,27 @@ def logged_lines(path, header=None):
             continue  # A half-written final line is dropped, never guessed at.
         if not isinstance(item, dict):
             continue
-        if header and any(item.get(key) != header[key] for key in HEADER_KEYS):
-            continue  # Evidence for another commit or client is a different claim.
+        if header and not under_header(item, header):
+            continue
         items.append(item)
     return items
 
 
-def interrupted_turns(lines, names):
-    """The cap of every launched turn in `lines` that no finished row of its case accounts for.
+def under_header(item, header):
+    """Whether a logged line is evidence for this round: another commit or client is a different
+    claim. Its spend still counts against the log's cap."""
+    return all(item.get(key) == header[key] for key in HEADER_KEYS)
 
-    A finished row accounts for the last `sessions` turns logged before it, so what is left over
-    belongs to an attempt that was killed before it could write its row.
+
+def interrupted_turns(lines):
+    """The cap of every logged turn whose attempt never wrote its row.
+
+    A row accounts for its own attempt only. One with no `attempt_id`, such as an unbudgeted
+    run's, accounts for no logged turn.
     """
-    logged = {name: [] for name in names}
-    for item in lines:
-        if item.get("declared") == "turn" and item.get("turn_case") in logged:
-            logged[item["turn_case"]].append(money(item.get("max_budget_usd"), "a logged run cap"))
-        elif item.get("case") in logged:
-            turns, sessions = logged[item["case"]], item.get("sessions")
-            if isinstance(sessions, int) and sessions > 0:
-                del turns[max(0, len(turns) - sessions):]
-    return [cap for turns in logged.values() for cap in turns]
+    finished = {item.get("attempt_id") for item in lines if item.get("case")} - {None}
+    return [money(item.get("max_budget_usd"), "a logged run cap") for item in lines
+            if item.get("declared") == "turn" and item.get("attempt_id") not in finished]
 
 
 SETTLED = ("passed", "failed")
@@ -4018,7 +4040,8 @@ def record(client, names, model, keep, runner=probe, progress=None, confirmed=()
         # A verdict is kept only when this round could reach one itself: on a surface it has not
         # confirmed, `probe` reads every case as unverified, so a pass an earlier round recorded
         # under --home-confirmed runs again rather than surviving an unconfirmed resume.
-        attempts = progress_lines(progress, header)
+        lines = logged_lines(progress)
+        attempts = [item for item in lines if item.get("case") and under_header(item, header)]
         prior = ({} if unobserved_note(client, confirmed) else settled_items(attempts))
         kept = {name: item["result"] for name, item in prior.items()}
         if budget is not None:
@@ -4026,11 +4049,12 @@ def record(client, names, model, keep, runner=probe, progress=None, confirmed=()
                 if name in prior:
                     budget.reuse_case(name, prior[name].get("spend_usd"))
                     budget.note_assumed(prior[name])
-            reused = set(id(item) for item in prior.values())
-            for item in attempts:
-                if item.get("case") in names and id(item) not in reused:
+            # The cap is the log's: spend outside this selection or header was spent all the same.
+            reused = set(id(prior[name]) for name in names if name in prior)
+            for item in lines:
+                if item.get("case") and id(item) not in reused:
                     budget.restore_attempt(item)
-            budget.restore_turns(interrupted_turns(logged_lines(progress, header), names))
+            budget.restore_turns(interrupted_turns(lines))
             if any(name not in kept for name in names):
                 budget.check_resume()
         results = []
@@ -4040,15 +4064,21 @@ def record(client, names, model, keep, runner=probe, progress=None, confirmed=()
                                  % (name, kept[name], header["source_commit"][:12]))
                 continue
             if budget is not None and budget.capped():
+                if not (attempts or results):  # No row to build a record from.
+                    raise SpendCapReached("the spend this log already holds has reached the spend "
+                                          "cap; raise --spend-cap to resume")
                 break
             # The login is passed only when asked for, so a runner that never takes one still fits.
             extra = {"login": login} if login is not None else {}
             if budget is not None:
                 extra["budget"] = budget
+                attempt = uuid.uuid4().hex
                 budget.log_turn = functools.partial(append_turn, descriptor, header, name,
-                                                    budget.maximum)
+                                                    attempt, budget.maximum)
             item = (runner(client, name, model, keep, confirmed, **extra) if name in CASES
                     else {"case": name, "result": "unverified", "observation": NOT_AUTOMATED})
+            if budget is not None:
+                item["attempt_id"] = attempt
             append_case(descriptor, header, item)
             results.append(item)
             if budget is not None:

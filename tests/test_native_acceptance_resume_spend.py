@@ -1,5 +1,6 @@
 """A resumed budgeted round charges the per-run cap for a turn whose spend was never read."""
 import contextlib
+import errno
 import io
 import json
 import os
@@ -37,7 +38,7 @@ class ResumeSpendTests(unittest.TestCase):
         self.progress = self.root / "native-round.partial.jsonl"
         self.limits = []
 
-    def main(self, maximum, cap, outcomes, turns=1, names=CASES):
+    def main(self, maximum, cap, outcomes, turns=1, names=CASES, version="9.9.9"):
         """One budgeted process; each native turn takes the next of `outcomes`."""
         left = list(outcomes)
         self.limits = []
@@ -61,7 +62,7 @@ class ResumeSpendTests(unittest.TestCase):
                 mock.patch.object(MODULE, "run", side_effect=client), \
                 mock.patch.object(MODULE, "keychain"), \
                 mock.patch.object(MODULE, "host_mismatch", return_value=""), \
-                mock.patch.object(MODULE, "client_version", return_value="9.9.9"), \
+                mock.patch.object(MODULE, "client_version", return_value=version), \
                 mock.patch.object(MODULE, "git", side_effect=lambda *args:
                                   "" if args[0] == "status" else COMMIT), \
                 mock.patch.dict(MODULE.CASES, {name: (case, "stub") for name in CASES}), \
@@ -130,6 +131,119 @@ class ResumeSpendTests(unittest.TestCase):
         self.assertEqual((code, self.limits), (0, ["0.4"]))
         code, err = self.main("0.4", "1.29", [], names=CASES)
         self.assertEqual((code, self.limits), (0, []))
+
+    @contextlib.contextmanager
+    def failing(self, call, nth):
+        """Break the nth turn line: `write` stores half of it then fails, `fsync` fails once."""
+        real_write, real_fsync, seen, pending = os.write, os.fsync, [], []
+
+        def full():
+            pending.clear()
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        def write(descriptor, data):
+            if pending and call == "write":
+                full()
+            if b'"declared": "turn"' in data:
+                seen.append(data)
+                if len(seen) == nth:
+                    pending.append(call)
+                    if call == "write":
+                        return real_write(descriptor, data[:len(data) // 2])
+            return real_write(descriptor, data)
+
+        def fsync(descriptor):
+            if pending and call == "fsync":
+                full()
+            return real_fsync(descriptor)
+
+        with mock.patch.object(MODULE.os, "write", side_effect=write), \
+                mock.patch.object(MODULE.os, "fsync", side_effect=fsync):
+            yield
+
+    def test_a_turn_whose_line_is_cut_short_never_launches(self):
+        with self.failing("write", 2):
+            code, _err = self.main("0.4", "0.6", [reply(0.1), reply(0.4)], turns=2)
+        self.assertEqual((code, self.limits), (2, ["0.4"]))
+        self.assertIn("could not be logged, so it was not launched", self.rows()[0]["observation"])
+        self.assertEqual(self.rows()[0]["spend_usd"], 0.1)
+        code, _err = self.main("0.4", "0.6", [reply(0.1)] * 2)
+        self.assertEqual((code, self.limits), (0, ["0.4", "0.4"]))
+
+    def test_a_short_write_that_completes_is_logged_whole(self):
+        real = os.write
+        with mock.patch.object(MODULE.os, "write", side_effect=lambda descriptor, data:
+                               real(descriptor, data[:40] if b"turn" in data else data)), \
+                self.assertRaises(Killed):
+            self.main("0.4", "0.6", [Killed()])
+        code, err = self.main("0.4", "0.6", [])
+        self.assertEqual((code, self.limits), (2, []))
+        self.assertIn("0.4 USD of earlier spend is assumed", err)
+
+    def test_a_turn_line_after_a_torn_line_stays_readable(self):
+        self.progress.write_text('{"case": "cost-pos')
+        self.progress.chmod(0o600)
+        real = os.write
+
+        def torn_routing(descriptor, data):  # the round's own first line is cut short too
+            return real(descriptor, data[:20] if b'"declared": "tier_routing"' in data else data)
+
+        with mock.patch.object(MODULE.os, "write", side_effect=torn_routing), \
+                self.assertRaises(Killed):
+            self.main("0.4", "0.6", [Killed()])
+        code, _err = self.main("0.4", "0.6", [])
+        self.assertEqual((code, self.limits), (2, []))
+
+    def test_a_turn_whose_sync_failed_is_not_launched_or_charged(self):
+        # The line stays in the log when it cannot be taken back either; its row accounts for it.
+        with self.failing("fsync", 2), \
+                mock.patch.object(MODULE.os, "ftruncate", side_effect=OSError(errno.EIO, "io")):
+            code, _err = self.main("0.4", "0.6", [reply(0.1)], turns=2)
+        self.assertEqual((code, self.limits), (2, ["0.4"]))
+        self.assertEqual(self.rows()[0]["spend_usd"], 0.1)
+        # Only the 0.10 reported counts, so the 0.60 cap still covers a full turn.
+        code, _err = self.main("0.4", "0.6", [reply(0.1)] * 2)
+        self.assertEqual((code, self.limits), (0, ["0.4", "0.4"]))
+
+    def test_a_swallowed_accounting_error_launches_no_further_turn(self):
+        budget = MODULE.SpendBudget("0.4", "1")
+        with self.assertRaises(MODULE.SpendAccountingError):
+            budget.unknown("unread")
+        with self.assertRaisesRegex(MODULE.SpendAccountingError, "unread"):
+            budget.turn_limit()
+
+    def test_a_narrower_selection_is_charged_for_the_cases_it_leaves_out(self):
+        with self.assertRaises(Killed):
+            self.main("0.4", "0.6", [Killed()])
+        code, _err = self.main("0.4", "0.6", [], names=CASES[1:])
+        self.assertEqual((code, self.limits), (2, []))
+
+    def test_a_finished_row_counts_when_its_case_is_not_selected(self):
+        self.main("0.4", "0.6", [reply(0.35)], names=CASES[:1])
+        code, _err = self.main("0.4", "0.6", [reply(0.1)], names=CASES[1:])
+        self.assertEqual((code, self.limits), (0, ["0.25"]))
+
+    def test_spend_under_another_client_version_counts_but_its_verdict_does_not(self):
+        self.main("0.4", "0.6", [reply(0.35)], names=CASES[:1])
+        code, _err = self.main("0.4", "0.6", [reply(0.25)], names=CASES[:1], version="9.9.10")
+        self.assertEqual((code, self.limits), (0, ["0.25"]))
+        # Nothing under this version to report and nothing left to spend: refused, at zero.
+        code, err = self.main("0.4", "0.6", [], names=CASES[:1], version="9.9.11")
+        self.assertEqual((code, self.limits), (2, []))
+        self.assertIn("already holds has reached the spend cap", err)
+        self.assertEqual(self.settled()["spend_usd"], 0)
+
+    def test_an_unbudgeted_row_accounts_for_no_logged_turn(self):
+        with self.assertRaises(Killed):
+            self.main("0.4", "0.6", [Killed()])
+        header = {key: value for key, value in json.loads(
+            self.progress.read_text().splitlines()[0]).items() if key != "declared"}
+        with self.progress.open("a") as log:
+            log.write(json.dumps(dict(header, case=CASES[0], result="passed", observation="ok",
+                                      sessions=1, spend_usd=0.05)) + "\n")
+        code, err = self.main("0.4", "0.6", [])
+        self.assertEqual((code, self.limits), (2, []))
+        self.assertIn("0.4 USD of earlier spend is assumed", err)
 
     def test_known_spend_is_charged_exactly_and_never_refused_for_a_partial_cap(self):
         error = reply(0.3)

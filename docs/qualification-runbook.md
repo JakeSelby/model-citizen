@@ -233,7 +233,8 @@ resume without `--home-confirmed` on a surface that needs it keeps no verdict, s
 read `unverified` itself, so every case runs again. To
 retry a failed case at the same commit, give the round a fresh `--progress` log.
 
-A resumed round under a spend cap starts from everything its log says was spent. A turn that left
+A resumed round under a spend cap starts from everything its log says was spent, by any case and
+under any client version or commit: the cap belongs to the log. A turn that left
 no readable spend, because its result was unreadable or the round was killed, counts at the full
 `--max-budget-usd` it could have spent; an unreadable result's row says so with
 `spend_basis: "cap"`. If that leaves less than one more `--max-budget-usd` under `--spend-cap`,
