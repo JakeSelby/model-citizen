@@ -573,6 +573,9 @@ class RunTests(unittest.TestCase):
                                   r"2 in a pool of 2 with 1 heavy at a time, 1 serial, "
                                   r"3 at a time\n")
         self.assertIn("FAILED: 1 file\n  test_fails.py (exit 1)\n", printed)
+        if runner.busy_cores() is not None:
+            self.assertRegex(printed, r"\nOther work held \d+ of \d+ cores at the start and \d+ "
+                                      r"at the end\n")
         self.assertRegex(printed, r"Rerun them: python3 scripts/run_tests.py \S*test_fails\.py\n")
 
     def test_named_files_alone_run_and_a_green_run_exits_zero(self):
@@ -623,6 +626,45 @@ class T(unittest.TestCase):
             trace.write("cwd " + os.getcwd() + "\\npid %%d\\n" %% os.getpid())
         time.sleep(300)
 """
+
+
+class LoadTests(unittest.TestCase):
+    def test_a_look_at_the_machine_counts_work_and_not_itself(self):
+        looked = runner.busy_cores()
+        if looked is not None:
+            self.assertGreaterEqual(looked, 0)
+        listing = subprocess.CompletedProcess([], 0, stdout="R\nS\nR+\nSs\nR\n")
+        with mock.patch.object(runner.subprocess, "run", return_value=listing):
+            self.assertEqual(runner.busy_cores(), 2)
+        with mock.patch.object(runner.subprocess, "run", side_effect=OSError("no ps")):
+            self.assertIsNone(runner.busy_cores())
+
+    def test_the_pool_gives_up_a_worker_for_each_core_the_load_holds(self):
+        self.assertEqual(runner.jobs_under_load(14, 0), 14)
+        self.assertEqual(runner.jobs_under_load(14, 5), 9)
+        self.assertEqual(runner.jobs_under_load(14, None), 14)
+
+    def test_the_pool_never_falls_under_two_nor_rises_to_get_there(self):
+        self.assertEqual(runner.jobs_under_load(14, 40), 2)
+        self.assertEqual(runner.jobs_under_load(1, 40), 1)
+
+    def test_only_the_default_pool_is_lowered_and_the_run_says_so(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tests = Path(directory) / "tests"
+            tests.mkdir()
+            (tests / "test_ok.py").write_text(
+                "import unittest\n\n\nclass T(unittest.TestCase):\n    def test_a(self):\n"
+                "        pass\n")
+            cores = runner.default_jobs()
+            for argv, lowered in (([], cores > 2), (["--jobs", str(cores)], False)):
+                with mock.patch.object(runner, "busy_cores", return_value=cores - 2), \
+                        mock.patch.object(sys, "stdout", io.StringIO()) as stdout:
+                    status = runner.main(["--tests-dir", str(tests)] + argv)
+                printed = stdout.getvalue()
+                self.assertEqual(status, 0, printed)
+                self.assertEqual("pool lowered from %d to 2: other work holds" % cores
+                                 in printed, lowered, printed)
+                self.assertIn("in a pool of %d with" % (2 if lowered else cores), printed)
 
 
 class CloneTests(unittest.TestCase):

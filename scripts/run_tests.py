@@ -577,8 +577,35 @@ def run(tests_dir: Path, names: Sequence[str], jobs: int, timeout: float,
     return outcomes
 
 
+def jobs_under_load(jobs: int, busy: Optional[int]) -> int:
+    """The pool for a machine with `busy` cores already taken: one worker fewer for each, never
+    under two. Work that is already running takes its cores whatever this does, and a full pool
+    beside it starves the tests into their own time limits."""
+    return jobs if busy is None else max(min(jobs, 2), jobs - busy)
+
+
+def busy_cores() -> Optional[int]:
+    """Processes running or waiting for a core right now, the middle of three looks, or None where
+    `ps` cannot say. Not the load average: that still shows a run that ended a minute ago."""
+    looks = []
+    for _ in range(3):
+        try:
+            listed = subprocess.run(["ps", "-axo", "state="], capture_output=True, text=True,
+                                    timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if listed.returncode != 0:
+            return None
+        # Less one: the `ps` that looks is itself running.
+        looks.append(max(0, sum(1 for state in listed.stdout.split()
+                                if state.startswith("R")) - 1))
+        time.sleep(0.1)
+    return sorted(looks)[1]
+
+
 def summary(outcomes: Sequence[Outcome], jobs: int, seconds: float, tests_dir: Path,
-            serial_jobs: int = 1, heavy_jobs: Optional[int] = None, clone: bool = False) -> str:
+            serial_jobs: int = 1, heavy_jobs: Optional[int] = None, clone: bool = False,
+            busy: Optional[Tuple[int, int]] = None) -> str:
     heavy_jobs = default_heavy_jobs(jobs) if heavy_jobs is None else heavy_jobs
     failed = [outcome for outcome in outcomes if not outcome.passed]
     files = {outcome.file or outcome.name for outcome in outcomes}
@@ -590,6 +617,10 @@ def summary(outcomes: Sequence[Outcome], jobs: int, seconds: float, tests_dir: P
                 sum(outcome.skipped for outcome in outcomes), len(files),
                 seconds // 60, seconds % 60, len(files) - serial, jobs, heavy_jobs, serial,
                 serial_jobs)]
+    if busy is not None:
+        # A run that shared the machine says so: its time and its failures are read against this.
+        lines.append("Other work held %d of %d cores at the start and %d at the end"
+                     % (busy[0], os.cpu_count() or 1, busy[1]))
     if split:
         lines.append("%d of the files ran in %d parts"
                      % (len({outcome.file for outcome in split}), len(split)))
@@ -621,8 +652,9 @@ def _interrupt(_signal: int, _frame: object) -> None:
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("files", nargs="*", help="test files to run; default: every one")
-    parser.add_argument("--jobs", "-j", type=int, default=default_jobs(),
-                        help="pool size (default: all the cores but one, %(default)s here)")
+    parser.add_argument("--jobs", "-j", type=int, default=None,
+                        help="pool size (default: all the cores but one, %d here, less the "
+                             "cores other work already holds)" % default_jobs())
     parser.add_argument("--heavy-jobs", type=int, default=None, metavar="N",
                         help="heavy files to run at a time within the pool (default: four "
                              "sevenths of the pool)")
@@ -655,6 +687,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print("not a test file in %s, or named twice: %s"
                   % (tests_dir, ", ".join(strangers or names)), file=sys.stderr)
             return 2
+    before = busy_cores()
+    lowered = None  # type: Optional[int]
+    if args.jobs is None:
+        args.jobs = jobs_under_load(default_jobs(), before)
+        lowered = default_jobs() if args.jobs < default_jobs() else None
     heavy_jobs = default_heavy_jobs(args.jobs) if args.heavy_jobs is None else args.heavy_jobs
     if args.jobs < 1 or args.serial_jobs < 1 or heavy_jobs < 1:
         print("--jobs, --heavy-jobs and --serial-jobs must be at least 1", file=sys.stderr)
@@ -672,6 +709,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0
     clone = None  # type: Optional[Path]
     run_dir, shown = tests_dir, None  # type: Tuple[Path, Optional[Tuple[str, str]]]
+    if lowered is not None:
+        print("pool lowered from %d to %d: other work holds %d cores; --jobs sets it outright"
+              % (lowered, args.jobs, before), flush=True)
     started = time.monotonic()
     # A stop request ends the run as an interrupt does: no test process and no clone left behind.
     previous = signal.signal(signal.SIGTERM, _interrupt) if _main_thread() else None
@@ -702,8 +742,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             remove_clone(clone)
         if previous is not None:
             signal.signal(signal.SIGTERM, previous)
+    after = busy_cores()
     print(summary(outcomes, args.jobs, time.monotonic() - started, tests_dir,
-                  args.serial_jobs, heavy_jobs, clone=args.clone))
+                  args.serial_jobs, heavy_jobs, clone=args.clone,
+                  busy=None if before is None or after is None else (before, after)))
     if args.record_durations:
         record_durations(tests_dir, outcomes)
     if args.timings:

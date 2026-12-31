@@ -295,7 +295,17 @@ class StudioE2E(unittest.TestCase):
         self.profile = base / "chrome"
         # --use-mock-keychain: the isolated home has no login keychain, and macOS Chrome stalls
         # on keychain access without it (see test_studio_browser).
-        self.browser = subprocess.Popen(
+        self.chrome_log = base / "chrome-stderr.log"
+        with self.chrome_log.open("wb") as chrome_stderr:
+            self.browser = self._start_chrome(chrome, chrome_stderr)
+        self.addCleanup(self._stop_browser)
+        self.devtools = RecordingDevTools(self._target())
+        self.addCleanup(self._close_devtools)
+        # Recording starts before the first navigation, so every document of the tab is seen.
+        self.devtools.call("Network.enable")
+
+    def _start_chrome(self, chrome: str, stderr) -> subprocess.Popen:
+        return subprocess.Popen(
             [chrome, "--headless=new", "--disable-gpu", "--no-sandbox", "--use-mock-keychain",
              "--no-first-run", "--disable-background-networking",
              # Egress is denied, not only observed: every non-loopback request goes to a closed
@@ -305,27 +315,13 @@ class StudioE2E(unittest.TestCase):
              "--disable-background-timer-throttling", "--disable-renderer-backgrounding",
              "--disable-backgrounding-occluded-windows",
              "--remote-debugging-port=0", "--user-data-dir=" + str(self.profile), "about:blank"],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        self.addCleanup(self._stop_browser)
-        self.devtools = RecordingDevTools(self._target())
-        self.addCleanup(self._close_devtools)
-        # Recording starts before the first navigation, so every document of the tab is seen.
-        self.devtools.call("Network.enable")
+            stdout=subprocess.DEVNULL, stderr=stderr)
 
     def _target(self) -> str:
-        active = self.profile / "DevToolsActivePort"
-        lines: List[str] = []
-        for _ in range(600):
-            try:
-                lines = active.read_text().splitlines()
-                if lines and int(lines[0]) > 0:
-                    break
-            except (OSError, ValueError):
-                lines = []
-            time.sleep(0.05)
-        self.assertTrue(lines, "Chrome did not open its DevTools endpoint")
+        port = browser_support.devtools_port(
+            self.browser, self.profile / "DevToolsActivePort", self.chrome_log)
         request = urllib.request.Request(
-            "http://127.0.0.1:%d/json/new?about:blank" % int(lines[0]), method="PUT")
+            "http://127.0.0.1:%d/json/new?about:blank" % port, method="PUT")
         for _ in range(40):
             try:
                 with urllib.request.urlopen(request, timeout=0.5) as response:
