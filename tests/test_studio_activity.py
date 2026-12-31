@@ -245,6 +245,54 @@ class ActivityTests(unittest.TestCase):
         self.assertLess(normalized.call_count, len(rows))
         self.assertLess(normalized.call_count, activity.MAX_SCAN_ROWS)
 
+    def confirmation(self, identity="confirmed-one"):
+        return json.dumps({"event": "studio.person-confirmed", "id": identity,
+                           "ts": "2026-10-01T00:00:00Z", "detail": {}}) + "\n"
+
+    def test_an_unreadable_confirmation_ledger_is_a_failed_source_and_retried_next_page(self):
+        self.write([self.decision(1)])
+        confirmations = self.state / activity.CONFIRMATIONS
+        confirmations.write_text(self.confirmation(), encoding="utf-8")
+        size = confirmations.stat().st_size
+        with mock.patch.object(activity, "_confirmation_rows", side_effect=OSError("denied")):
+            failed = self.query()
+        self.assertEqual(failed["sources"][2]["id"], "confirmation-ledger")
+        self.assertEqual(failed["sources"][2]["status"], "failed")
+        self.assertIn("denied", failed["sources"][2]["message"])
+        self.assertEqual([entry["kind"] for entry in failed["entries"]], ["decision"])
+        self.assertEqual(failed["next_cursor"], "v2:0:%d" % size)
+        retried = self.query(cursor=failed["next_cursor"])
+        self.assertEqual([entry["kind"] for entry in retried["entries"]], ["person-confirmed"])
+        self.assertEqual(retried["sources"][2], {"id": "confirmation-ledger", "status": "current",
+                                                 "message": "Confirmation ledger available."})
+        confirmations.unlink()
+        self.assertEqual([source["id"] for source in self.query()["sources"]],
+                         ["decision-log", "ownership-journal"])
+
+    def test_blank_lines_are_charged_to_the_scan_budget_and_resume_by_cursor(self):
+        blanks = b"\n" * (64 * 1024 + 100)
+        with self.log.open("wb") as stream:
+            stream.write(json.dumps(self.decision(1), sort_keys=True).encode("utf-8") + b"\n")
+            stream.write(blanks)
+        with mock.patch.object(activity, "MAX_SCAN_BYTES", 64 * 1024):
+            first = self.query()
+            self.assertEqual(first["entries"], [])
+            self.assertTrue(first["next_cursor"].startswith("v1:"))
+            self.assertIn("scan limit reached", first["sources"][0]["message"])
+            second = self.query(cursor=first["next_cursor"])
+            self.assertEqual([entry["kind"] for entry in second["entries"]], ["decision"])
+            self.assertEqual(second["next_cursor"], "")
+
+            self.log.unlink()
+            confirmations = self.state / activity.CONFIRMATIONS
+            confirmations.write_bytes(self.confirmation().encode("utf-8") + blanks)
+            first = self.query()
+            self.assertEqual(first["entries"], [])
+            self.assertTrue(first["next_cursor"].startswith("v2:0:"))
+            second = self.query(cursor=first["next_cursor"])
+            self.assertEqual([entry["kind"] for entry in second["entries"]], ["person-confirmed"])
+            self.assertEqual(second["next_cursor"], "")
+
     def test_filters_skip_nonmatching_rows_and_bad_cursors_fail_closed(self):
         self.write([self.decision(1, answer="ask", session="other"), self.decision(2)])
         result = self.query(session="session-a", hook="grade-bash", outcome="refused")

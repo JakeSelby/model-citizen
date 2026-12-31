@@ -607,6 +607,7 @@ development_status:
   ah-b192-ci-test-and-test-py39-fail-because-ubuntu-latest: ready-for-dev
   ah-b194-periods-treat-a-repeated-setting-as-its-own: ready-for-dev
   ah-b202-home-digest-and-context-attention-count-calls: ready-for-dev
+  ah-b203-reports-say-when-an-input-could-not-be-read: ready-for-dev
   ah-c001-refactor-rules-cap-always-loaded-context-at-200: done
   ah-c002-docs-positioning-line-comparison-rows-and: done
   ah-c003-docs-no-prerequisites-no-platform-statement-and: done

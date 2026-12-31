@@ -267,6 +267,27 @@ class PaidRunnerTests(unittest.TestCase):
         self.assertEqual(analysis["result"]["schema"], 1)
         self.assertEqual(json.loads(UNIT_ANALYSIS.read_text()), analysis["result"])
 
+    def test_a_failing_summarise_records_an_error_even_when_its_stdout_parses(self):
+        for stderr, expected in (("first\nsummary broke\n\n", "summary broke"),
+                                 ("", "summarise exited 3")):
+            replay_launch, _calls = fake_replay()
+
+            def launch(command, **kwargs):
+                if command[2] != "summarise":
+                    return replay_launch(command, **kwargs)
+                return SimpleNamespace(returncode=3, stdout='{"partial": true}', stderr=stderr)
+
+            with self.subTest(stderr=stderr), tempfile.TemporaryDirectory() as tmp:
+                run_dir = Path(tmp) / RUN_ID
+                run_dir.mkdir(parents=True)
+                eval_tiers.run_paid("unit-eval", REPO, REVISION, "2", "50",
+                                    run_dir / spend_guard.RESULT_NAME, RUN_ID, launch,
+                                    unit="rules.secrets", model="claude-test")
+                analysis = json.loads((run_dir / "eval" / eval_tiers.ANALYSIS_NAME).read_text())
+                self.assertEqual(analysis["error"], expected)
+                self.assertEqual(analysis["summarise_exit"], 3)
+                self.assertEqual(analysis["result"], {"partial": True})
+
     def test_a_refusal_before_spend_reports_nothing_run_and_no_analysis(self):
         with tempfile.TemporaryDirectory() as tmp:
             code, run_dir, _calls = run_unit_eval(tmp, writes=False, returncode=2)
