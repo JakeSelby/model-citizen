@@ -656,7 +656,7 @@ def progress_snapshot(root: Path, path: Path, selection: Selection, *,
         if item is None:
             cases.append({"id": case, "status": "pending", "observation": None,
                           "seconds": None, "sessions": None, "spend_usd": None,
-                          "price_as_of": None})
+                          "spend_basis": None, "price_as_of": None})
             continue
         spend = item.get("spend_usd")
         known_spend = (isinstance(spend, (int, float)) and not isinstance(spend, bool)
@@ -672,6 +672,8 @@ def progress_snapshot(root: Path, path: Path, selection: Selection, *,
                       "seconds": seconds if valid_seconds else None,
                       "sessions": sessions if valid_sessions else None,
                       "spend_usd": float(spend) if known_spend else None,
+                      # "cap" when unread spend was assumed at the cap, as on a run record.
+                      "spend_basis": "cap" if item.get("spend_basis") == "cap" else None,
                       "price_as_of": (item.get("price_as_of")
                                       if isinstance(item.get("price_as_of"), str) else None)})
     settled_count = sum(item["status"] in SETTLED for item in cases)
