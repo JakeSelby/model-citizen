@@ -120,6 +120,29 @@ class ContinuedTests(TranscriptFixture):
         self.write("a0", record("user", stop["at"] + 0.01))
         self.assertTrue(CAPS.continued(stop))
 
+    def test_the_result_of_the_hand_back_call_after_the_stop_is_not_a_turn(self):
+        stop = self.stopped()
+        result = {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1",
+                                               "content": "delivered"}]}
+        self.write("a0", record("user", stop["at"] + 0.08, message=result))
+        self.assertFalse(CAPS.continued(stop))
+
+    def test_a_turn_after_such_a_result_still_reads_as_continued(self):
+        stop = self.stopped()
+        result = {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1",
+                                               "content": "delivered"}]}
+        self.write("a0", record("user", stop["at"] + 0.08, message=result),
+                   record("assistant", stop["at"] + 1,
+                          message={"content": [{"type": "text", "text": "Carrying on."}]}))
+        self.assertTrue(CAPS.continued(stop))
+
+    def test_a_result_beside_new_text_is_a_turn(self):
+        stop = self.stopped()
+        mixed = {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1"},
+                                             {"type": "text", "text": "Keep going."}]}
+        self.write("a0", record("user", stop["at"] + 0.08, message=mixed))
+        self.assertTrue(CAPS.continued(stop))
+
     def test_nothing_written_after_the_stop_is_not_continued(self):
         self.assertFalse(CAPS.continued(self.stopped()))
 
