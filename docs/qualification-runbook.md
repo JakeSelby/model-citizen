@@ -233,6 +233,12 @@ resume without `--home-confirmed` on a surface that needs it keeps no verdict, s
 read `unverified` itself, so every case runs again. To
 retry a failed case at the same commit, give the round a fresh `--progress` log.
 
+A resumed round under a spend cap starts from everything its log says was spent. A turn that left
+no readable spend, because its result was unreadable or the round was killed, counts at the full
+`--max-budget-usd` it could have spent; an unreadable result's row says so with
+`spend_basis: "cap"`. If that leaves less than one more `--max-budget-usd` under `--spend-cap`,
+the resume is refused and names the assumed amount.
+
 The saving this buys is the issue's estimate, not a measurement: workers ran 0.7×–1.8× their 82K
 output budget, so four targets cost 230K–590K output tokens per round, most of it authoring
 rather than judgement (#338). It is worth nothing without the scripted cases (#336): dropping the
