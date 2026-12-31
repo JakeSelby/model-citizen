@@ -23,8 +23,8 @@ quick files fill the rest of the pool.
 
 A pool file recorded as longer than SHARD_OVER seconds runs as several jobs, each a part of its
 tests in a process of its own, so that no one file sets the length of the run. A class with a
-fixture of its own, or in a module with one, is never divided: its tests may share what the
-fixture made. `--whole-files` turns this off.
+fixture of its own is never divided, nor is a file whose module has one: its tests may share what
+the fixture made. `--whole-files` turns this off.
 
 `--clone` runs a clone of the checkout's HEAD commit in place of the checkout itself: in a new
 temporary folder, removed again when the run ends, fails or is stopped. The suite's cost then does
@@ -75,8 +75,7 @@ ROOT = Path(__file__).resolve().parent.parent
 PATTERN = "test*.py"  # unittest's own discovery pattern, so no file it would run is left out
 MARKER = re.compile(r"^# test-lane:(.*)$", re.MULTILINE)
 SERIAL = re.compile(r"^ serial \((?P<reason>[^()]*\S[^()]*)\)$")
-RAN = re.compile(r"^Ran (\d+) tests? in ", re.MULTILINE)
-SKIPPED = re.compile(r"^(?:OK|FAILED) \(.*?skipped=(\d+)", re.MULTILINE)
+REPORT = re.compile(r"(\d+) (\d+) ([01])\n")  # tests run, tests skipped, and whether all was well
 FILE_TIMEOUT = 1800.0  # a hang guard for one job, not a budget: the slowest takes minutes
 HEAVY_OVER = 20.0  # a pool file recorded as longer than this counts against --heavy-jobs
 SHARD_OVER = 90.0  # a pool file recorded as longer than this runs in parts
@@ -93,13 +92,26 @@ DURATIONS_HEADER = """\
 # with the suite's home isolation loaded whether or not it imported it. A process per file keeps
 # that by loading the module first, where the tests folder has one.
 PRELOAD = "isolation"
-BOOT = ("import sys, unittest; sys.path.insert(0, sys.argv[1]); %s"
-        "unittest.main(module=None, argv=['python -m unittest', 'discover', '-s', sys.argv[1], "
-        "'-p', sys.argv[2]])")
-FLAT = """\
-import sys, unittest
+START = """\
+import os, sys, unittest
 sys.path.insert(0, sys.argv[1])
 %s
+"""
+# The result goes to a file of its own: the log also holds what the tests print, which may read
+# like a result. The names it needs at the end are bound before a test can replace them, and only
+# the process that began the run reports, not a fork of it that a test let run on.
+RUN = """\
+def run(loader, report=sys.argv[3], open=open, getpid=os.getpid, began=os.getpid()):
+    result = unittest.main(module=None, exit=False, testLoader=loader, argv=[
+        'python -m unittest', 'discover', '-s', sys.argv[1], '-p', sys.argv[2]]).result
+    passed = result.wasSuccessful()
+    if getpid() == began:
+        with open(report, 'w') as out:
+            out.write('%%d %%d %%d\\n' %% (result.testsRun, len(result.skipped), passed))
+    sys.exit(not passed)
+"""
+BOOT = START + RUN + "run(unittest.defaultTestLoader)\n"
+FLAT = """\
 def flat(suite):
     for item in suite:
         if isinstance(item, unittest.TestSuite):
@@ -108,23 +120,24 @@ def flat(suite):
             yield item
 """
 # A part is the same discovery of the same file, less the tests that are not its own.
-PART_BOOT = FLAT + """\
+PART_BOOT = START + RUN + FLAT + """\
 class Part(unittest.TestLoader):
     def discover(self, *args, **kwargs):
-        mine = set(sys.argv[3:])
+        mine = set(sys.argv[4:])
         return unittest.TestSuite(test for test in flat(super().discover(*args, **kwargs))
                                   if test.id() in mine)
-unittest.main(module=None, testLoader=Part(), argv=[
-    'python -m unittest', 'discover', '-s', sys.argv[1], '-p', sys.argv[2]])
+run(Part())
 """
 LISTED = "\x01test\t"  # leads each line of a listing, apart from anything an import prints
-LIST_BOOT = FLAT + """\
+LIST_BOOT = START + FLAT + """\
 def fixed(case):
-    module = sys.modules.get(case.__module__)
     return (case.setUpClass.__func__ is not unittest.TestCase.setUpClass.__func__
-            or case.tearDownClass.__func__ is not unittest.TestCase.tearDownClass.__func__
-            or hasattr(module, 'setUpModule') or hasattr(module, 'tearDownModule'))
-for test in flat(unittest.defaultTestLoader.discover(sys.argv[1], pattern=sys.argv[2])):
+            or case.tearDownClass.__func__ is not unittest.TestCase.tearDownClass.__func__)
+tests = list(flat(unittest.defaultTestLoader.discover(sys.argv[1], pattern=sys.argv[2])))
+for module in {sys.modules.get(type(test).__module__) for test in tests}:
+    if hasattr(module, 'setUpModule') or hasattr(module, 'tearDownModule'):
+        sys.exit()  # nothing listed: every test of the module may share what its fixture made
+for test in tests:
     case = type(test)
     print('%%s%%s\\t%%s.%%s\\t%%d' %% (sys.argv[3], test.id(), case.__module__, case.__qualname__,
                                   fixed(case)))
@@ -150,7 +163,7 @@ class Stopped(Exception):
 class Listed(NamedTuple):
     test: str  # its id, as unittest prints it
     group: str  # its class, as module.Class
-    fixed: bool  # the class, or its module, has a fixture: its tests stay in one process
+    fixed: bool  # the class has a fixture: its tests stay in one process
 
 
 class Job(NamedTuple):
@@ -319,7 +332,8 @@ def _environment() -> Dict[str, str]:
 
 def list_tests(tests_dir: Path, name: str, timeout: float = 300.0) -> Optional[List[Listed]]:
     """A file's tests in the order they run, or None where it cannot safely run in parts: it
-    does not load, or a test appears twice, so an id would not name one test."""
+    does not load, a module of its tests has a fixture, or a test appears twice, so an id would
+    not name one test."""
     try:
         done = subprocess.run(_child(tests_dir, LIST_BOOT, [name, LISTED]),
                               cwd=str(tests_dir.parent), env=_environment(),
@@ -519,22 +533,23 @@ class Running:
 
 
 def judge(name: str, lane: str, code: Optional[int], output: str, seconds: float,
-          expected: Optional[int] = None, fixture: bool = False) -> Outcome:
-    """What one job's exit status and output amount to. `code` is None for a timeout.
-    `expected` is the number of tests a part of a file was given, and `fixture` says the part
-    is a class whose fixture may skip it whole, which unittest reports as no test run."""
-    counts = RAN.findall(output)
-    tests = int(counts[-1]) if counts else 0
-    skips = SKIPPED.findall(output)
-    skipped = int(skips[-1]) if skips else 0
+          report: str = "", expected: Optional[int] = None, fixture: bool = False) -> Outcome:
+    """What one job's exit status and its own report, a REPORT line, amount to. `code` is None for
+    a timeout, and a job that ended before it reported left `report` empty. `expected` is the
+    number of tests a part of a file was given, and `fixture` says the part is a class whose
+    fixture may skip it whole, which unittest reports as no test run."""
+    reported = REPORT.fullmatch(report)
+    tests, skipped, passed = map(int, reported.groups()) if reported else (0, 0, 0)
     if code is None:
         why = "timed out"
-    elif not counts:
+    elif not reported:
         why = "exited %d without a result" % code
     elif tests == 0 and skipped == 0:  # a file that skips itself whole still says so
         why = "ran no tests"
     elif code != 0:
         why = "exit %d" % code
+    elif not passed:  # an exit handler may have ended the process with a status of its own
+        why = "reported a failure but exited 0"
     elif expected is not None and tests != expected and not (fixture and tests == 0):
         why = "ran %d of its %d tests" % (tests, expected)
     else:
@@ -545,13 +560,15 @@ def judge(name: str, lane: str, code: Optional[int], output: str, seconds: float
 def run_file(tests_dir: Path, name: str, lane: str, timeout: float,
              running: Optional[Running] = None, job: Optional[Job] = None) -> Outcome:
     running = Running() if running is None else running
-    if job is not None and job.only:
-        command = _child(tests_dir, PART_BOOT, [job.file] + [item.test for item in job.only])
-    else:
-        command = _child(tests_dir, BOOT, [name])
     started = time.monotonic()
     # A file, not a pipe: a chatty test must not block on a reader, and nothing is held in memory.
-    with tempfile.TemporaryFile() as log:
+    with tempfile.TemporaryFile() as log, \
+            tempfile.NamedTemporaryFile(prefix="run-tests-report-") as reported:
+        if job is not None and job.only:
+            command = _child(tests_dir, PART_BOOT, [job.file, reported.name]
+                             + [item.test for item in job.only])
+        else:
+            command = _child(tests_dir, BOOT, [name, reported.name])
         process = running.start(command, cwd=str(tests_dir.parent), env=_environment(),
                                 stdin=subprocess.DEVNULL,
                                 stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
@@ -563,13 +580,14 @@ def run_file(tests_dir: Path, name: str, lane: str, timeout: float,
             running.end(process)
         log.seek(0)
         output = log.read().decode("utf-8", "replace")
+        report = reported.read().decode("utf-8", "replace")
     if job is None or not job.only:
-        return judge(name, lane, code, output, time.monotonic() - started)
+        return judge(name, lane, code, output, time.monotonic() - started, report)
     groups = {}  # type: Dict[str, int]
     for item in job.only:
         groups[item.group] = groups.get(item.group, 0) + 1
-    outcome = judge(job.name, lane, code, output, time.monotonic() - started, len(job.only),
-                    fixture=job.only[0].fixed)
+    outcome = judge(job.name, lane, code, output, time.monotonic() - started, report,
+                    expected=len(job.only), fixture=job.only[0].fixed)
     return outcome._replace(file=job.file, groups=tuple(groups.items()))
 
 

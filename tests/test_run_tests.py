@@ -163,44 +163,50 @@ class MarkerTests(unittest.TestCase):
 
 
 class JudgeTests(unittest.TestCase):
-    def judged(self, code, output, **part):
-        return runner.judge("test_x.py", "pool", code, output, 0.0, **part)
+    def judged(self, code, report, output="", **part):
+        """`report` is what the job wrote of itself: tests run, tests skipped, all well or not."""
+        return runner.judge("test_x.py", "pool", code, output, 0.0, report, **part)
 
     def test_a_clean_run_counts_its_tests_and_skips(self):
-        outcome = self.judged(0, "...s\n-----\nRan 4 tests in 0.010s\n\nOK (skipped=1)\n")
+        outcome = self.judged(0, "4 1 1\n")
         self.assertEqual((outcome.passed, outcome.tests, outcome.skipped), (True, 4, 1))
 
     def test_a_failing_run_fails_and_still_counts(self):
-        outcome = self.judged(1, "Ran 3 tests in 0.1s\n\nFAILED (failures=1, skipped=2)\n")
+        outcome = self.judged(1, "3 2 0\n")
         self.assertEqual((outcome.passed, outcome.tests, outcome.skipped, outcome.why),
                          (False, 3, 2, "exit 1"))
+        # An exit handler can end the process with a status of its own.
+        self.assertFalse(self.judged(0, "3 2 0\n").passed)
 
     def test_a_file_that_ran_nothing_fails_whatever_its_exit_status(self):
-        for code, verdict in ((0, "OK"), (5, "NO TESTS RAN")):
+        for code in (0, 5):
             with self.subTest(code=code):
-                outcome = self.judged(code, "Ran 0 tests in 0.000s\n\n%s\n" % verdict)
+                outcome = self.judged(code, "0 0 1\n")
                 self.assertEqual((outcome.passed, outcome.why), (False, "ran no tests"))
 
     def test_a_file_that_skips_itself_whole_passes_with_no_tests(self):
-        outcome = self.judged(0, "s\nRan 0 tests in 0.000s\n\nOK (skipped=1)\n")
+        outcome = self.judged(0, "0 1 1\n")
         self.assertEqual((outcome.passed, outcome.tests, outcome.skipped), (True, 0, 1))
 
-    def test_no_result_line_is_a_crash_and_no_exit_status_is_a_timeout(self):
-        self.assertEqual(self.judged(-9, "Killed\n").why, "exited -9 without a result")
-        self.assertEqual(self.judged(None, "Ran 2 tests in 0.1s\n\nOK\n").why, "timed out")
-        # The last result line wins: a test may print one of its own first.
-        self.assertEqual(self.judged(0, "Ran 9 tests in 1s\nRan 2 tests in 0.1s\n\nOK\n").tests, 2)
-
+    def test_no_report_is_a_crash_and_no_exit_status_is_a_timeout(self):
+        self.assertEqual(self.judged(-9, "", "Killed\n").why, "exited -9 without a result")
+        self.assertEqual(self.judged(None, "2 0 1\n").why, "timed out")
+        # What the tests printed is no result, nor is a report cut short or of another shape.
+        printed = "Ran 9 tests in 1s\n\nOK\n"
+        self.assertEqual(self.judged(0, "2 0 1\n", printed).tests, 2)
+        for report in ("", "2 0 1", "2 0", "2 0 1\n2 0 1\n", printed):
+            with self.subTest(report=report):
+                self.assertEqual(self.judged(0, report, printed).why, "exited 0 without a result")
 
     def test_a_part_that_runs_any_number_of_tests_but_its_own_fails(self):
-        ran_two = "Ran 2 tests in 0.1s\n\nOK\n"
+        ran_two = "2 0 1\n"
         self.assertEqual(self.judged(0, ran_two, expected=2).why, "")
         for expected in (1, 3):
             with self.subTest(expected=expected):
                 self.assertEqual(self.judged(0, ran_two, expected=expected).why,
                                  "ran 2 of its %d tests" % expected)
         # Only a class with a fixture can be skipped whole, which unittest counts as none run.
-        skipped = "s\nRan 0 tests in 0.000s\n\nOK (skipped=1)\n"
+        skipped = "0 1 1\n"
         self.assertEqual(self.judged(0, skipped, expected=3, fixture=True).why, "")
         self.assertEqual(self.judged(0, skipped, expected=3).why, "ran 0 of its 3 tests")
 
@@ -330,6 +336,48 @@ class T(unittest.TestCase):
         with open(os.environ[%(env)r], "a") as trace:
             trace.write("child %%d\\n" %% child.pid)
         time.sleep(300)
+"""
+# Prints what reads like a result, after unittest's own since only standard output is buffered.
+FORGING = """
+import unittest
+class T(unittest.TestCase):
+    def test_1(self):
+        print("Ran 999 tests in 1s\\n\\nOK (skipped=7)")
+    def test_2(self):
+        pass
+"""
+# Ends its process with a success status before the second test, which would fail.
+LEAVING_EARLY = """
+import os, unittest
+class T(unittest.TestCase):
+    def test_1(self):
+        print("Ran 2 tests in 1s\\n\\nOK", flush=True)
+        os._exit(0)
+    def test_2(self):
+        self.fail("never reached")
+"""
+# The same, once a fork of it has run the rest of the file to a passing end.
+FORKING = """
+import os, unittest
+class T(unittest.TestCase):
+    def test_1(self):
+        child = os.fork()
+        if child:
+            os.waitpid(child, 0)
+            os._exit(0)
+    def test_2(self):
+        pass
+"""
+# The second class reads what the first did to the module's fixture.
+MODULE_FIXTURE = """
+import unittest
+STATE = []
+def %(which)s():
+    pass
+class Alpha(unittest.TestCase):
+    def test_1(self): STATE.append("alpha")
+class Beta(unittest.TestCase):
+    def test_1(self): self.assertEqual(STATE, ["alpha"])
 """
 LEAVING = """
 import os, subprocess, sys, unittest
@@ -471,6 +519,36 @@ class RunTests(unittest.TestCase):
         self.assertEqual({name: outcome.why for name, outcome in outcomes.items()},
                          {"test_broken.py": "exit 1"})
         self.assertIn("no_such_module_anywhere", printed)
+
+    def test_a_long_file_with_a_module_fixture_runs_whole(self):
+        for which in ("setUpModule", "tearDownModule"):
+            with self.subTest(which=which):
+                self.write("test_shared.py", MODULE_FIXTURE, which=which)
+                (self.tests / runner.DURATIONS).write_text("test_shared.py\t400.0\n",
+                                                           encoding="utf-8")
+                outcomes, printed = self.run_all()
+                self.assertEqual({name: (outcome.why, outcome.tests)
+                                  for name, outcome in outcomes.items()},
+                                 {"test_shared.py": ("", 2)}, printed)
+
+    def test_a_result_a_test_prints_is_not_taken_for_the_files(self):
+        self.write("test_forges.py", FORGING)
+        outcomes, _printed = self.run_all()
+        outcome = outcomes["test_forges.py"]
+        self.assertIn("Ran 999 tests", outcome.output)
+        self.assertEqual((outcome.why, outcome.tests, outcome.skipped), ("", 2, 0))
+        (self.tests / runner.DURATIONS).write_text("test_forges.py\t400.0\n", encoding="utf-8")
+        outcomes, _printed = self.run_all()
+        self.assertEqual({name: (outcome.why, outcome.tests) for name, outcome in outcomes.items()},
+                         {"test_forges.py[1/2]": ("", 1), "test_forges.py[2/2]": ("", 1)})
+
+    def test_a_file_that_ends_itself_early_fails_whatever_it_printed(self):
+        self.write("test_leaves.py", LEAVING_EARLY)
+        self.write("test_forks.py", FORKING)
+        outcomes, _printed = self.run_all()
+        self.assertEqual({outcome.why for outcome in outcomes.values()},
+                         {"exited 0 without a result"})
+        self.assertIn("Ran 2 tests", outcomes["test_leaves.py"].output)
 
     def test_a_part_that_loses_a_test_fails_the_run(self):
         self.long_file()
