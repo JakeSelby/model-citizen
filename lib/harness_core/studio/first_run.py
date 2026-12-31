@@ -229,7 +229,8 @@ def status(repo: Path, name: str = DRAFT, home: Optional[Path] = None) -> Dict[s
     )
 
 
-CLEARED, NOTHING, KEPT, FAILED = "cleared", "nothing", "kept", "failed"
+CLEARED, NOTHING, KEPT, FAILED, BUSY = "cleared", "nothing", "kept", "failed", "busy"
+CLEAR_LOCK_TIMEOUT = 2.0
 
 
 def clear_partial(repo: Path, name: str) -> str:
@@ -239,9 +240,18 @@ def clear_partial(repo: Path, name: str) -> str:
     as initializing, with no state file, so `find` reports not-found and every later create fails
     on the existing branch. Returns `cleared`, `nothing` when there was no leftover, `kept` when
     the leftover may hold work (draft state present or unknown, or a commit beyond the installed
-    revision) and is left for the user, or `failed` when git did not remove it.
+    revision) and is left for the user, `failed` when git did not remove it, or `busy` when a
+    create holds the repository's create lock, since what looks half-built may be its checkout.
     """
     repo = Path(repo).resolve()
+    try:
+        with drafts.create_lock(repo, CLEAR_LOCK_TIMEOUT):
+            return _clear_partial_locked(repo, name)
+    except drafts.DraftError as exc:
+        return BUSY if exc.code == "busy" else FAILED
+
+
+def _clear_partial_locked(repo: Path, name: str) -> str:
     branch = "draft/" + name
     shown = drafts._git(repo, "show-ref", "--verify", "--quiet", "refs/heads/" + branch, check=False)
     listed = drafts._git(repo, "worktree", "list", "--porcelain", check=False)

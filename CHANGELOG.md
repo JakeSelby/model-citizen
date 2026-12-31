@@ -20,6 +20,10 @@ All notable changes to this project are documented here. The format follows
   refusing a locked worktree or one holding an initialised submodule; a file that appeared outside
   those directories after the check is kept and named while the worktree is still unregistered.
   (#1380)
+- Draft creation takes a repository-wide create lock and the Studio runs it on the request thread,
+  so a slow create no longer holds every queued save, preview and run start, two creates of one
+  name yield one draft and one refusal, a discard waits for the same lock, and the cleanup of a
+  half-created draft leaves one alone while a create is still building it. (#1384)
 
 ## [0.15.0] — 2026-10-12
 
