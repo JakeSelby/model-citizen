@@ -609,6 +609,7 @@ development_status:
   ah-b202-home-digest-and-context-attention-count-calls: ready-for-dev
   ah-b203-reports-say-when-an-input-could-not-be-read: ready-for-dev
   ah-b204-the-inbox-marks-a-draft-tested-only-after-a: ready-for-dev
+  ah-b205-configure-save-and-preview-corrections: ready-for-dev
   ah-c001-refactor-rules-cap-always-loaded-context-at-200: done
   ah-c002-docs-positioning-line-comparison-rows-and: done
   ah-c003-docs-no-prerequisites-no-platform-statement-and: done

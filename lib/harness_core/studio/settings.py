@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import importlib.util
 import json
 import math
@@ -470,9 +471,33 @@ def preview(root: Path, name: str, changes: Any) -> Dict[str, Any]:
     return result
 
 
+def _request_identity(base_revision: str, changes: Any) -> Optional[str]:
+    """The original save request, so a retry after a later save replays instead of conflicting.
+    None when the changes are not JSON; validation then refuses them field by field."""
+    try:
+        encoded = json.dumps([base_revision, changes], allow_nan=False, ensure_ascii=False,
+                             sort_keys=True, separators=(",", ":")).encode("utf-8")
+    except (TypeError, ValueError, RecursionError):
+        return None
+    return hashlib.sha256(b"studio-settings-v1\0" + encoded).hexdigest()
+
+
 def save(root: Path, name: str, base_revision: str, idempotency_key: str,
          changes: Any) -> Dict[str, Any]:
     try:
+        request_identity = _request_identity(base_revision, changes)
+        replayed = None if request_identity is None else drafts.replay_config_request(
+            Path(root), name, idempotency_key, request_identity,
+        )
+        if replayed is not None:
+            item = drafts.read_config(Path(root), name)
+            return {
+                "valid": True, "errors": [], "warnings": [],
+                "changed": sorted(str(path) for path in changes),
+                "preview": _public_values(item["config"]),
+                "base_revision": item["draft"]["revision"],
+                "saved": True, "result": replayed,
+            }
         planned = _preview(Path(root), name, changes)
     except drafts.DraftError as exc:
         return {"valid": False, "errors": [{"path": "draft", "message": str(exc)}],
@@ -485,6 +510,7 @@ def save(root: Path, name: str, base_revision: str, idempotency_key: str,
         result = drafts.checkpoint_config(
             Path(root), name, base_revision, idempotency_key, candidate,
             check_command=[sys.executable, "bin/harness", "lint"],
+            request_identity=request_identity,
         )
     except drafts.DraftError as exc:
         return {"valid": False, "errors": [{"path": "draft", "message": str(exc)}],

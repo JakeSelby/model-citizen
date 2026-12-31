@@ -128,11 +128,10 @@ def _runtime_texts(harness: Any, root: Path, config: Dict[str, Any]) -> Dict[str
     }
 
 
-def _rendering_sizes(harness: Any, root: Path,
-                     config: Dict[str, Any]) -> Dict[str, Dict[str, int]]:
-    rendered = _runtime_texts(harness, root, config)
+def _rendering_sizes(harness: Any,
+                     texts: Mapping[str, str]) -> Dict[str, Dict[str, int]]:
     return {runtime: {"lines": len(text.splitlines()), "tokens": harness.est_tokens(len(text))}
-            for runtime, text in rendered.items()}
+            for runtime, text in texts.items()}
 
 
 def _authored(harness: Any, root: Path, config: Dict[str, Any]) -> Dict[str, int]:
@@ -184,6 +183,27 @@ def _active(harness: Any, root: Path, config: Dict[str, Any], item: Mapping[str,
     return True
 
 
+def _codex_section(rendered: str, item: Mapping[str, str], source: str) -> str:
+    """This module's own section of the Codex aggregate, or empty when it is not there.
+
+    Claude Code links a rule or stance as its own file, so its projection is the source; Codex
+    reads one `AGENTS.md`, where `render_codex_agents` writes each module as a marker line, then
+    the module text with trailing whitespace stripped, then a blank line. The cut is made at the
+    module's own marker and text, never by a character window that could reach a neighbour.
+    """
+    if item["kind"] == "stances":
+        dimension, variant = item["name"].split("/", 1)
+        marker = re.escape("<!-- stance " + dimension + ": " + variant + " -->")
+    else:
+        marker = r"<!-- (?:[^\n/]+/)?" + re.escape(item["name"] + ".md") + " -->"
+    body = source.rstrip()
+    for match in re.finditer("^" + marker + "\n", rendered, re.MULTILINE):
+        end = match.end() + len(body)
+        if rendered[match.end():end] == body and rendered[end:end + 1] == "\n":
+            return body + "\n" if body else ""
+    return ""
+
+
 def evaluate(payload: Dict[str, Any]) -> Dict[str, Any]:
     root = Path(payload["root"])
     relative = str(payload["relative"])
@@ -191,12 +211,15 @@ def evaluate(payload: Dict[str, Any]) -> Dict[str, Any]:
     aliases = dict(payload.get("aliases") or {})
     aliases[str(root)] = "<draft>"
     harness = _harness(root)
-    rendered = _rendering_sizes(harness, root, config)
+    texts = _runtime_texts(harness, root, config)
+    rendered = _rendering_sizes(harness, texts)
     authored = _authored(harness, root, config)
     item = payload["item"]
     source = (root / relative).read_text(encoding="utf-8")
     active = _active(harness, root, config, item)
     named = {runtime: source if active else "" for runtime in ("claude-code", "codex")}
+    if active and item["kind"] in ("rules", "stances"):
+        named["codex"] = _sanitize(_codex_section(texts.get("codex", ""), item, source), aliases)
     diagnostics = _diagnostics(harness, root, relative, config, aliases) \
         if payload.get("diagnostics") else []
     return {
