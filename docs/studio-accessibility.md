@@ -50,6 +50,14 @@ defect for every rule the checker can report, and asserts that list against the 
 source, and the other plants a clipped ring, a static shadow, a covered control, a skipped control
 and a control that keeps `Tab`.
 
+Two platform-only checks outside the audit follow the same opt-in pattern as `STUDIO_E2E`. With
+`STUDIO_NETNS=1`, a Linux host that cannot run the target sync's network-namespace probe fails it
+instead of skipping; the `test` job in `ci.yml` sets it (`STUDIO_NETNS=1 python3 -m unittest
+test_studio_targets` from `tests/`). With `STUDIO_HELPER_BUILD=1`, the real presence helper build
+compiles and signs the helper, and fails on a host that is not macOS with the developer tools;
+without it the build is skipped everywhere. The macOS leg of `studio-qualification` runs it
+(`STUDIO_HELPER_BUILD=1 python3 -m unittest test_presence_helper.RealBuild` from `tests/`).
+
 ## Token contrast
 
 Measured from the tokens in `studio/src/styles.css`. In `studio/src/theme.ts` a Mantine palette

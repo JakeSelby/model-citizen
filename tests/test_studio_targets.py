@@ -175,6 +175,16 @@ except OSError:
                 (self.root / "scrubbed/profile/sync-network.txt").read_text(encoding="utf-8"),
                 "denied")
 
+    NETNS_OPT_IN_ENV = "STUDIO_NETNS"
+
+    def namespace_probe_could_not_run(self, reason):
+        # A host that never runs the probe would otherwise report a pass; CI sets the variable
+        # on a Linux runner so that host is a failure there.
+        message = "network namespace probe could not run (%s)" % reason
+        if os.environ.get(self.NETNS_OPT_IN_ENV) == "1":
+            self.fail("%s=1 and the %s" % (self.NETNS_OPT_IN_ENV, message))
+        self.skipTest("the %s; set %s=1 to fail instead" % (message, self.NETNS_OPT_IN_ENV))
+
     def test_linux_sync_uses_a_network_namespace_or_fails_closed(self):
         command = [sys.executable, "bin/harness", "sync"]
         with mock.patch.object(targets.platform, "system", return_value="Linux"), \
@@ -188,14 +198,15 @@ except OSError:
         if sys.platform.startswith("linux"):
             try:
                 prefix = targets._sync_command()[:-len(command)]
-            except targets.TargetError:
-                return
+            except targets.TargetError as error:
+                self.namespace_probe_could_not_run(str(error))
             # A host that cannot create the namespace refuses every sync (the build fails closed),
             # so only a host where the wrapper itself runs can show what happens inside it.
             capable = subprocess.run(prefix + [sys.executable, "-c", "raise SystemExit(7)"],
                                      capture_output=True, check=False)
             if capable.returncode != 7:
-                return
+                self.namespace_probe_could_not_run(
+                    "the wrapper exited %d: %s" % (capable.returncode, capable.stderr))
             probe = subprocess.run(prefix + [sys.executable, "-c", (
                 "import socket,sys; s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); "
                 "\ntry: s.sendto(b'x',('127.0.0.1',9))"

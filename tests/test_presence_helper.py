@@ -375,11 +375,20 @@ class Source(unittest.TestCase):
         self.assertEqual(kinds, [b"ic07", b"ic08", b"ic09"])
 
 
-@unittest.skipUnless(sys.platform == "darwin" and presence_helper.developer_tools(),
-                     "needs macOS with the developer tools")
+BUILD_OPT_IN_ENV = "STUDIO_HELPER_BUILD"
+
+
 class RealBuild(unittest.TestCase):
     """Compile and sign the helper for real, without ever asking: run with no reason, it prints
-    its usage."""
+    its usage. The build takes minutes, so it runs only with the opt-in set, as the macOS
+    qualification job does, and there a host that cannot build it fails rather than skips."""
+
+    def setUp(self):
+        if os.environ.get(BUILD_OPT_IN_ENV) != "1":
+            self.skipTest("set %s=1 to compile the helper for real" % BUILD_OPT_IN_ENV)
+        if not (sys.platform == "darwin" and presence_helper.developer_tools()):
+            self.fail("%s=1 and this host is not macOS with the developer tools"
+                      % BUILD_OPT_IN_ENV)
 
     def test_built_verified_tampered_and_rebuilt(self):
         directory = Path(tempfile.mkdtemp(prefix="presence-build-"))
