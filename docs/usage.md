@@ -794,8 +794,9 @@ the commands.
 bin/citizen usage --conflicts          # landing merge conflicts and intent overlaps per week
 ```
 
-A `worktree-guard` row is an edit in a repository's primary checkout that was warned on or denied; its
-`path` is relative to `checkout` ([worktree guard](runtime-controls.md#worktree-guard)).
+A `worktree-guard` row is an edit in a repository's primary checkout that was warned on or denied, or
+let through as `would-deny` in a headless `claude -p` run; its `path` is relative to `checkout`
+([worktree guard](runtime-controls.md#worktree-guard)).
 
 `bin/citizen decisions eval` replays the labelled rows of this file through a question pack and
 reports how closely the judgment tracked them, with a threshold fitted per decision point. What

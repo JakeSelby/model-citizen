@@ -232,7 +232,7 @@
     },
     "worktree-guard": {
       "claims": [
-        "Warns on a session's first edit in a repository's primary checkout and denies the next, unless the repository opts out or exempts the path."
+        "Warns on a session's first edit in a repository's primary checkout and denies the next, unless the repository opts out or exempts the path; a headless run is logged and not denied."
       ],
       "surface": [
         "hook-events"

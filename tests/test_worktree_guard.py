@@ -47,6 +47,8 @@ class Base(unittest.TestCase):
         self.home = self.root / "home"
         self.home.mkdir()
         isolate_home(self.home)
+        for name in ("CLAUDE_CODE_ENTRYPOINT", "HARNESS_WORKTREE_GUARD_HEADLESS"):
+            os.environ.pop(name, None)
         self.main = self.repository("repo")
         self.linked = self.root / "linked"
         git(self.main, "worktree", "add", "-q", "-b", "linked", str(self.linked))
@@ -136,6 +138,34 @@ class DefaultTests(Base):
     def test_a_session_without_an_id_only_warns(self):
         for _ in range(3):
             self.assertWarned(self.edit(self.main / "app.py", session=""))
+
+
+class HeadlessTests(Base):
+    def test_a_headless_run_is_never_denied_and_logs_would_deny(self):
+        os.environ["CLAUDE_CODE_ENTRYPOINT"] = "sdk-cli"
+        first = self.edit(self.main / "app.py")
+        self.assertWarned(first)
+        self.assertIn("citizen worktree create", first["systemMessage"]
+                      + first["hookSpecificOutput"]["additionalContext"])
+        for _ in range(2):
+            later = self.edit(self.main / "app.py")
+            self.assertWarned(later)
+            self.assertIn("let through", later["hookSpecificOutput"]["additionalContext"])
+        self.assertEqual([r["deterministic_answer"] for r in self.rows()],
+                         ["warn", "would-deny", "would-deny"])
+
+    def test_a_test_can_switch_enforcement_on(self):
+        os.environ["CLAUDE_CODE_ENTRYPOINT"] = "sdk-cli"
+        os.environ["HARNESS_WORKTREE_GUARD_HEADLESS"] = "enforce"
+        self.assertWarned(self.edit(self.main / "app.py"))
+        self.assertDenied(self.edit(self.main / "app.py"))
+        self.assertEqual(self.rows()[-1]["deterministic_answer"], "deny")
+
+    def test_an_interactive_run_is_still_denied(self):
+        os.environ["CLAUDE_CODE_ENTRYPOINT"] = "cli"
+        self.assertWarned(self.edit(self.main / "app.py"))
+        self.assertDenied(self.edit(self.main / "app.py"))
+        self.assertEqual(self.rows()[-1]["deterministic_answer"], "deny")
 
 
 class DeclarationTests(Base):

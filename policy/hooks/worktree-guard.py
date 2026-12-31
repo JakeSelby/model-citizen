@@ -18,6 +18,11 @@ the root `.agent-harness/`, where plans, handoffs and task files are written by 
 repository with no commit, which cannot have a worktree yet. The target is judged by its real path, so a link into a primary checkout is an edit to that checkout.
 Shell-mediated writes are not covered.
 
+**Headless.** A `claude -p` run (`CLAUDE_CODE_ENTRYPOINT=sdk-cli`), which is what a benchmark
+replay is, is logged and not guarded: where a later edit would be denied the row says `would-deny`
+and the edit goes through with a warning. `HARNESS_WORKTREE_GUARD_HEADLESS=enforce` turns the
+denial back on for a test that wants it.
+
 Silent, and never failing the edit, when git, the instructions or anything here cannot be read.
 
 Test: echo '{"tool_name":"Edit","session_id":"s","cwd":"'"$PWD"'","tool_input":{"file_path":"'"$PWD"'/README.md"}}' | python3 worktree-guard.py
@@ -39,6 +44,8 @@ ARTEFACTS = ".agent-harness/"
 # The session's counter lives in the intent ledger's per-checkout hit file, whose other keys are
 # repository-relative paths; no such path starts with a slash.
 COUNTER = "/" + POINT
+HEADLESS_ENTRY = "sdk-cli"
+HEADLESS_VARIABLE = "HARNESS_WORKTREE_GUARD_HEADLESS"
 
 
 def load(name, path):
@@ -46,6 +53,12 @@ def load(name, path):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def headless(env):
+    """Whether a denial is held back: a `claude -p` run nobody opted in."""
+    return (env.get("CLAUDE_CODE_ENTRYPOINT") == HEADLESS_ENTRY
+            and env.get(HEADLESS_VARIABLE) != "enforce")
 
 
 def target(event):
@@ -101,6 +114,8 @@ def judge(event, intents, gate, env=None):
     session = str(event.get("session_id") or "")
     count = intents.hit(session, str(root), COUNTER, env) if session else 1
     answer = intents.answer_for(count, "deny")
+    if answer == "deny" and headless(os.environ if env is None else env):
+        answer = "would-deny"
     intents.log(POINT, answer, str(event.get("tool_name")) + " " + rel, session,
                 os.environ.get("HARNESS_RUNTIME", ""), {"path": rel, "checkout": str(root)})
     what = "`" + rel + "` is in the primary checkout of " + str(root) + ", not a worktree"
@@ -114,6 +129,11 @@ def judge(event, intents, gate, env=None):
             "permissionDecisionReason": "worktree-guard: " + what + ", and this session was "
             "already warned about it. Do not write it here: run " + how + " and make the edit in "
             "the worktree it prints." + opt_out}}
+    if answer == "would-deny":
+        return {"hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "additionalContext": "worktree-guard warning: " + what + ". This headless run was "
+            "already warned about it; the edit was let through."}}
     return {"systemMessage": "worktree-guard: " + what + "." + opt_out,
             "hookSpecificOutput": {
                 "hookEventName": "PreToolUse",

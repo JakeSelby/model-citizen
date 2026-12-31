@@ -261,8 +261,9 @@ hooks.worktree-guard off` switches the hook off for you in every repository.
   redirect or `sed -i` in the primary checkout passes it.
 - **It fails open.** When git, the instructions file or the hook itself cannot be read, the edit
   goes ahead with no decision.
-- **A disposable clone is a primary checkout too**, so an automated run that edits one needs the
-  hook off or the repository opted out.
+- **Headless runs are logged, not guarded.** In a `claude -p` run, which is what a benchmark replay
+  is, an edit that would be denied goes through with a warning and a `would-deny` row.
+  `HARNESS_WORKTREE_GUARD_HEADLESS=enforce` turns the denial back on, for tests.
 - **Codex is not covered**, because it raises no event before a file edit.
 
 ## What each hook logs
@@ -293,7 +294,8 @@ answer and the fields below are what each point adds, and what its evaluation re
 - **`stop-gate`**: `blocked`, `released` or `skipped`, with the gate's result as an outcome row
   and, when `telemetry.completion_claim` is on, the claim.
 - **`intent-overlap`**: `warn` or `deny` on an edit to a path a live sibling claims.
-- **`worktree-guard`**: `warn` or `deny` on an edit in a primary checkout, with `path` and `checkout`.
+- **`worktree-guard`**: `warn` or `deny` on an edit in a primary checkout, or `would-deny` in a
+  headless run, with `path` and `checkout`.
 - **`neutralize-tool-output`**: every match: `warn`, or `excluded` for output read from the
   harness's own files, with `tool` and `patterns`. The input is the tool's name.
 - **`validate-plan-card`**: `pass` or `fail` per plan file, with `problems`, `card_lines` and

@@ -699,7 +699,7 @@
     {
       "layer": "hook",
       "what": "worktree-guard",
-      "reason": "guards a developer's shared checkout; a replay's workspace is a throwaway primary clone, where it would deny the task's own edits, so it is not a layer to score"
+      "reason": "guards a developer's shared checkout; a replay is a headless run, which it logs and does not guard, so it is not a layer to score"
     }
   ]
 }
