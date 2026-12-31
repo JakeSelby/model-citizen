@@ -65,26 +65,133 @@ def _guarded_name(node: ast.Call):
     return ast.dump(node.args[1]) if len(node.args) > 1 else None
 
 
-def _registered_ahead(node: ast.Call) -> bool:
-    """A ``register_draft_cleanup(..., missing_ok=True)``: safe to register before the create,
-    so a create that writes the branch and then fails is still discarded."""
-    return node.func.attr == "register_draft_cleanup" and any(
-        keyword.arg == "missing_ok" and isinstance(keyword.value, ast.Constant)
-        and keyword.value.value is True for keyword in node.keywords)
+def _missing_ok(node: ast.Call, deferred: bool = False) -> bool:
+    """Whether ``node`` passes ``missing_ok=True``, or, when the call is ``deferred`` to cleanup
+    time, any ``missing_ok`` that is not the constant ``False``."""
+    for keyword in node.keywords:
+        if keyword.arg == "missing_ok":
+            constant = isinstance(keyword.value, ast.Constant)
+            return keyword.value.value is True if constant else deferred
+    return False
+
+
+def _registered_ahead(node: ast.Call, parents) -> bool:
+    """A guard safe to register before the create, so a create that writes the branch and then
+    fails is still discarded: ``register_draft_cleanup(..., missing_ok=True)``, or a
+    ``discard_draft`` that is the whole body of a lambda handed to ``addCleanup`` or
+    ``addClassCleanup``, whose ``missing_ok`` is read when the cleanup runs."""
+    if node.func.attr == "register_draft_cleanup":
+        return _missing_ok(node)
+    lambda_ = parents.get(id(node))
+    registration = parents.get(id(lambda_))
+    return (isinstance(lambda_, ast.Lambda) and lambda_.body is node
+            and isinstance(registration, ast.Call) and lambda_ in registration.args
+            and isinstance(registration.func, ast.Attribute)
+            and registration.func.attr in ("addCleanup", "addClassCleanup")
+            and _missing_ok(node, deferred=True))
+
+
+def _cli_create(node: ast.AST):
+    """The created name of the real CLI's ``draft create`` argument list, of a test home's
+    ``cli("draft", "create", name)`` or of a ``cli(["draft", "create", name])``, else ``None``.
+    Every ``cli`` helper of that shape runs the checkout's CLI in the shared repository."""
+    if _is_shared_create(node):
+        return _created_name(node)
+    if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "cli"):
+        return None
+    if node.args and isinstance(node.args[0], ast.List):
+        elements = node.args[0].elts
+        return elements[2] if _words(elements[:2]) == ["draft", "create"] and len(elements) > 2 \
+            else None
+    return _created_name(node)
+
+
+def _is_shared_cli_create(node: ast.AST) -> bool:
+    return _is_shared_create(node) or _cli_create(node) is not None
+
+
+def _can_fail(node: ast.AST) -> bool:
+    """A statement or call that fails a test in its normal course: an assertion, ``fail``,
+    ``skipTest`` or ``raise``."""
+    if isinstance(node, (ast.Assert, ast.Raise)):
+        return True
+    return (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and (node.func.attr.startswith("assert") or node.func.attr in ("fail", "skipTest")))
+
+
+def _start(node: ast.AST):
+    return node.lineno, node.col_offset
+
+
+def _end(node: ast.AST):
+    return node.end_lineno, node.end_col_offset
+
+
+def _within(inner: ast.AST, outer: ast.AST) -> bool:
+    return _start(outer) <= _start(inner) and _end(inner) <= _end(outer)
+
+
+def _skippable(create: ast.AST, guard: ast.AST, failing) -> bool:
+    """Whether something that can fail runs after the create finishes and before the guard:
+    anything ending after the create (an assertion wrapping it included) and starting before
+    the guard, unless it wraps the guard too."""
+    return any(_end(node) > _end(create) and _start(node) < _start(guard)
+               and not _within(guard, node) for node in failing)
+
+
+def _in_finally_of_its_try(create: ast.AST, guard: ast.AST, tries) -> bool:
+    """The create sits in a ``try`` body and the guard in that same ``try``'s ``finally``."""
+    return any(any(_within(create, statement) for statement in node.body)
+               and any(_within(guard, statement) for statement in node.finalbody)
+               for node in tries)
+
+
+def _discarding_containers(tree: ast.AST) -> set:
+    """Each ``X`` a ``finally`` drains with ``for name in X:`` around a ``draft_support`` guard
+    of ``name`` passing ``missing_ok=True``, as source text: a name appended to ``X`` before
+    its create is discarded even when the create fails."""
+    containers = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Try):
+            continue
+        for statement in node.finalbody:
+            for loop in ast.walk(statement):
+                if not (isinstance(loop, ast.For) and isinstance(loop.target, ast.Name)):
+                    continue
+                if any(_is_guard(call) and len(call.args) > 1
+                       and isinstance(call.args[1], ast.Name)
+                       and call.args[1].id == loop.target.id and _missing_ok(call)
+                       for inner in loop.body for call in ast.walk(inner)):
+                    containers.add(ast.dump(loop.iter))
+    return containers
+
+
+def _tracked_ahead(create: ast.AST, name: str, own, containers) -> bool:
+    """A ``X.append(<name>)`` before the create, ``X`` one of the draining ``containers``."""
+    return any(isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+               and node.func.attr == "append" and ast.dump(node.func.value) in containers
+               and len(node.args) == 1 and ast.dump(node.args[0]) == name
+               and _start(node) < _start(create) for node in own)
 
 
 def unguarded_creates(source: str, filename: str = "<source>") -> List[str]:
     """Each shared-repository ``draft create`` whose function registers no guard for its draft.
 
-    Every create needs its own ``draft_support`` guard naming the same draft, after it in the
-    same function, or registered before it with ``missing_ok=True``; so a second create beside
-    a guarded one, or one whose guard names another draft, is still reported.
+    Every create needs its own ``draft_support`` guard naming the same draft, in the same
+    function, that nothing can skip: one registered ahead (``_registered_ahead``), one after it
+    with nothing that can fail in between (``_can_fail``), or one in the ``finally`` of the
+    ``try`` holding the create. A name appended before its create to a container a ``finally``
+    discards is guarded too. A second create beside a guarded one, or one whose guard names
+    another draft, is still reported.
     """
     found = []
     with warnings.catch_warnings():
         # Another test file's invalid escape sequence is not this scan's concern.
         warnings.simplefilter("ignore", SyntaxWarning)
         tree = ast.parse(source, filename)
+    parents = {id(child): node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+    containers = _discarding_containers(tree)
     for function in ast.walk(tree):
         if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
@@ -93,19 +200,24 @@ def unguarded_creates(source: str, filename: str = "<source>") -> List[str]:
                   and isinstance(inner, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
                   for node in ast.walk(inner)}
         own = [node for node in ast.walk(function) if id(node) not in nested]
-        creates = sorted((node.lineno, _created_name(node)) for node in own
-                         if _is_shared_create(node))
-        guards = sorted(((node.lineno, _guarded_name(node), _registered_ahead(node))
-                         for node in own if _is_guard(node)), key=lambda guard: guard[0])
-        for line, name in creates:
+        failing = [node for node in own if _can_fail(node)]
+        tries = [node for node in own if isinstance(node, ast.Try)]
+        creates = sorted((node for node in own if _is_shared_cli_create(node)), key=_start)
+        guards = sorted((node for node in own if _is_guard(node)), key=_start)
+        for create in creates:
+            name = _cli_create(create)
             name = ast.dump(name) if name is not None else None
-            mine = [guard for guard in guards if name is not None and guard[1] == name]
-            later = [guard for guard in mine if guard[0] > line]
-            ahead = [guard for guard in mine if guard[0] < line and guard[2]]
+            mine = [guard for guard in guards
+                    if name is not None and _guarded_name(guard) == name]
+            later = [guard for guard in mine if _start(guard) > _end(create)
+                     and (_in_finally_of_its_try(create, guard, tries)
+                          or not _skippable(create, guard, failing))]
+            ahead = [guard for guard in mine if _end(guard) < _start(create)
+                     and _registered_ahead(guard, parents)]
             if later or ahead:
                 guards.remove((later or ahead)[0])
-            else:
-                found.append(f"{filename}:{line}")
+            elif name is None or not _tracked_ahead(create, name, own, containers):
+                found.append(f"{filename}:{create.lineno}")
     return found
 
 
@@ -194,10 +306,6 @@ def _bound(target: ast.AST) -> List[ast.AST]:
 
 
 COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
-
-
-def _within(node: ast.AST, tree: ast.AST) -> bool:
-    return any(child is node for child in ast.walk(tree))
 
 
 def _assigned(scope: ast.AST, matches, use: ast.AST = None) -> List[ast.AST]:
@@ -534,6 +642,118 @@ class GuardScanTests(unittest.TestCase):
             "    draft_support.register_draft_cleanup(self, one, env)\n"
             "    run([sys.executable, CLI, 'draft', 'create', two])\n"
             "    draft_support.discard_draft(self, two, env)\n"
+        )
+        self.assertEqual(unguarded_creates(source), [])
+
+    def test_scan_rejects_a_later_guard_that_a_failure_can_skip(self):
+        source = (
+            "def test_a(self):\n"
+            "    created = run([sys.executable, CLI, 'draft', 'create', one])\n"
+            "    self.assertEqual(created.returncode, 0)\n"
+            "    draft_support.register_draft_cleanup(self, one, env)\n"
+            "def test_b(self):\n"
+            "    created = run([sys.executable, CLI, 'draft', 'create', two])\n"
+            "    if created.returncode:\n"
+            "        raise AssertionError(created.stderr)\n"
+            "    draft_support.register_draft_cleanup(self, two, env)\n"
+            "def test_c(self):\n"
+            "    self.assertEqual(run([sys.executable, CLI, 'draft', 'create', three]).returncode, 0)\n"
+            "    draft_support.register_draft_cleanup(self, three, env)\n"
+            "def test_d(self):\n"
+            "    run([sys.executable, CLI, 'draft', 'create', four])\n"
+            "    assert four\n"
+            "    draft_support.discard_draft(self, four, env)\n"
+        )
+        self.assertEqual(unguarded_creates(source),
+                         ["<source>:2", "<source>:6", "<source>:11", "<source>:14"])
+
+    def test_scan_sees_a_test_home_cli_create(self):
+        source = (
+            "def test_a(self):\n"
+            "    home.cli('draft', 'create', name, '--json')\n"
+            "def test_b(cls):\n"
+            "    cls.cli(['draft', 'create', cls.draft])\n"
+            "def test_c(self):\n"
+            "    draft_support.register_draft_cleanup(self, name, env, missing_ok=True)\n"
+            "    home.cli('draft', 'create', name, '--json')\n"
+        )
+        self.assertEqual(unguarded_creates(source), ["<source>:2", "<source>:4"])
+
+    def test_scan_accepts_a_guard_in_the_finally_of_the_creates_try(self):
+        source = (
+            "def test_a(self):\n"
+            "    try:\n"
+            "        created = home.cli('draft', 'create', one, '--json')\n"
+            "        self.assertEqual(created.returncode, 0)\n"
+            "    finally:\n"
+            "        draft_support.discard_draft(self, one, env, missing_ok=True)\n"
+            "def test_b(self):\n"
+            "    created = home.cli('draft', 'create', two, '--json')\n"
+            "    self.assertEqual(created.returncode, 0)\n"
+            "    try:\n"
+            "        pass\n"
+            "    finally:\n"
+            "        draft_support.discard_draft(self, two, env)\n"
+        )
+        self.assertEqual(unguarded_creates(source), ["<source>:8"])
+
+    def test_scan_accepts_a_guard_registered_ahead_with_missing_ok(self):
+        source = (
+            "def test_a(self):\n"
+            "    draft_support.register_draft_cleanup(self, one, env, missing_ok=True)\n"
+            "    created = run([sys.executable, CLI, 'draft', 'create', one])\n"
+            "    self.assertEqual(created.returncode, 0)\n"
+            "    draft_support.register_draft_cleanup(self, two, env, missing_ok=True)\n"
+            "    home.cli('draft', 'create', two, '--json')\n"
+            "    self.fail('stop')\n"
+        )
+        self.assertEqual(unguarded_creates(source), [])
+
+    def test_scan_accepts_a_name_tracked_before_create_in_a_drained_container(self):
+        source = (
+            "def home(self):\n"
+            "    self.drafts = []\n"
+            "    try:\n"
+            "        yield\n"
+            "    finally:\n"
+            "        for name in self.drafts:\n"
+            "            draft_support.discard_draft(self, name, env, missing_ok=True)\n"
+            "def draft(self, home, name):\n"
+            "    self.drafts.append(name)\n"
+            "    created = home.cli('draft', 'create', name, '--json')\n"
+            "    self.assertEqual(created.returncode, 0)\n"
+            "def late(self, home, name):\n"
+            "    created = home.cli('draft', 'create', name, '--json')\n"
+            "    self.drafts.append(name)\n"
+            "def other(self, home, name):\n"
+            "    self.others.append(name)\n"
+            "    home.cli('draft', 'create', name, '--json')\n"
+        )
+        self.assertEqual(unguarded_creates(source), ["<source>:13", "<source>:17"])
+
+    def test_scan_accepts_a_deferred_class_cleanup_registered_ahead(self):
+        source = (
+            "def setUpClass(cls):\n"
+            "    cls.addClassCleanup(lambda: draft_support.discard_draft(\n"
+            "        unittest.TestCase(), cls.one, cls.env, missing_ok=not cls.created))\n"
+            "    cls.addClassCleanup(lambda: draft_support.discard_draft(\n"
+            "        unittest.TestCase(), cls.two, cls.env, missing_ok=False))\n"
+            "    cls.addClassCleanup(lambda: draft_support.discard_draft(\n"
+            "        unittest.TestCase(), cls.three, cls.env))\n"
+            "    cls.cli(['draft', 'create', cls.one])\n"
+            "    cls.cli(['draft', 'create', cls.two])\n"
+            "    cls.cli(['draft', 'create', cls.three])\n"
+        )
+        self.assertEqual(unguarded_creates(source), ["<source>:9", "<source>:10"])
+
+    def test_scan_skips_creates_in_a_throwaway_repository(self):
+        # A clone's or a temporary repository's helpers (``cli_json``, ``run_cli``, the CLI's
+        # ``main``) create drafts the shared repository never sees.
+        source = (
+            "def test_a(self):\n"
+            "    self.cli_json('draft', 'create', DRAFT, timeout=60)\n"
+            "    self.run_cli('draft', 'create', 'held', '--json')\n"
+            "    harness.main(['draft', 'create', 'cli', '--json'])\n"
         )
         self.assertEqual(unguarded_creates(source), [])
 

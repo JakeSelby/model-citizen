@@ -10204,6 +10204,19 @@
       "parent_github_number": null,
       "lifecycle": "active",
       "provenance": "authored"
+    },
+    {
+      "bmad_id": "AH-C117",
+      "github_number": 1387,
+      "github_url": "https://github.com/JakeSelby/model-citizen/issues/1387",
+      "title": "The draft-cleanup scan sees skipped guards and CLI creates",
+      "type": "chore",
+      "native_type": "Task",
+      "artifact_path": "_bmad-output/implementation-artifacts/AH-C117.md",
+      "parent_bmad_id": null,
+      "parent_github_number": null,
+      "lifecycle": "active",
+      "provenance": "authored"
     }
   ]
 }

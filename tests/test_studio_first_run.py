@@ -615,7 +615,7 @@ class ClearPartialWorktreeListTests(unittest.TestCase):
         return done
 
     def _leftover(self, folder, lock=False):
-        name = "first-run-" + uuid.uuid4().hex[:10]
+        name = draft_support.draft_name("first-run-")
         path = self.root / folder
         self._git("worktree", "add", "-q", "-b", "draft/" + name, str(path), "HEAD")
         if lock:

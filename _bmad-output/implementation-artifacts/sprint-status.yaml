@@ -690,6 +690,7 @@ development_status:
   ah-c114-record-fleet-orchestration-as-the-delivery-after: ready-for-dev
   ah-c115-reword-field-scan-7-now-that-fleet-orchestration: ready-for-dev
   ah-c116-land-the-citizen-studio-on-main-for-v0-16-0: ready-for-dev
+  ah-c117-the-draft-cleanup-scan-sees-skipped-guards-and: ready-for-dev
   ah-c118-the-isolation-guard-reports-a-background-touch: ready-for-dev
   ah-c121-platform-only-tests-must-run-somewhere: ready-for-dev
   ah-c122-timing-tests-hold-on-a-loaded-machine: ready-for-dev

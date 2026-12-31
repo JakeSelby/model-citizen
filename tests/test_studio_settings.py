@@ -7,7 +7,6 @@ import importlib.util
 import copy
 import json
 import os
-import subprocess
 import sys
 import tempfile
 import threading
@@ -576,11 +575,8 @@ class SettingsSaveReplayTests(unittest.TestCase):
                 "HARNESS_HOME": str(home),
                 "HARNESS_WORKTREE_ROOT": str(Path(temporary) / "worktrees"),
             })
-            created = subprocess.run(
-                [sys.executable, str(ROOT / "bin" / "harness"), "draft", "create", name,
-                 "--json"],
-                cwd=ROOT, env=environment, capture_output=True, text=True, timeout=30,
-            )
+            created = draft_support.create_draft(self, name, environment, timeout=30,
+                                                 missing_ok=True)
             self.assertEqual(created.returncode, 0, created.stderr or created.stdout)
             try:
                 revision = json.loads(created.stdout)["revision"]
