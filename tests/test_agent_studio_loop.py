@@ -474,10 +474,9 @@ class HeadlessLoopTests(StudioSecurityFixture):
         for side, home in (("agent", agent), ("studio", studio)):
             draft = draft_support.draft_name("loop-%s-" % side)
             names[side] = draft
-            code, created = home.cli("draft", "create", draft, "--json")
-            self.assertEqual(code, 0, created)
-            draft_support.register_draft_cleanup(self, draft, home.env)
-            names[side + "-revision"] = created["revision"]
+            created = draft_support.create_draft(self, draft, home.env, timeout=600)
+            self.assertEqual(created.returncode, 0, created.stderr or created.stdout)
+            names[side + "-revision"] = json.loads(created.stdout)["revision"]
         changes = {"rules." + SWITCHED: "off"}
         changes_file = self.home.parent / "changes.json"
         changes_file.write_text(json.dumps(changes), encoding="utf-8")

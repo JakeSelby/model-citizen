@@ -23,6 +23,7 @@ from harness_core.studio import apply as draft_apply  # noqa: E402
 from harness_core.studio import rollback as draft_rollback  # noqa: E402
 
 import draft_support  # noqa: E402
+import presence_support  # noqa: E402
 from test_studio_draft_apply import Home, _rule  # noqa: E402
 
 SWITCHED = "cache-hygiene"
@@ -63,6 +64,9 @@ class RollbackTests(unittest.TestCase):
     def home(self):
         with tempfile.TemporaryDirectory() as temporary:
             home = Home(temporary, "home", self.initial)
+            # `home.cli` writes its launcher into the home on first use; have it there before any
+            # test takes a snapshot to compare against.
+            presence_support.present_cli(directory=home.path)
             self.drafts = []
             try:
                 with mock.patch.dict(os.environ, home.env, clear=True):
@@ -81,10 +85,9 @@ class RollbackTests(unittest.TestCase):
 
     def draft(self, home, prefix):
         name = draft_support.draft_name(prefix + "-")
-        # Tracked before create: a create that fails can still leave a branch or worktree.
-        self.drafts.append(name)
-        created = home.cli("draft", "create", name, "--json", timeout=60)
+        created = draft_support.create_draft(self, name, home.env, timeout=60, missing_ok=True)
         self.assertEqual(created.returncode, 0, created.stderr or created.stdout)
+        self.drafts.append(name)
         return name, json.loads(created.stdout)["revision"]
 
     def add_rule(self, name, revision, rule="greeting"):

@@ -291,11 +291,8 @@ class HttpBoundaryTests(StudioSecurityFixture):
         config["primitive_roots"] = [str(REPO / "developer-primitives")]
         config_path.write_text(json.dumps(config), encoding="utf-8")
         name = draft_support.draft_name("security-module-route-")
-        created = subprocess.run(
-            [sys.executable, str(CLI), "draft", "create", name, "--json"],
-            env=self.env, capture_output=True, text=True, timeout=30, check=True,
-        )
-        draft_support.register_draft_cleanup(self, name, self.env)
+        created = draft_support.create_draft(self, name, self.env, timeout=30)
+        created.check_returncode()
         initial = json.loads(created.stdout)
         drafts.checkpoint(
             REPO, name, initial["revision"], "route-module",

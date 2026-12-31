@@ -46,8 +46,8 @@ class ModuleEditorFixtureIdentityTests(unittest.TestCase):
         with mock.patch.dict("os.environ", outer, clear=True), \
                 mock.patch.object(module_editor.browser_support.StudioBrowserTests, "setUp",
                                   browser_setup), \
-                mock.patch.object(module_editor.subprocess, "run", return_value=created), \
-                mock.patch.object(module_editor.draft_support, "register_draft_cleanup"), \
+                mock.patch.object(module_editor.draft_support, "create_draft",
+                                  return_value=created), \
                 mock.patch.object(module_editor.drafts, "checkpoint", side_effect=checkpoint):
             case.setUp()
             self.assertEqual(observed, IDENTITY)

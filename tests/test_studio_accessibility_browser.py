@@ -196,6 +196,22 @@ SETTLED = ("(() => { const busy = document.querySelector('[aria-busy=true], .man
            " globalThis.__a11yText = text;"
            " const heading = document.querySelector('main h1');"
            " return !busy && heading !== null && !heading.dataset.a11yStale && stable; })()")
+# Counts the page's reads in flight. SETTLED cannot see one that refreshes data already on the page,
+# and its answer can still enable or disable a control: the draft picker lists the drafts of the
+# shared repository, which other test processes add and discard.
+TRACK_READS = """
+(() => {
+  const original = globalThis.fetch.bind(globalThis);
+  globalThis.__a11yReads = 0;
+  globalThis.fetch = (...request) => {
+    globalThis.__a11yReads += 1;
+    return original(...request).finally(() => { globalThis.__a11yReads -= 1; });
+  };
+})();
+"""
+# No read in flight on two polls running, so a read that starts another is waited out too.
+QUIET = ("(() => { const quiet = globalThis.__a11yReads === 0; const held = quiet && globalThis.__a11yQuiet;"
+         " globalThis.__a11yQuiet = quiet; return held; })()")
 # Before a route change: the old page's heading is marked and the remembered text dropped, so a
 # poll that still sees the previous page cannot read as settled.
 LEAVE = ("(() => { globalThis.__a11yText = null;"
@@ -319,6 +335,8 @@ class StudioAccessibilityBrowserTests(unittest.TestCase):
         config_path = self.home / ".config" / "agent-harness" / "config.json"
         config_path.parent.mkdir(parents=True)
         config_path.write_bytes((browser_support.REPO / "config.example.json").read_bytes())
+        self.devtools.call("Page.enable")
+        self.devtools.call("Page.addScriptToEvaluateOnNewDocument", {"source": TRACK_READS})
 
     # Driving.
     def _open(self, width: int, scheme: str) -> None:
@@ -443,6 +461,12 @@ class StudioAccessibilityBrowserTests(unittest.TestCase):
                        ".some(tab => tab.textContent.startsWith('Settings'))",
                        "%s did not open its Settings tab" % route)
 
+    def _wait_for_reads(self, label: str) -> None:
+        """Wait until every read the page started has been answered and rendered."""
+        self.devtools.evaluate("globalThis.__a11yQuiet = false")
+        self._wait(QUIET, "%s still had a read in flight" % label, seconds=60.0)
+        self._wait(SETTLED, "%s did not settle after its reads" % label, seconds=30.0)
+
     def _audit(self) -> Dict[str, Any]:
         return json.loads(self.devtools.evaluate(CHECKS))
 
@@ -455,6 +479,8 @@ class StudioAccessibilityBrowserTests(unittest.TestCase):
     def _tab_walk(self, route: str) -> List[str]:
         """Walk ``Tab`` from the skip link to the end of the page; return what a keyboard user would hit."""
         failures: List[str] = []
+        # A read answered during the walk can disable a control already marked as expected.
+        self._wait_for_reads(route)
         focusable = self.devtools.evaluate(MARK_EXPECTED)
         self.devtools.evaluate(
             "document.activeElement && document.activeElement.blur(); window.scrollTo(0, 0);"
@@ -823,11 +849,9 @@ class StudioAccessibilityBrowserTests(unittest.TestCase):
         draft = draft_support.draft_name("a11y-browser-")
         # The suite's isolation sets HARNESS_QUIET, which silences --json; this call reads it.
         loud = {key: value for key, value in self.env.items() if key != "HARNESS_QUIET"}
-        created = subprocess.run(
-            [sys.executable, str(CLI), "draft", "create", draft, "--json"],
-            env=loud, capture_output=True, text=True, timeout=30)
+        created = draft_support.create_draft(self, draft, loud, timeout=30,
+                                             stop=self._stop_studio)
         self.assertEqual(created.returncode, 0, created.stderr or created.stdout)
-        draft_support.register_draft_cleanup(self, draft, self.env, stop=self._stop_studio)
         described = json.loads(created.stdout)
         revision = described.get("revision") or described.get("draft", {}).get("revision")
         self.assertTrue(revision, created.stdout)
@@ -843,6 +867,8 @@ class StudioAccessibilityBrowserTests(unittest.TestCase):
                 self._wait(SETTLED, "the loaded draft did not settle", seconds=30.0)
                 label = "draft @%dpx %s" % (width, scheme)
                 self._audit_into(failures, label + " loaded")
+                # The review starts with a real session read, which queues behind the page's own.
+                self._wait_for_reads(label + " loaded")
                 self._click("Review draft")
                 self._wait("__has('Review complete. Nothing has been applied.')", "the apply review fixture did not render")
                 self._audit_into(failures, label + " reviewed")

@@ -15,6 +15,21 @@ from harness_core.studio import drafts
 
 CLI = browser_support.CLI
 
+# The page's configure requests to Studio and whether each was answered, autosaves apart from reads.
+REQUEST_LOG = """
+            globalThis.__reads = [];
+            globalThis.__autosaves = [];
+            const sendRequest = globalThis.fetch.bind(globalThis);
+            globalThis.fetch = async (input, init) => {
+              const url = typeof input === 'string' ? input : input.url;
+              if (!url.includes('/api/configure/')) return sendRequest(input, init);
+              const request = { url, answered: false };
+              const autosave = url.endsWith('/configure/preview') || url.endsWith('/configure/save');
+              (autosave ? globalThis.__autosaves : globalThis.__reads).push(request);
+              try { return await sendRequest(input, init); } finally { request.answered = true; }
+            };
+"""
+
 
 class ConfigureBrowserTests(browser_support.DraftLoading, unittest.TestCase):
     _bootstrap = browser_support.StudioBrowserTests._bootstrap
@@ -30,12 +45,9 @@ class ConfigureBrowserTests(browser_support.DraftLoading, unittest.TestCase):
         config_path.parent.mkdir(parents=True)
         config_path.write_bytes((browser_support.REPO / "config.example.json").read_bytes())
         self.draft = draft_support.draft_name("configure-browser-")
-        created = subprocess.run(
-            [sys.executable, str(CLI), "draft", "create", self.draft, "--json"],
-            env=self.env, capture_output=True, text=True, timeout=10,
-        )
+        created = draft_support.create_draft(self, self.draft, self.env, timeout=10,
+                                             stop=self._stop_studio)
         self.assertEqual(created.returncode, 0, created.stderr or created.stdout)
-        draft_support.register_draft_cleanup(self, self.draft, self.env, stop=self._stop_studio)
 
     def _wait(self, expression: str, message: str, attempts: int = 400):
         for _ in range(attempts):
@@ -81,8 +93,25 @@ class ConfigureBrowserTests(browser_support.DraftLoading, unittest.TestCase):
             "draft configuration did not load",
         )
 
+    def _wait_for_panel_reads(self, sent: int) -> None:
+        """Wait until the draft's panels have read it, one wait for each answer.
+
+        Studio answers draft requests one at a time. Loading a draft, and each checkpoint, makes
+        every panel read it again, and an autosave sent meanwhile queues behind those reads.
+        `sent` is the number of reads the page had sent before the panels could start.
+        """
+        self._wait("__reads.length > %d" % sent, "the draft's panels did not start reading it")
+        while True:
+            answered = self.devtools.evaluate(
+                "__reads.every(r => r.answered) ? null : __reads.filter(r => r.answered).length"
+            )
+            if answered is None:
+                return
+            self._wait("__reads.filter(r => r.answered).length > %d" % answered,
+                       "a draft panel's read was not answered")
+
     def test_configure_debounces_and_retains_an_edit_during_inflight_save(self):
-        self._open_configure("""
+        self._open_configure(REQUEST_LOG + """
             globalThis.__releaseFirstSave = null;
             const originalFetch = globalThis.fetch.bind(globalThis);
             globalThis.fetch = async (input, init = {}) => {
@@ -100,6 +129,7 @@ class ConfigureBrowserTests(browser_support.DraftLoading, unittest.TestCase):
             };
         """)
         self._load_draft(self.draft)
+        self._wait_for_panel_reads(sent=2)  # the schema and the draft itself
 
         self.devtools.evaluate(
             "globalThis.__firstEdit = performance.now(); __setLabelValue('Name', 'First edit')"
@@ -120,7 +150,10 @@ class ConfigureBrowserTests(browser_support.DraftLoading, unittest.TestCase):
             self.devtools.evaluate("__settingsCalls.filter(call => call.kind === 'preview').length"),
             1,
         )
+        sent = self.devtools.evaluate("__reads.length")
         self.devtools.evaluate("__releaseFirstSave()")
+        self._wait("__autosaves.some(r => r.url.endsWith('/save') && r.answered)", "first save was not answered")
+        self._wait_for_panel_reads(sent)
         self._wait(
             "__settingsCalls.filter(call => call.kind === 'save').length === 2",
             "queued edit did not start a second save",
@@ -144,7 +177,7 @@ class ConfigureBrowserTests(browser_support.DraftLoading, unittest.TestCase):
         )
 
     def test_failed_save_keeps_loaded_identity_and_allows_explicit_retry(self):
-        self._open_configure("""
+        self._open_configure(REQUEST_LOG + """
             globalThis.__releaseFailedSave = null;
             const originalFetch = globalThis.fetch.bind(globalThis);
             globalThis.fetch = async (input, init = {}) => {
@@ -167,6 +200,7 @@ class ConfigureBrowserTests(browser_support.DraftLoading, unittest.TestCase):
             };
         """)
         self._load_draft("  " + self.draft + "  ")
+        self._wait_for_panel_reads(sent=2)  # the schema and the draft itself
         self.devtools.evaluate("__setLabelValue('Draft name', 'another-draft')")
         self.devtools.evaluate("__setLabelValue('Name', 'Retained after failure')")
         self._wait(
@@ -216,7 +250,7 @@ class ConfigureBrowserTests(browser_support.DraftLoading, unittest.TestCase):
         config.setdefault("telemetry", {})["headers_env"] = False
         config_path.write_text(json.dumps(config, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
-        self._open_configure("""
+        self._open_configure(REQUEST_LOG + """
             const originalFetch = globalThis.fetch.bind(globalThis);
             globalThis.fetch = async (input, init = {}) => {
               const url = typeof input === 'string' ? input : input.url;
@@ -243,6 +277,7 @@ class ConfigureBrowserTests(browser_support.DraftLoading, unittest.TestCase):
                 "[...document.querySelectorAll('input')].find(i => i.placeholder === 'Malformed stored reference').placeholder"
             ),
         )
+        self._wait_for_panel_reads(sent=2)  # the schema and the draft itself
         self.devtools.evaluate(
             "[...document.querySelectorAll('button')].find(b => b.textContent === 'Clear malformed reference').click()"
         )

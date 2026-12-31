@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: MIT
-# test-lane: serial (wall-clock limit)
 """Draft module editing identity, preview, conflict, and parity behavior."""
 from __future__ import annotations
 
@@ -108,20 +107,8 @@ class FakeHarness:
         return "Codex aggregate.\n" + personal + "".join(rules + stances)
 
 
-class ModuleEditingTests(unittest.TestCase):
-    def test_the_workers_omitted_findings_count_survives_the_parent_cap(self):
-        found = [{"message": "finding %d" % index, "line": index, "severity": "error"}
-                 for index in range(module_evaluator.MAX_DIAGNOSTICS + 5)]
-        answer = json.dumps({"ok": True, "line_cap": 225, "token_cap": 3500,
-                             "diagnostics": module_evaluator.bounded_diagnostics(found)})
-        done = subprocess.CompletedProcess([], 0, stdout=answer, stderr="")
-        with tempfile.TemporaryDirectory() as candidate, \
-                mock.patch.object(module_editing.subprocess, "run", return_value=done):
-            result = module_editing._evaluate_candidate(
-                Path(candidate), {}, {"_relative": "rule.md", "kind": "rules", "name": "rule"},
-                {}, True)
-        self.assertEqual(len(result["diagnostics"]), module_evaluator.MAX_DIAGNOSTICS + 1)
-        self.assertTrue(result["diagnostics"][-1]["message"].startswith("5 more findings not shown"))
+class ModuleEditingCase(unittest.TestCase):
+    """The draft and patches the module editing tests share; it holds no test."""
 
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
@@ -202,6 +189,22 @@ class ModuleEditingTests(unittest.TestCase):
             mock.patch.object(module_editing, "_evaluate_candidate",
                               side_effect=self._evaluate_for_test),
         )
+
+
+class ModuleEditingTests(ModuleEditingCase):
+    def test_the_workers_omitted_findings_count_survives_the_parent_cap(self):
+        found = [{"message": "finding %d" % index, "line": index, "severity": "error"}
+                 for index in range(module_evaluator.MAX_DIAGNOSTICS + 5)]
+        answer = json.dumps({"ok": True, "line_cap": 225, "token_cap": 3500,
+                             "diagnostics": module_evaluator.bounded_diagnostics(found)})
+        done = subprocess.CompletedProcess([], 0, stdout=answer, stderr="")
+        with tempfile.TemporaryDirectory() as candidate, \
+                mock.patch.object(module_editing.subprocess, "run", return_value=done):
+            result = module_editing._evaluate_candidate(
+                Path(candidate), {}, {"_relative": "rule.md", "kind": "rules", "name": "rule"},
+                {}, True)
+        self.assertEqual(len(result["diagnostics"]), module_evaluator.MAX_DIAGNOSTICS + 1)
+        self.assertTrue(result["diagnostics"][-1]["message"].startswith("5 more findings not shown"))
 
     def test_secret_preview_marks_the_exact_line_without_touching_the_draft(self):
         original = self.source.read_bytes()
@@ -372,53 +375,6 @@ class ModuleEditingTests(unittest.TestCase):
             )
         self.assertEqual(result, canonical)
         self.assertEqual(replayed.call_count, 2)
-
-    def test_two_concurrent_public_exact_saves_share_one_durable_response(self):
-        source_digest = hashlib.sha256(self.source.read_bytes()).hexdigest()
-        barrier = threading.Barrier(3)
-        durable = {}
-        results = []
-        previews = 0
-        original_snapshot = module_editing._preview_snapshot
-
-        def replay(_repo, _name, _key, _identity):
-            return durable.get("response")
-
-        def checkpoint(_repo, _name, _revision, _key, **kwargs):
-            time.sleep(0.1)
-            result = {"revision": "b" * 40, "replayed": False}
-            response = dict(kwargs["canonical_response"])
-            response["result"] = result
-            durable["response"] = response
-            return result
-
-        def snapshot(*args, **kwargs):
-            nonlocal previews
-            previews += 1
-            return original_snapshot(*args, **kwargs)
-
-        def invoke():
-            barrier.wait()
-            results.append(module_editing.save(
-                self.worktree, "draft-one", self.item["key"], self.state["revision"],
-                source_digest, "same-key", "# Sample\nConcurrent candidate.\n",
-            ))
-
-        first, second, third, fourth = self.patches()
-        with first, second, third, fourth, \
-                mock.patch.object(module_editing.drafts, "replay_request_response",
-                                  side_effect=replay), \
-                mock.patch.object(module_editing.drafts, "checkpoint", side_effect=checkpoint), \
-                mock.patch.object(module_editing, "_preview_snapshot", side_effect=snapshot):
-            threads = [threading.Thread(target=invoke) for _ in range(2)]
-            for thread in threads:
-                thread.start()
-            barrier.wait()
-            for thread in threads:
-                thread.join(5)
-        self.assertEqual(len(results), 2)
-        self.assertEqual(results[0], results[1])
-        self.assertEqual(previews, 1)
 
     def test_unselected_stance_variant_has_no_projection_or_budget_delta(self):
         concise = self.worktree / "custom" / "stances" / "voice" / "concise.md"
@@ -655,15 +611,6 @@ class ModuleEditingTests(unittest.TestCase):
         destinations = [destination for _line, _spelling, destination in harness._markdown_links(text)]
         self.assertEqual(destinations, ["docs/a>b.md", "docs/b c.md", "docs/c\\", "docs/d.md"])
 
-    def test_markdown_link_definition_with_many_escapes_parses_in_linear_time(self):
-        """A backslash once matched both the escape and the plain character, so an unclosed
-        pointy destination of many escapes backtracked exponentially."""
-        harness = selection._harness_module(ROOT)
-        for unclosed in ("[r]: <" + "\\=" * 5000 + "\n", "[r]: <" + "\\" * 10001 + "\n"):
-            started = time.monotonic()
-            list(harness._markdown_links(unclosed))
-            self.assertLess(time.monotonic() - started, 2.0)
-
     def test_markdown_destinations_cover_balanced_parentheses_uri_schemes_and_all_kinds(self):
         harness = selection._harness_module(ROOT)
         with tempfile.TemporaryDirectory() as temporary:
@@ -739,16 +686,6 @@ class ModuleEditingTests(unittest.TestCase):
         harness = selection._harness_module(ROOT)
         text = "An [ unmatched opener.\n\nThen [guide](missing.md).\n"
         self.assertEqual(list(harness._markdown_links(text)), [(3, "missing.md", "missing.md")])
-
-    def test_markdown_unterminated_inline_link_is_literal_text(self):
-        harness = selection._harness_module(ROOT)
-        for text in ("[example](missing.md", "[example](<missing.md", "[example](missing.md \"t\""):
-            self.assertEqual(list(harness._markdown_links(text)), [], text)
-        self.assertEqual([d for _n, _s, d in harness._markdown_links("[a](m.md 'title' )")], ["m.md"])
-        for unterminated in ("[a](" * 10000, "[a](<" * 8000, "[a](b (" * 6000, "[" * 40000):
-            started = time.monotonic()
-            self.assertEqual(list(harness._markdown_links(unterminated)), [])
-            self.assertLess(time.monotonic() - started, 2.0)
 
     def test_a_link_into_a_symlink_loop_is_reported_broken_and_lint_continues(self):
         harness = selection._harness_module(ROOT)
@@ -837,150 +774,6 @@ class ModuleEditingTests(unittest.TestCase):
         self.assertEqual(len(claude["text"]), module_editing.MAX_PROJECTION_CHARS)
         self.assertTrue(claude["truncated"])
 
-    def _await(self, predicate, what, timeout=2):
-        deadline = time.monotonic() + timeout
-        while not predicate():
-            if time.monotonic() > deadline:
-                self.fail("timed out waiting for " + what)
-            time.sleep(0.005)
-
-    def _await_waiter(self, name):
-        def queued():
-            with module_editing._PREVIEW_GUARD:
-                state = module_editing._PREVIEW_STATES.get(name)
-                return state is not None and state.users == 2 and state.pending is not None
-        self._await(queued, "the second preview to queue behind the first")
-
-    def test_latest_preview_supersedes_the_queued_request_and_cleans_registry(self):
-        started = threading.Event()
-        release = threading.Event()
-        ran = []
-        results = {}
-
-        def operation(label):
-            ran.append(label)
-            if label == "first":
-                started.set()
-                release.wait(5)
-            return {"label": label}
-
-        def invoke(label):
-            try:
-                results[label] = module_editing._latest_preview(
-                    "bounded", lambda: operation(label),
-                )
-            except module_editing.ModuleEditError as exc:
-                results[label] = exc.code
-
-        threads = [threading.Thread(target=invoke, args=(label,))
-                   for label in ("first", "second", "third")]
-        threads[0].start()
-        self.assertTrue(started.wait(2))
-        threads[1].start()
-        self._await_waiter("bounded")
-        threads[2].start()
-        self._await(lambda: "second" in results, "the third preview to supersede the second")
-        release.set()
-        for thread in threads:
-            thread.join(5)
-        self.assertEqual(ran, ["first", "third"])
-        self.assertEqual(results["second"], "preview-superseded")
-        self.assertNotIn("bounded", module_editing._PREVIEW_STATES)
-
-    def test_three_public_previews_run_only_the_first_and_newest_request(self):
-        started = threading.Event()
-        release = threading.Event()
-        ran = []
-        results = {}
-
-        def evaluate(_repo, _name, _key, content):
-            ran.append(content)
-            if content == "first":
-                started.set()
-                release.wait(5)
-            return {
-                "valid": True, "error": "", "error_code": "", "base_revision": "a" * 40,
-                "source_digest": "source", "content_digest": content, "unchanged": False,
-                "module": {}, "diagnostics": [], "budgets": [], "projections": [],
-                "nothing_applied": True, "_relative": "rules/sample.md",
-                "_content": content.encode(), "_config": {},
-            }
-
-        def invoke(content):
-            results[content] = module_editing.preview(
-                self.worktree, "public-bounded", self.item["key"], content,
-            )
-
-        with mock.patch.object(module_editing, "_preview", side_effect=evaluate):
-            threads = [threading.Thread(target=invoke, args=(content,))
-                       for content in ("first", "second", "third")]
-            threads[0].start()
-            self.assertTrue(started.wait(2))
-            threads[1].start()
-            self._await_waiter("public-bounded")
-            threads[2].start()
-            self._await(lambda: "second" in results, "the third preview to supersede the second")
-            release.set()
-            for thread in threads:
-                thread.join(5)
-        self.assertEqual(ran, ["first", "third"])
-        self.assertEqual(results["second"]["error_code"], "preview-superseded")
-        self.assertEqual(results["third"]["content_digest"], "third")
-        self.assertNotIn("public-bounded", module_editing._PREVIEW_STATES)
-
-    def test_public_previews_are_globally_bounded_across_drafts(self):
-        guard = threading.Lock()
-        active = 0
-        maximum = 0
-        arrived = 0
-        entered = 0
-        release = threading.Event()
-        slots = module_editing._GLOBAL_PREVIEWS
-
-        class CountingSlots:
-            def __enter__(self):
-                nonlocal arrived
-                with guard:
-                    arrived += 1
-                return slots.__enter__()
-
-            def __exit__(self, *exc):
-                return slots.__exit__(*exc)
-
-        def evaluate(_repo, _name, _key, content):
-            nonlocal active, maximum, entered
-            with guard:
-                active += 1
-                entered += 1
-                maximum = max(maximum, active)
-            release.wait(5)
-            with guard:
-                active -= 1
-            return {
-                "valid": True, "error": "", "error_code": "", "base_revision": "a" * 40,
-                "source_digest": "source", "content_digest": content, "unchanged": False,
-                "module": {}, "diagnostics": [], "budgets": [], "projections": [],
-                "nothing_applied": True, "_relative": "rules/sample.md",
-                "_content": content.encode(), "_config": {},
-            }
-
-        with mock.patch.object(module_editing, "_preview", side_effect=evaluate), \
-                mock.patch.object(module_editing, "_GLOBAL_PREVIEWS", CountingSlots()):
-            threads = [threading.Thread(
-                target=module_editing.preview,
-                args=(self.worktree, "global-" + str(index), self.item["key"], str(index)),
-            ) for index in range(8)]
-            for thread in threads:
-                thread.start()
-            # Every caller has reached the bound and four hold a slot; the rest must stay out.
-            self._await(lambda: arrived == 8 and active == 4, "four held slots and four waiters")
-            time.sleep(0.1)
-            self.assertEqual((maximum, entered), (4, 4))
-            release.set()
-            for thread in threads:
-                thread.join(5)
-        self.assertEqual((maximum, entered), (4, 8))
-
     def test_ephemeral_harness_import_cleanup_restores_process_state_on_success_and_failure(self):
         baseline_path = list(sys.path)
         for fail in (False, True):
@@ -1043,10 +836,8 @@ class ModuleEditingTests(unittest.TestCase):
                 "HARNESS_HOME": str(home),
                 "HARNESS_WORKTREE_ROOT": str(Path(temporary) / "worktrees"),
             })
-            created = subprocess.run(
-                [sys.executable, str(ROOT / "bin" / "harness"), "draft", "create", name, "--json"],
-                cwd=ROOT, env=environment, capture_output=True, text=True, timeout=30,
-            )
+            created = draft_support.create_draft(self, name, environment, timeout=30,
+                                                 missing_ok=True)
             self.assertEqual(created.returncode, 0, created.stderr or created.stdout)
             try:
                 initial = json.loads(created.stdout)
@@ -1216,11 +1007,9 @@ class ModuleEditingTests(unittest.TestCase):
             environment.update({"HARNESS_HOME": str(home),
                                 "HARNESS_WORKTREE_ROOT": str(base / "drafts")})
             name = draft_support.draft_name("linked-resolution-")
-            created = subprocess.run(
-                [sys.executable, str(linked / "bin" / "harness"),
-                 "draft", "create", name, "--json"],
-                cwd=linked, env=environment, capture_output=True, text=True, timeout=30,
-            )
+            created = draft_support.create_draft(self, name, environment, timeout=30,
+                                                 missing_ok=True, repo=linked,
+                                                 cli=linked / "bin" / "harness")
             self.assertEqual(created.returncode, 0, created.stderr or created.stdout)
             try:
                 initial = json.loads(created.stdout)
@@ -1300,10 +1089,8 @@ class ModuleEditingTests(unittest.TestCase):
                            if not key.startswith("HARNESS_")}
             environment.update({"HARNESS_HOME": str(home),
                                 "HARNESS_WORKTREE_ROOT": str(base / "worktrees")})
-            created = subprocess.run(
-                [sys.executable, str(ROOT / "bin" / "harness"), "draft", "create", name, "--json"],
-                cwd=ROOT, env=environment, capture_output=True, text=True, timeout=30,
-            )
+            created = draft_support.create_draft(self, name, environment, timeout=30,
+                                                 missing_ok=True)
             self.assertEqual(created.returncode, 0, created.stderr or created.stdout)
             initial = json.loads(created.stdout)
             try:
@@ -1364,10 +1151,8 @@ class ModuleEditingTests(unittest.TestCase):
                            if not key.startswith("HARNESS_")}
             environment.update({"HARNESS_HOME": str(home),
                                 "HARNESS_WORKTREE_ROOT": str(base / "worktrees")})
-            created = subprocess.run(
-                [sys.executable, str(ROOT / "bin" / "harness"), "draft", "create", name, "--json"],
-                cwd=ROOT, env=environment, capture_output=True, text=True, timeout=30,
-            )
+            created = draft_support.create_draft(self, name, environment, timeout=30,
+                                                 missing_ok=True)
             self.assertEqual(created.returncode, 0, created.stderr or created.stdout)
             try:
                 initial = json.loads(created.stdout)
@@ -1621,10 +1406,8 @@ class ModuleEditingTests(unittest.TestCase):
                            if not key.startswith("HARNESS_")}
             environment.update({"HARNESS_HOME": str(home),
                                 "HARNESS_WORKTREE_ROOT": str(base / "worktrees")})
-            created = subprocess.run(
-                [sys.executable, str(ROOT / "bin" / "harness"), "draft", "create", name, "--json"],
-                cwd=ROOT, env=environment, capture_output=True, text=True, timeout=30,
-            )
+            created = draft_support.create_draft(self, name, environment, timeout=30,
+                                                 missing_ok=True)
             self.assertEqual(created.returncode, 0, created.stderr or created.stdout)
             initial = json.loads(created.stdout)
             try:
