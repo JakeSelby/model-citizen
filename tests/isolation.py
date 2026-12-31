@@ -159,7 +159,9 @@ quiet_git_maintenance()
 # A stat given `dir_fd` and a relative path is resolved against that descriptor's folder. A thread a Studio test starts, and the threads those start, carry its attribution.
 # Each row names the test that owns it: the one running on the recording thread, or the one that
 # started the thread. A test reports its own rows; a row whose owner has already finished fails
-# the next test to finish, Studio or not, or the end of the run, and names that owner.
+# the next test to finish, Studio or not, or the end of the run, and names that owner. The end of
+# the run first joins the non-daemon threads Studio tests left running, within a bound, and fails
+# for any still running then: nothing after it could report what such a thread reads.
 # A Studio test that found evaluator packs beside the checkout read `~/repos` this way.
 CHECKOUT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STUDIO_TEST_PREFIX = "test_studio"
@@ -493,11 +495,37 @@ def _run_guarded(self, result=None):
 
 
 _stop_test_run = unittest.TestResult.stopTestRun
+# A hang guard, not a speed check: the interpreter waits for these threads at exit in any case.
+WORKER_JOIN_SECONDS = 30
+
+
+def _unfinished_workers():
+    """Join the non-daemon threads Studio tests started; those still running at the bound."""
+    deadline = time.monotonic() + WORKER_JOIN_SECONDS
+    while True:  # listed again after each join, since a worker may start another
+        workers = [thread for thread in threading.enumerate()
+                   if not thread.daemon and thread is not threading.current_thread()
+                   and getattr(thread, "_studio_test", None)
+                   and getattr(thread, "_studio_owner", None)]
+        left = deadline - time.monotonic()
+        if not workers or left <= 0:
+            return workers
+        try:
+            workers[0].join(left)
+        except RuntimeError:  # listed while another thread was still starting it
+            time.sleep(0.01)
 
 
 def _stop_guarded(self):
-    """End of the run: a late read no test followed fails here, naming its owner. A result
-    stopped while a test is running belongs to a nested run, so it reports and settles nothing."""
+    """End of the run: a late read no test followed fails here, naming its owner, and so does a
+    worker that has not finished. A result stopped while a test is running belongs to a nested
+    run, so it waits for nothing, and reports and settles nothing."""
+    unfinished = [] if _running else _unfinished_workers()
+    if unfinished:
+        _fail(self, _AfterTheRun(), "a thread started by a finished test was still running %s s "
+              "after the last test, so its reads could not be checked (join the thread before the "
+              "test returns): %s" % (WORKER_JOIN_SECONDS, "; ".join(sorted(
+                  "%s: %s" % (thread._studio_owner, thread.name) for thread in unfinished))))
     _own, orphans = _settle(settle=not _running)
     if orphans:
         _fail(self, _AfterTheRun(), _late_message(orphans))

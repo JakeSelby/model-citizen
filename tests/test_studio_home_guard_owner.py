@@ -12,6 +12,7 @@ import sys
 import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import isolation  # noqa: E402
@@ -77,6 +78,73 @@ class LateTouchTests(unittest.TestCase):
         result.stopTestRun()
         self.assertEqual(len(result.failures), 1)
         self.assertIn(starter.id(), result.failures[0][1])
+
+    def finished_run(self, thread_class, target):
+        """The result of an outermost run whose one Studio test leaves `target` running."""
+        threads = self.threads
+
+        class Starter(unittest.TestCase):
+            def test_start(self):
+                thread = thread_class(target=target, name="left-running")
+                threads.append(thread)
+                thread.start()
+
+        Starter.__module__ = __name__  # a Studio test module, as the guard reads it
+        starter = Starter("test_start")
+        result = unittest.TestResult()
+        # No test counts as running, so the guard takes this for the end of the whole run.
+        with mock.patch.object(isolation, "_running", []):
+            result.startTestRun()
+            unittest.TestSuite([starter]).run(result)
+            self.assertEqual(result.failures, [])
+            result.stopTestRun()
+        return starter, result
+
+    def test_a_read_made_after_the_run_stops_fails_the_run_naming_the_owner(self):
+        release = self.release
+
+        class ReadsOnceJoined(threading.Thread):
+            def join(self, timeout=None):
+                release.set()  # so the read cannot happen before the guard waits for it
+                super().join(timeout)
+
+        def late():
+            release.wait(10)
+            os.listdir(isolation.REAL_HOME)
+
+        starter, result = self.finished_run(ReadsOnceJoined, late)
+        self.assertEqual(len(result.failures), 1)
+        self.assertFalse(result.wasSuccessful())
+        self.assertIn(starter.id(), result.failures[0][1])
+        self.assertIn(os.path.realpath(isolation.REAL_HOME), result.failures[0][1])
+
+    def test_a_worker_a_worker_starts_is_waited_for_too(self):
+        release, threads = self.release, self.threads
+
+        class ReadsOnceJoined(threading.Thread):
+            def join(self, timeout=None):
+                release.set()
+                super().join(timeout)
+
+        def late():
+            release.wait(10)
+            os.listdir(isolation.REAL_HOME)
+
+        def starts_another():
+            second = ReadsOnceJoined(target=late)
+            threads.append(second)
+            second.start()
+
+        starter, result = self.finished_run(threading.Thread, starts_another)
+        self.assertEqual(len(result.failures), 1)
+        self.assertIn(starter.id(), result.failures[0][1])
+
+    def test_a_worker_that_never_finishes_fails_the_run_naming_its_owner(self):
+        with mock.patch.object(isolation, "WORKER_JOIN_SECONDS", 0.1):
+            starter, result = self.finished_run(threading.Thread, self.release.wait)
+        self.assertEqual(len(result.failures), 1)
+        self.assertFalse(result.wasSuccessful())
+        self.assertIn("%s: left-running" % starter.id(), result.failures[0][1])
 
     def test_a_read_inside_a_nested_test_still_fails_the_enclosing_test(self):
         class Inner(unittest.TestCase):

@@ -399,6 +399,31 @@ class ScannerTests(unittest.TestCase):
             self.assertEqual(snapshot[str(variant.absolute())][0][0], stat.S_IFREG)
         self.assertEqual(snapshot[parent][1], ("library-index", "overview", "selection"))
 
+    def test_the_watcher_scans_once_a_second_whatever_the_machine_speed(self):
+        # The loop runs on this thread against a clock that only its own waits and sleeps move,
+        # so a longer or a second wait shows in full and a slow machine does not show at all.
+        elapsed, scanned_at = [0.0], []
+        scan = self.scanner.scan
+
+        def advance(seconds):
+            elapsed[0] += seconds
+
+        class Stopped(threading.Event):
+            def wait(self, timeout=None):
+                advance(float("inf") if timeout is None else timeout)
+                return len(scanned_at) >= 5
+
+        def recorded_scan():
+            current = scan()
+            scanned_at.append(elapsed[0])
+            return current
+
+        self.scanner.scan = recorded_scan
+        with mock.patch.object(live_updates, "threading", mock.Mock(wraps=threading, Event=Stopped)), \
+                mock.patch.object(time, "sleep", advance):
+            LiveWatcher(self.scanner, EventBroker("epoch"))._run()
+        self.assertEqual(scanned_at, [0.0, 1.0, 2.0, 3.0, 4.0])
+
     def test_twenty_live_streams_and_five_hundred_modules_stay_below_two_percent(self):
         for index in range(1, 500):
             (self.primitives / "rules" / ("local-%d.md" % index)).write_text(
@@ -438,6 +463,8 @@ class ScannerTests(unittest.TestCase):
                 self.assertEqual(len(streams), 20)
                 watcher = server.live_watcher
                 self.assertEqual(watcher.interval, POLL_SECONDS)
+                # The wait whose cadence the once-a-second test checks, not one of the server's.
+                self.assertEqual(watcher._wait, watcher._stopped.wait)
                 polls = POLLS_PER_WINDOW * CPU_SAMPLES
                 spent, scanned_on = [], set()
                 measured = threading.Event()
