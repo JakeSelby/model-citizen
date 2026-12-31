@@ -59,6 +59,60 @@ class SchedulingTests(unittest.TestCase):
         self.assertEqual(sorted(scheduled), sorted(path.name for path in TESTS.glob("test*.py")))
         self.assertIn(Path(__file__).name, scheduled)
 
+    def test_the_slices_between_them_hold_every_file_exactly_once(self):
+        names = runner.discover(TESTS)
+        known = runner.read_durations(TESTS)
+        for count in (1, 2, 5, 7):
+            shares = [runner.sliced(names, known, index, count) for index in range(1, count + 1)]
+            dealt = [name for share in shares for name in share]
+            self.assertEqual(sorted(dealt), sorted(names), count)
+            self.assertEqual(len(dealt), len(set(dealt)), count)
+
+    def test_a_slice_does_not_depend_on_the_order_the_files_were_listed_in(self):
+        names = runner.discover(TESTS)
+        known = runner.read_durations(TESTS)
+        self.assertEqual(runner.sliced(names, known, 2, 5),
+                         runner.sliced(list(reversed(names)), known, 2, 5))
+
+    def test_the_slices_hold_about_the_same_recorded_seconds(self):
+        known = {"test_a.py": 90.0, "test_b.py": 60.0, "test_c.py": 40.0, "test_d.py": 30.0,
+                 "test_e.py": 20.0, "test_f.py": 10.0}
+        shares = [runner.sliced(known, known, index, 2) for index in (1, 2)]
+        self.assertEqual(shares, [["test_a.py", "test_d.py", "test_f.py"],
+                                  ["test_b.py", "test_c.py", "test_e.py"]])
+        self.assertEqual([sum(known[name] for name in share) for share in shares], [130.0, 120.0])
+
+    def test_a_file_with_no_recorded_time_is_still_dealt_to_one_slice(self):
+        known = {"test_a.py": 50.0, "test_b.py": 10.0}
+        names = ["test_a.py", "test_b.py", "test_new.py"]
+        shares = [runner.sliced(names, known, index, 3) for index in (1, 2, 3)]
+        self.assertEqual(sorted(name for share in shares for name in share), sorted(names))
+
+    def test_a_slice_that_is_not_one_of_the_shares_is_refused(self):
+        self.assertEqual(runner.parse_slice("2/5"), (2, 5))
+        for text in ("0/5", "6/5", "2", "2/0", "a/b", "-1/5", "2/5/1", " 2/5"):
+            with self.assertRaises(runner.SliceError, msg=text):
+                runner.parse_slice(text)
+        errors = io.StringIO()
+        with mock.patch("sys.stderr", errors):
+            self.assertEqual(runner.main(["--slice", "6/5", "--list"]), 2)
+        self.assertIn("--slice takes I/N", errors.getvalue())
+
+    def test_the_listed_slices_cover_both_lanes_between_them(self):
+        def listed(*arguments):
+            shown = io.StringIO()
+            with mock.patch("sys.stdout", shown):
+                self.assertEqual(runner.main(["--list"] + list(arguments)), 0)
+            return [line for line in shown.getvalue().splitlines()
+                    if line.startswith(("pool ", "serial "))]
+
+        whole = listed()
+        shares = [listed("--slice", "%d/3" % index) for index in (1, 2, 3)]
+        self.assertEqual(sorted(line for share in shares for line in share), sorted(whole))
+        for share in shares:
+            self.assertTrue(any(line.startswith("serial ") for line in share), share[-3:])
+            self.assertTrue(any(line.startswith("pool ") for line in share))
+
     def test_it_looks_where_and_how_unittest_discovery_does(self):
         default = inspect.signature(unittest.TestLoader.discover).parameters["pattern"].default
         self.assertEqual(runner.PATTERN, default)

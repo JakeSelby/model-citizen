@@ -48,6 +48,12 @@ and the failing files again at the end as one command.
     python3 scripts/run_tests.py --list          # the lanes, running nothing
     python3 scripts/run_tests.py --timings t.tsv # each job's seconds, slowest first
     python3 scripts/run_tests.py --record-durations  # update the order's figures from this run
+    python3 scripts/run_tests.py --slice 2/5     # one fifth of the files, for one of five machines
+
+`--slice I/N` runs one of N shares of the files, so that N machines each given a different I run
+the suite between them. Every file is in exactly one share, the same one wherever the same commit
+is sliced, and the shares' recorded seconds are about level, the pool's files and the serial
+lane's each dealt out separately.
 
 Exit status: 0 when every job passed, 1 when any failed or no test file ran, 2 for a bad marker,
 durations file or argument, or a checkout `--clone` will not run.
@@ -154,6 +160,10 @@ class DurationsError(ValueError):
 
 class CloneError(ValueError):
     """A checkout `--clone` will not run: not one, or its tracked files differ from HEAD."""
+
+
+class SliceError(ValueError):
+    """A `--slice` that is not `I/N` with I from 1 to N."""
 
 
 class Stopped(Exception):
@@ -288,6 +298,30 @@ def plan(tests_dir: Path, names: Iterable[str]) -> Tuple[List[str], Dict[str, st
         else:
             serial[name] = reason
     return pooled, serial
+
+
+def parse_slice(text: str) -> Tuple[int, int]:
+    """`I/N` as the share wanted and how many there are."""
+    match = re.match(r"^(\d+)/(\d+)$", text)
+    index, count = (int(match.group(1)), int(match.group(2))) if match else (0, 0)
+    if not 1 <= index <= count:
+        raise SliceError("--slice takes I/N with I from 1 to N, such as 2/5; got %r" % text)
+    return index, count
+
+
+def sliced(names: Iterable[str], known: Dict[str, float], index: int, count: int) -> List[str]:
+    """Share `index` of `count` of the files. Dealt longest first, each to the share holding the
+    fewest recorded seconds so far, so the shares come out level; nothing but the names and the
+    recorded seconds decides it, so every machine slicing the same commit agrees."""
+    totals = file_seconds(known)
+    default = statistics.median(totals.values()) if totals else 0.0
+    shares = [[] for _ in range(count)]  # type: List[List[str]]
+    held = [0.0] * count
+    for name in longest_first(names, known):
+        lightest = min(range(count), key=lambda share: (held[share], share))
+        shares[lightest].append(name)
+        held[lightest] += totals.get(name, default)
+    return shares[index - 1]
 
 
 def _child(tests_dir: Path, boot: str, arguments: Sequence[str]) -> List[str]:
@@ -830,6 +864,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--record-durations", action="store_true",
                         help="update the tests folder's %s with the files that passed, for the "
                              "order of later runs" % DURATIONS)
+    parser.add_argument("--slice", metavar="I/N",
+                        help="run share I of N level shares of the files, so N machines run the "
+                             "suite between them")
     args = parser.parse_args(argv)
     tests_dir = Path(args.tests_dir).resolve()
     known = discover(tests_dir)
@@ -858,7 +895,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 2
     try:
         pooled, serial = plan(tests_dir, names)
-    except (MarkerError, DurationsError) as error:
+        if args.slice:
+            index, count = parse_slice(args.slice)
+            recorded = read_durations(tests_dir)
+            whole = len(names)
+            names = sliced(pooled, recorded, index, count) + sliced(serial, recorded, index, count)
+            pooled, serial = plan(tests_dir, names)
+            print("slice %d of %d: %d of %d files" % (index, count, len(names), whole), flush=True)
+    except (MarkerError, DurationsError, SliceError) as error:
         print(str(error), file=sys.stderr)
         return 2
     if args.list:
