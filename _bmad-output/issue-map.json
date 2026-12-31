@@ -4,7 +4,7 @@
   "native_type_projection": "labels-only",
   "generated_at": "2026-09-22",
   "next_ids": {
-    "bug": 193,
+    "bug": 195,
     "chore": 124,
     "decision": 15,
     "epic": 30,
@@ -10083,6 +10083,19 @@
       "type": "chore",
       "native_type": "Task",
       "artifact_path": "_bmad-output/implementation-artifacts/AH-C123.md",
+      "parent_bmad_id": null,
+      "parent_github_number": null,
+      "lifecycle": "active",
+      "provenance": "authored"
+    },
+    {
+      "bmad_id": "AH-B194",
+      "github_number": 1368,
+      "github_url": "https://github.com/JakeSelby/model-citizen/issues/1368",
+      "title": "Periods treat a repeated setting as its own period",
+      "type": "bug",
+      "native_type": "Bug",
+      "artifact_path": "_bmad-output/implementation-artifacts/AH-B194.md",
       "parent_bmad_id": null,
       "parent_github_number": null,
       "lifecycle": "active",
