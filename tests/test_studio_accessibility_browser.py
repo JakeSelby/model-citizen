@@ -229,6 +229,23 @@ TRACK_READS = """
   };
 })();
 """
+# One draft, always listed. The Studio under test lists the drafts of the shared repository and reads
+# them again as another test process makes or discards one, so mid-walk the picker could lose its
+# last draft and be disabled after it was marked as a control Tab must reach.
+ONE_DRAFT = """
+(() => {
+  const original = globalThis.fetch.bind(globalThis);
+  const body = JSON.stringify({ schema_version: 1, drafts: [{
+    draft_id: 'fixture-draft', name: 'fixture-draft', path: '/drafts/fixture-draft', branch: 'draft/fixture-draft',
+    base: 'a'.repeat(40), revision: 'b'.repeat(40), behind_by: 0, behind_installed: false,
+    created_at: '2026-10-12T09:00:00+00:00', source: '', status: 'open', tests: 0, applied: null, rolled_back: null }] });
+  globalThis.fetch = (input, init) => {
+    const url = new URL(typeof input === 'string' ? input : input.url, location.href).pathname;
+    return url === '/api/changes/drafts' ? Promise.resolve(new Response(body, {
+      status: 200, headers: { 'Content-Type': 'application/json' } })) : original(input, init);
+  };
+})();
+"""
 # No read in flight on two polls running, so a read that starts another is waited out too.
 QUIET = ("(() => { const quiet = globalThis.__a11yReads === 0; const held = quiet && globalThis.__a11yQuiet;"
          " globalThis.__a11yQuiet = quiet; return held; })()")
@@ -1024,12 +1041,21 @@ class StudioAccessibilityBrowserTests(unittest.TestCase):
 
     def test_tab_reaches_every_route_control_with_visible_focus_and_no_trap(self):
         # At the narrowest width in the light theme, and at desktop width in the dark theme.
+        self.devtools.call("Page.addScriptToEvaluateOnNewDocument", {"source": ONE_DRAFT})
         failures: List[str] = []
+        pickers = 0
         for width, scheme in ((PHONE, "light"), (DESKTOP, "dark")):
             self._open(width, scheme)
             for route in ROUTES:
                 self._visit(route, scheme)
-                failures.extend(self._tab_walk("%s @%dpx %s" % (route, width, scheme)))
+                label = "%s @%dpx %s" % (route, width, scheme)
+                failures.extend(self._tab_walk(label))
+                # An enabled picker is one the walk had to reach.
+                enabled = json.loads(self.devtools.evaluate(
+                    "JSON.stringify([...document.querySelectorAll('.draft-picker input')].map(node => !node.disabled))"))
+                self.assertTrue(all(enabled), "%s: the draft picker was disabled" % label)
+                pickers += bool(enabled)
+        self.assertGreater(pickers, 0, "no route showed the draft picker")
         self._report(failures)
 
     def test_focus_that_scrolls_the_page_up_stops_below_the_pinned_header_in_a_short_window(self):
