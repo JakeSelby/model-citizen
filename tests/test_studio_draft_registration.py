@@ -658,6 +658,145 @@ class RouteTests(unittest.TestCase):
                           "--pack-digest", "{pack_digest}", "--effect", "{effect}", "--json"))
 
 
+class Queued(Exception):
+    """An error raised after the supervisor persisted the queued run, carrying its id."""
+
+    def __init__(self, run_id):
+        super().__init__("the run was queued and then failed")
+        self.run_id = run_id
+
+
+class ReasonHandler(Handler):
+    """The route handler double, keeping the reason an error response gives beside its code."""
+
+    def _error(self, code, name, reason=None):
+        self.response = (code, dict({"error": name}, **({"reason": reason} if reason else {})))
+
+
+def failing(error):
+    """An `Admission` whose start raises `error` from inside `start_confirmed`."""
+    admission = Admission()
+
+    def start(_selected, _token):
+        raise error()
+    admission.start_confirmed = start
+    return admission
+
+
+def chained(run_id):
+    """A `ReplayError` chained from an error that says the run was queued, as replay raises it."""
+    def raise_it():
+        try:
+            raise Queued(run_id)
+        except Queued as exc:
+            raise replay.ReplayError("the run could not be started") from exc
+    try:
+        raise_it()
+    except replay.ReplayError as exc:
+        return exc
+    raise AssertionError("unreachable")
+
+
+class PersistedStartTests(unittest.TestCase):
+    """A start whose run was queued before it failed keeps its registration bound (AH-B205, #1399)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.supervisor = Runs(Path(self.tmp.name) / "runs")
+        self.supervisor.state_root = Path(self.tmp.name) / "state"
+        self.supervisor.state_root.mkdir(mode=0o700)
+        with draft_at(), catalog():
+            _code, payload = route_call(self.supervisor, "/api/configure/test/register",
+                                        register_body())
+        self.identity = payload["registration"]["registration_id"]
+        self.body = {"draft": "tuned", "request": draft_request(FIRST_REV, repetitions=5).as_dict(),
+                     "confirmation_token": "token", "effect": EFFECT, "cv": CV,
+                     "registration": self.identity}
+
+    def start(self, admission):
+        route = next(item for item in server.ROUTES.entries
+                     if item.path == "/api/configure/test/start")
+        handler = ReasonHandler(self.supervisor, self.body)
+        with draft_at(), catalog(), mock.patch.object(server, "_replay_admission",
+                                                      return_value=admission):
+            route.handler(handler, route)
+        return handler.response
+
+    def used_by(self):
+        return draft_registration.used_by(self.supervisor.state_root, self.identity)
+
+    def records(self):
+        return draft_tests.read_records(self.supervisor.state_root)[0]
+
+    def test_an_error_chained_from_a_queued_run_binds_the_registration_and_names_the_run(self):
+        error = chained(RUN_ONE)
+        code, payload = self.start(failing(lambda: error))
+        self.assertEqual((code, payload["error"]), (500, "draft_test_unrecorded"))
+        self.assertIn(RUN_ONE, payload["reason"])
+        self.assertEqual(self.used_by(), RUN_ONE)
+        [recorded] = self.records()
+        self.assertEqual((recorded["run_id"], recorded["registration"], recorded["deviations"]),
+                         (RUN_ONE, self.identity,
+                          ["the start reported an error after the run was queued"]))
+        self.assertEqual(self.start(Admission(run_id=RUN_TWO)),
+                         (409, {"error": "draft_test_registration_used"}))
+
+    def test_a_failed_bind_leaves_the_registration_claimed(self):
+        error = chained(RUN_ONE)
+        with mock.patch.object(draft_registration, "bind", side_effect=OSError("disk")):
+            code, payload = self.start(failing(lambda: error))
+        self.assertEqual(code, 500)
+        self.assertIn(RUN_ONE, payload["reason"])
+        self.assertEqual(self.used_by(), draft_registration.PENDING)
+        [recorded] = self.records()
+        self.assertEqual(recorded["deviations"], [
+            "the run could not be recorded against its registration",
+            "the start reported an error after the run was queued"])
+        self.assertEqual(self.start(Admission(run_id=RUN_TWO)),
+                         (409, {"error": "draft_test_registration_used"}))
+
+    def test_a_failed_record_still_answers_with_the_run_and_keeps_it_bound(self):
+        error = chained(RUN_ONE)
+        with mock.patch.object(draft_tests, "record", side_effect=OSError("disk")):
+            code, payload = self.start(failing(lambda: error))
+        self.assertEqual(code, 500)
+        self.assertIn(RUN_ONE, payload["reason"])
+        self.assertIn("could not be recorded", payload["reason"])
+        self.assertEqual(self.used_by(), RUN_ONE)
+
+    def test_a_plain_refusal_still_releases_the_registration(self):
+        code, payload = self.start(failing(lambda: replay.ReplayError("refused")))
+        self.assertEqual((code, payload), (400, {"error": "replay_refused"}))
+        self.assertIsNone(self.used_by())
+        self.assertEqual(self.records(), [])
+
+    def test_a_declined_confirmation_still_releases_the_registration(self):
+        admission = Admission()
+        with mock.patch.object(server.presence, "confirm", return_value=False):
+            code, _payload = self.start(admission)
+        self.assertEqual(code, 403)
+        self.assertEqual(admission.started, [])
+        self.assertIsNone(self.used_by())
+
+    def test_a_run_id_that_is_not_a_string_is_ignored(self):
+        for value in (11, None, b"00000000-0000-4000-8000-000000000011", ""):
+            with self.subTest(run_id=value):
+                error = replay.ReplayError("refused")
+                error.__cause__ = Queued(value)
+                code, _payload = self.start(failing(lambda: error))
+                self.assertEqual(code, 400)
+                self.assertIsNone(self.used_by())
+
+    def test_the_chain_walk_survives_a_cycle_and_reads_a_run_on_the_error_itself(self):
+        first, second = replay.ReplayError("one"), RuntimeError("two")
+        first.__cause__, second.__cause__ = second, first
+        self.assertIsNone(draft_registration.persisted_run(first))
+        self.assertEqual(draft_registration.persisted_run(Queued(RUN_ONE)), RUN_ONE)
+        second.run_id = RUN_TWO
+        self.assertEqual(draft_registration.persisted_run(first), RUN_TWO)
+
+
 class CliTests(unittest.TestCase):
     def run_cli(self, arguments, root):
         output = io.StringIO()

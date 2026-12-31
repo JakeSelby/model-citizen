@@ -1311,6 +1311,7 @@ def _draft_test_start(handler: Handler, route: Route) -> None:
         _draft_test_error(handler, exc)
         return
     root = handler.server.run_supervisor.state_root
+    queued: Optional[str] = None
     try:
         # Single use: claimed before the person is asked and before the run exists; a claim that
         # exists or fails refuses the start, and a declined person releases it.
@@ -1321,17 +1322,36 @@ def _draft_test_start(handler: Handler, route: Route) -> None:
                 raise _Declined()
             started = handler.server.mutations.call(lambda: admission.start_confirmed(
                 confirmed, request["confirmation_token"]))
-        except BaseException:
+        except BaseException as exc:
+            # An error that names a run came after that run was queued: the claim is bound to it.
+            queued = draft_registration.persisted_run(exc)
             if registration is not None:
                 try:
-                    draft_registration.release(root, registration)
-                except (OSError, draft_tests.DraftTestError):
-                    pass  # stays claimed: never reusable, which is the safe side
-            raise
+                    if queued is None:
+                        draft_registration.release(root, registration)
+                    else:
+                        draft_registration.bind(root, registration, queued)
+                except (OSError, ValueError, draft_tests.DraftTestError):
+                    # Stays claimed: never reusable, which is the safe side.
+                    if queued is not None:
+                        deviations = deviations + [
+                            "the run could not be recorded against its registration"]
+            if queued is None or not isinstance(exc, Exception):
+                raise
     except _Declined:
         return  # `_person_present` answered 403
     except (draft_tests.DraftTestError, replay.ReplayError) as exc:
         _draft_test_error(handler, exc)
+        return
+    if queued is not None:
+        try:
+            draft_tests.record(root, queued, draft, confirmed, power, registration, deviations + [
+                "the start reported an error after the run was queued"])
+            told = "run %s was queued before the start reported an error" % queued
+        except (OSError, ValueError, draft_tests.DraftTestError):
+            told = ("run %s was queued before the start reported an error, and it could not be "
+                    "recorded against the draft" % queued)
+        handler._error(500, "draft_test_unrecorded", told)
         return
     if registration is not None:
         try:

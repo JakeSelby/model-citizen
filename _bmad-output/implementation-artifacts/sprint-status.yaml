@@ -357,6 +357,7 @@ development_status:
   ah-b195-a-resolved-rebase-conflict-leaves-a-draft: ready-for-dev
   ah-b197-discard-and-worktree-remove-can-delete-ignored: ready-for-dev
   ah-b198-draft-creation-holds-the-studio-s-shared: ready-for-dev
+  ah-b205-a-draft-test-start-that-fails-after-its-run-is: ready-for-dev
   ah-s290-drafts-create-list-diff-and-discard-a-draft-from: ready-for-dev
   ah-s291-change-mode-stance-variants-and-switches-in-a: done
   ah-s292-edit-identity-preferences-and-integrations-in-a: ready-for-dev
