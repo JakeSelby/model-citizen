@@ -23,7 +23,8 @@ guidance, and reports drift. Python 3.9+ with a bundled style-preserving TOML pa
     citizen intent  claim PATH... | release | check [PATH...] | list [--all] | sweep
     citizen intent  merge [clean|conflicted] [--base REF]
     citizen draft create NAME [--base installed|TAG] [--source PAGE] [--json]
-    citizen draft list|diff|rebase|discard [NAME] [--json]
+    citizen draft list|diff|discard [NAME] [--json]
+    citizen draft rebase NAME [--continue | --abort] [--json]
     citizen draft history [--json]
     citizen draft first-run [NAME] [--json]
     citizen draft settings schema|read|preview|save [OPTIONS] [--json]
@@ -4509,7 +4510,8 @@ def cmd_draft(args: argparse.Namespace) -> int:
         elif args.action == "diff":
             result = studio.drafts.diff(repo, args.name)
         elif args.action == "rebase":
-            result = studio.drafts.rebase(repo, args.name)
+            action = "continue" if args.continue_rebase else "abort" if args.abort_rebase else None
+            result = studio.drafts.rebase(repo, args.name, action)
         else:
             result = studio.drafts.discard(repo, args.name, _draft_remove_worktree)
     except (studio.drafts.DraftError, studio_module_editing.ModuleEditError,
@@ -8380,6 +8382,13 @@ def build_parser() -> argparse.ArgumentParser:
         command.add_argument("name")
         command.add_argument("--json", action="store_true")
         command.set_defaults(func=cmd_draft)
+        if action == "rebase":
+            stopped = command.add_mutually_exclusive_group()
+            stopped.add_argument("--continue", dest="continue_rebase", action="store_true",
+                                 help="finish a rebase stopped on a conflict once its resolution "
+                                      "is staged, or adopt one finished by hand")
+            stopped.add_argument("--abort", dest="abort_rebase", action="store_true",
+                                 help="return the draft to its saved revision")
     settings_parser = draft_sub.add_parser("settings", help="read and validate draft configuration")
     settings_sub = settings_parser.add_subparsers(dest="settings_action", required=True)
     settings_schema = settings_sub.add_parser("schema", help="show configurable fields")

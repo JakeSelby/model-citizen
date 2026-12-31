@@ -12,6 +12,9 @@ All notable changes to this project are documented here. The format follows
   running a git process in every registered worktree, so `citizen draft list` and the Studio's
   Changes inbox cost the same however many worktrees exist; a broken checkout that holds no draft
   no longer fails the listing, while a draft whose checkout git refuses still does. (#1370)
+- A draft rebase that stops on a conflict can now be finished with `citizen draft rebase NAME
+  --continue`, which also adopts a rebase finished by hand, or abandoned with `--abort`; until then
+  saving, rebasing again and discarding the draft are refused with that guidance. (#1373)
 
 ## [0.15.0] — 2026-10-12
 

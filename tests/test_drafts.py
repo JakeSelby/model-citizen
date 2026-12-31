@@ -757,6 +757,222 @@ class DraftTests(unittest.TestCase):
         with self.assertRaises(drafts.DraftError):
             drafts.discard(self.repo, "tone-down", self.remove_worktree)
 
+    def conflicted_draft(self):
+        """A draft whose rebase onto the installed revision stopped on a README conflict."""
+        created = self.create()
+        saved = self.checkpoint(
+            "tone-down", created["revision"], "save-1", files={"README.md": b"draft line\n"},
+        )
+        (self.repo / "README.md").write_text("installed line\n", encoding="utf-8")
+        self.git("add", "README.md")
+        self.git("commit", "-qm", "conflicting installed update")
+        with self.assertRaises(drafts.DraftError) as conflict:
+            drafts.rebase(self.repo, "tone-down")
+        self.assertEqual(conflict.exception.code, "rebase-conflict")
+        self.assertIn("citizen draft rebase tone-down --continue", str(conflict.exception))
+        self.assertIn("--abort", str(conflict.exception))
+        return Path(created["path"]), saved["revision"]
+
+    def resolve(self, path):
+        (path / "README.md").write_text("resolved line\n", encoding="utf-8")
+        self.git("add", "README.md", cwd=path)
+
+    def finish_by_hand(self, path):
+        self.resolve(path)
+        self.git("-c", "core.editor=true", "rebase", "--continue", cwd=path)
+        self.assertFalse(drafts._rebase_in_progress(path))
+
+    def state(self, path):
+        return json.loads(drafts._paths(path)["state"].read_text(encoding="utf-8"))
+
+    def assert_refused(self, code, call, *args, **kwargs):
+        with self.assertRaises(drafts.DraftError) as refused:
+            call(*args, **kwargs)
+        self.assertEqual(refused.exception.code, code)
+
+    def test_rebase_continue_finishes_once_the_resolution_is_staged(self):
+        path, saved = self.conflicted_draft()
+        installed = drafts._revision(self.repo)
+        self.assertEqual(self.state(path)["pending_rebase"], {"onto": installed, "from": saved})
+        self.assert_refused("rebase-conflict", drafts.rebase, self.repo, "tone-down", "continue")
+        self.resolve(path)
+
+        rebased = drafts.rebase(self.repo, "tone-down", "continue")
+
+        self.assertEqual(rebased["base_revision"], installed)
+        self.assertEqual(rebased["base"], "installed")
+        self.assertTrue(rebased["state_matches_checkout"])
+        self.assertFalse(rebased["rebase_conflicted"])
+        self.assertNotIn("pending_rebase", self.state(path))
+        self.assertEqual((path / "README.md").read_text(encoding="utf-8"), "resolved line\n")
+        self.assertTrue((drafts._paths(path)["snapshots"] / (rebased["revision"] + ".json")).is_file())
+
+        saved_again = self.checkpoint(
+            "tone-down", rebased["revision"], "save-2", files={"draft.txt": b"after\n"},
+        )
+        (self.repo / "installed.txt").write_text("later installed state\n", encoding="utf-8")
+        self.git("add", "installed.txt")
+        self.git("commit", "-qm", "later installed update")
+        again = drafts.rebase(self.repo, "tone-down")
+        self.assertNotEqual(again["revision"], saved_again["revision"])
+        self.assertEqual(again["base_revision"], drafts._revision(self.repo))
+        drafts.discard(self.repo, "tone-down", self.remove_worktree)
+        self.assertFalse(path.exists())
+
+    def test_rebase_continue_adopts_a_rebase_finished_by_hand(self):
+        path, _ = self.conflicted_draft()
+        installed = drafts._revision(self.repo)
+        self.finish_by_hand(path)
+
+        described = drafts.list_drafts(self.repo)[0]
+        self.assertTrue(described["rebase_conflicted"])
+        self.assertFalse(described["can_rebase"])
+        self.assert_refused("rebase-conflict", self.checkpoint, "tone-down", described["revision"],
+                            "save-2", files={"draft.txt": b"blocked\n"})
+        self.assert_refused("rebase-conflict", drafts.rebase, self.repo, "tone-down")
+        self.assert_refused("rebase-conflict", drafts.discard, self.repo, "tone-down", self.remove_worktree)
+
+        adopted = drafts.rebase(self.repo, "tone-down", "continue")
+
+        self.assertEqual(adopted["base_revision"], installed)
+        self.assertEqual(adopted["revision"], drafts._revision(path))
+        self.assertFalse(adopted["rebase_conflicted"])
+        self.assertNotIn("pending_rebase", self.state(path))
+
+    def test_rebase_continue_refuses_a_checkout_it_cannot_recognise(self):
+        path, saved = self.conflicted_draft()
+        self.finish_by_hand(path)
+        before = self.state(path)
+
+        self.git("checkout", "-q", "-b", "elsewhere", cwd=path)
+        self.assert_refused("stale-revision", drafts.rebase, self.repo, "tone-down", "continue")
+        self.git("checkout", "-q", "draft/tone-down", cwd=path)
+        (path / "loose.txt").write_text("loose\n", encoding="utf-8")
+        self.assert_refused("stale-revision", drafts.rebase, self.repo, "tone-down", "continue")
+        (path / "loose.txt").unlink()
+        self.git("reset", "-q", "--keep", saved, cwd=path)
+        self.assert_refused("stale-revision", drafts.rebase, self.repo, "tone-down", "continue")
+
+        self.assertEqual(self.state(path), before)
+
+    def test_rebase_continue_refuses_commits_the_draft_never_held(self):
+        path, _ = self.conflicted_draft()
+        self.finish_by_hand(path)
+        self.git("commit", "-q", "--allow-empty", "-m", "extra commit", cwd=path)
+        self.assert_refused("stale-revision", drafts.rebase, self.repo, "tone-down", "continue")
+
+    def test_rebase_abort_returns_to_the_saved_revision(self):
+        for finished in (False, True):
+            with self.subTest(finished_by_hand=finished):
+                path, saved = self.conflicted_draft()
+                if finished:
+                    self.finish_by_hand(path)
+
+                aborted = drafts.rebase(self.repo, "tone-down", "abort")
+
+                self.assertEqual(drafts._revision(path), saved)
+                self.assertFalse(drafts._rebase_in_progress(path))
+                self.assertTrue(aborted["state_matches_checkout"])
+                self.assertFalse(aborted["rebase_conflicted"])
+                self.assertTrue(aborted["can_rebase"])
+                self.assertNotIn("pending_rebase", self.state(path))
+                self.assertEqual((path / "README.md").read_text(encoding="utf-8"), "draft line\n")
+                drafts.discard(self.repo, "tone-down", self.remove_worktree)
+                self.git("reset", "-q", "--keep", "HEAD~1")
+
+    def test_rebase_abort_returns_a_draft_moved_without_a_record(self):
+        created = self.create()
+        path = Path(created["path"])
+        (path / "README.md").write_text("hand edit\n", encoding="utf-8")
+        self.git("commit", "-qam", "hand edit", cwd=path)
+        self.assert_refused("stale-revision", drafts.rebase, self.repo, "tone-down")
+        (path / "loose.txt").write_text("loose\n", encoding="utf-8")
+        self.assert_refused("dirty-draft", drafts.rebase, self.repo, "tone-down", "abort")
+        (path / "loose.txt").unlink()
+
+        aborted = drafts.rebase(self.repo, "tone-down", "abort")
+
+        self.assertEqual(drafts._revision(path), created["revision"])
+        self.assertTrue(aborted["state_matches_checkout"])
+        self.assertNotIn("pending_rebase", self.state(path))
+
+    def test_state_without_a_pending_rebase_behaves_as_before(self):
+        created = self.create()
+        path = Path(created["path"])
+        self.checkpoint("tone-down", created["revision"], "save-1", files={"README.md": b"draft line\n"})
+        self.assertNotIn("pending_rebase", self.state(path))
+        self.assertFalse(drafts.list_drafts(self.repo)[0]["rebase_conflicted"])
+        (self.repo / "README.md").write_text("installed line\n", encoding="utf-8")
+        self.git("add", "README.md")
+        self.git("commit", "-qm", "conflicting installed update")
+        # A rebase started by hand leaves no record, as every rebase did before the record existed.
+        self.git("rebase", "main", cwd=path, check=False)
+        self.assertTrue(drafts._rebase_in_progress(path))
+        self.assertTrue(drafts.list_drafts(self.repo)[0]["rebase_conflicted"])
+        self.assert_refused("rebase-conflict", drafts.discard, self.repo, "tone-down", self.remove_worktree)
+        self.resolve(path)
+        with self.assertRaises(drafts.DraftError) as refused:
+            drafts.rebase(self.repo, "tone-down", "continue")
+        self.assertEqual(refused.exception.code, "stale-revision")
+        self.assertIn("citizen draft rebase tone-down --abort", str(refused.exception))
+        # Refused before git ran: the hand-started rebase is untouched, the resolution still staged.
+        self.assertTrue(drafts._rebase_in_progress(path))
+        self.assertEqual(self.git("diff", "--cached", "--name-only", cwd=path).stdout.strip(), "README.md")
+        aborted = drafts.rebase(self.repo, "tone-down", "abort")
+        self.assertFalse(drafts._rebase_in_progress(path))
+        self.assertEqual(drafts._revision(path), self.state(path)["revision"])
+        self.assertTrue(aborted["state_matches_checkout"])
+        self.assertEqual((path / "README.md").read_text(encoding="utf-8"), "draft line\n")
+
+    def test_rebase_refused_before_it_starts_leaves_no_rebase_to_finish(self):
+        created = self.create()
+        path = Path(created["path"])
+        self.checkpoint("tone-down", created["revision"], "save-1", files={"draft.txt": b"draft\n"})
+        (self.repo / "installed.txt").write_text("installed\n", encoding="utf-8")
+        self.git("add", "installed.txt")
+        self.git("commit", "-qm", "installed update")
+        hook = self.repo / ".git" / "hooks" / "pre-rebase"
+        hook.parent.mkdir(parents=True, exist_ok=True)
+        hook.write_text("#!/bin/sh\necho 'pre-rebase hook refused' >&2\nexit 1\n", encoding="utf-8")
+        hook.chmod(0o755)
+        saved = self.state(path)["revision"]
+
+        with self.assertRaises(drafts.DraftError) as refused:
+            drafts.rebase(self.repo, "tone-down")
+
+        self.assertEqual(refused.exception.code, "git-failed")
+        self.assertIn("pre-rebase hook refused", str(refused.exception))
+        self.assertNotIn("pending_rebase", self.state(path))
+        self.assertEqual(drafts._revision(path), saved)
+        self.assertFalse(drafts.list_drafts(self.repo)[0]["rebase_conflicted"])
+        hook.unlink()
+        rebased = drafts.rebase(self.repo, "tone-down")
+        self.assertEqual(rebased["base_revision"], drafts._revision(self.repo))
+
+    def test_rebase_continue_opens_no_editor_when_git_editor_is_set(self):
+        path, _ = self.conflicted_draft()
+        self.resolve(path)
+        with mock.patch.dict(os.environ, {"GIT_EDITOR": "false"}):
+            rebased = drafts.rebase(self.repo, "tone-down", "continue")
+        self.assertFalse(drafts._rebase_in_progress(path))
+        self.assertTrue(rebased["state_matches_checkout"])
+        self.assertNotIn("pending_rebase", self.state(path))
+
+    def test_rebase_cli_passes_continue_and_abort_through(self):
+        old_repo = harness.REPO
+        harness.REPO = self.repo
+        self.addCleanup(setattr, harness, "REPO", old_repo)
+        for flags, action in (([], None), (["--continue"], "continue"), (["--abort"], "abort")):
+            with self.subTest(flags=flags), mock.patch.object(
+                drafts, "rebase", return_value={"name": "cli", "path": "draft-path"},
+            ) as rebase, redirect_stdout(StringIO()):
+                self.assertEqual(harness.main(["draft", "rebase", "cli", *flags, "--json"]), 0)
+            rebase.assert_called_once_with(mock.ANY, "cli", action)
+        with redirect_stdout(StringIO()), mock.patch("sys.stderr", StringIO()):
+            with self.assertRaises(SystemExit) as both:
+                harness.main(["draft", "rebase", "cli", "--continue", "--abort"])
+        self.assertEqual(both.exception.code, 2)
+
     def test_json_cli_uses_the_domain_and_discard_removes_worktree_and_branch(self):
         old_repo = harness.REPO
         harness.REPO = self.repo
