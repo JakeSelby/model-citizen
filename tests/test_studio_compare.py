@@ -30,9 +30,11 @@ FIXTURE = REPO / "studio" / "tests" / "fixtures" / "compare.json"
 FIRST_RUN = "00000000-0000-4000-8000-000000000001"
 SECOND_RUN = "00000000-0000-4000-8000-000000000002"
 BASE_REV, CANDIDATE_REV, OTHER_REV = "a" * 40, "b" * 40, "c" * 40
-# Every replay row names its price table; `stamp={}` builds a run that recorded none.
+# Every replay row names its price table. The value is fixed, not the checkout's own table,
+# because the committed fixture carries it; `stamp=UNPRICED` builds a run that recorded none.
 PRICES = "p" * 64
 PRICED = {"prices_sha256": PRICES}
+UNPRICED = {"prices_sha256": None}
 
 
 def spec(costs, tasks=("a", "b", "c"), passed=True):
@@ -72,22 +74,24 @@ class Runs:
 
     def add(self, run_id, selected, rows_by_revision, status="succeeded", stop_after=None, stamp=None):
         """`stop_after` keeps only that many tasks of the first target and stops at the cap, as
-        the native runner does, so the second target never launches. `stamp` replaces the default
-        price stamp on every row."""
+        the native runner does, so the second target never launches. `stamp` adds to or overrides
+        the stamp on every row; a field it sets to None is left off the row."""
         run_root = self.root / run_id
         run_root.mkdir()
+        stamps = dict(PRICED, **(stamp or {}))
+        priced = stamps["prices_sha256"] is not None
 
         def launch(command, **_kwargs):
             ref = command[command.index("--tag") + 1]
             rows = [dict(row, tag=ref, harness_sha=ref, model=selected.model, schema_version=1,
-                         **(PRICED if stamp is None else stamp))
+                         **{name: value for name, value in stamps.items() if value is not None})
                     for row in rows_for(rows_by_revision[ref])]
             if stop_after is not None:
                 kept = sorted({row["task"] for row in rows})[:stop_after]
                 write_native_result(command, [row for row in rows if row["task"] in kept],
-                                    stopped=True)
+                                    stopped=True, priced=priced)
                 return SimpleNamespace(returncode=1)
-            write_native_result(command, rows)
+            write_native_result(command, rows, priced=priced)
             return SimpleNamespace(returncode=0)
 
         replay.execute(selected, REPO, run_root / "replay", launch)
@@ -303,7 +307,7 @@ class CompareTests(unittest.TestCase):
         unpriced = "00000000-0000-4000-8000-00000000000b"
         self.runs.add(unpriced, request([target("branch", "main", BASE_REV),
                                          target("branch", "faster", CANDIDATE_REV)]),
-                      {BASE_REV: BASE, CANDIDATE_REV: CHEAPER}, stamp={})
+                      {BASE_REV: BASE, CANDIDATE_REV: CHEAPER}, stamp=UNPRICED)
         _status, payload = route_call(self.runs, sides((unpriced, 1), (FIRST_RUN, 2)))
         self.assertFalse(payload["comparable"])
         self.assertIsNone(payload["result"])
@@ -318,7 +322,7 @@ class CompareTests(unittest.TestCase):
         unpriced = "00000000-0000-4000-8000-00000000000c"
         self.runs.add(unpriced, request([target("branch", "main", BASE_REV),
                                          target("branch", "faster", CANDIDATE_REV)]),
-                      {BASE_REV: BASE, CANDIDATE_REV: CHEAPER}, stamp={})
+                      {BASE_REV: BASE, CANDIDATE_REV: CHEAPER}, stamp=UNPRICED)
         _status, payload = route_call(self.runs, sides((unpriced, 1), (unpriced, 2)))
         self.assertFalse(payload["comparable"])
         self.assertEqual(payload["refusals"], ["the base run did not record its price table",

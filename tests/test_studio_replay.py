@@ -1,5 +1,6 @@
 """The Studio live replay binds two targets, spend, native rows and table metrics."""
 import contextlib
+import functools
 import json
 import os
 import shlex
@@ -63,7 +64,21 @@ def row(tag, task, arm, rep, passed, cost):
             "harness_sha": ("a" * 40 if tag == "v0.17.0" else tag), "model": "claude-test"}
 
 
-def write_native_result(command, records, preflight=0.0, stopped=False):
+@functools.lru_cache(maxsize=None)
+def _price_table():
+    return replay._engine_module("replay_pair").sha256(REPO / "policy" / "prices.json")
+
+
+def price_stamp():
+    """The price-table stamp the native runner puts on every replay row, computed as it does."""
+    return {"prices_sha256": _price_table()}
+
+
+def write_native_result(command, records, preflight=0.0, stopped=False, priced=True):
+    """Stand in for the native runner's output. A row that names no price table gets the
+    runner's stamp; `priced=False` writes rows as a runner older than the stamp did."""
+    if priced:
+        records = [dict(price_stamp(), **item) for item in records]
     ref = command[command.index("--tag") + 1]
     run_cap = float(command[command.index("--run-cap") + 1])
     spend_cap = float(command[command.index("--spend-cap") + 1])
