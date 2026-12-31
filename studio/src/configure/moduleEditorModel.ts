@@ -38,6 +38,24 @@ export function revisionAfterSwitch(
   return saved.result;
 }
 
+/**
+ * A module's retained buffer once a save of that module has finished while another module had
+ * the editor. Text retained from the base the save was made from now rests on the checkpoint
+ * the save made, so coming back to the module needs no reload; text that equals the checkpoint
+ * is no longer retained. A buffer from any other base, or a save that made no checkpoint,
+ * leaves it as it was.
+ */
+export function retainedAfterLateSave(
+  retained: RetainedBuffer | undefined,
+  base: { sourceDigest: string; revision: string },
+  saved: { content: string; sourceDigest: string; revision: string | null },
+): RetainedBuffer | undefined {
+  if (!retained || !saved.revision) return retained;
+  if (retained.sourceDigest !== base.sourceDigest || retained.revision !== base.revision) return retained;
+  if (retained.content === saved.content) return undefined;
+  return { content: retained.content, saved: saved.content, sourceDigest: saved.sourceDigest, revision: saved.revision };
+}
+
 /** Whether text typed while a reload was reading must be kept rather than replaced. */
 export function keepsNewerBuffer(atStart: string, live: string): boolean {
   return atStart !== live;

@@ -10,7 +10,9 @@ import {
   loadDraftModule, previewDraftModule, saveDraftModule,
   type EditableModule, type ModulePreview,
 } from "./api";
-import { bufferKey, keepsNewerBuffer, openedBuffer, revisionAfterSwitch, type RetainedBuffer } from "./moduleEditorModel";
+import {
+  bufferKey, keepsNewerBuffer, openedBuffer, retainedAfterLateSave, revisionAfterSwitch, type RetainedBuffer,
+} from "./moduleEditorModel";
 import "./module-editing.css";
 
 const PREVIEW_DELAY_MS = 350;
@@ -306,6 +308,12 @@ export function ModuleEditor({ draft, revision, onRevision }: Props) {
           { draft, base: loadedRevision, result: result.saved ? result.result?.revision ?? null : null },
           { draft: inventoryDraft.current, revision: currentRevision.current },
         );
+        if (result.saved) {
+          const key = bufferKey(draft, selectedModule.key);
+          const kept = retainedAfterLateSave(retained.current.get(key), { sourceDigest, revision: loadedRevision },
+            { content: candidate, sourceDigest: result.content_digest, revision: result.result?.revision ?? null });
+          if (kept) retained.current.set(key, kept); else retained.current.delete(key);
+        }
         if (published) onRevision(published);
         return;
       }
@@ -424,6 +432,8 @@ export function ModuleEditor({ draft, revision, onRevision }: Props) {
       const canonicalRevision = result.draft.revision ?? currentRevision.current;
       setLoadedRevision(canonicalRevision);
       setPreview(null);
+      // Kept text over an unchanged checkpoint changes nothing the check waits on: ask for it.
+      if (newerBuffer) setPreviewRetry((value) => value + 1);
       setMessage(newerBuffer
         ? "Canonical draft module reloaded; newer unsaved text is retained. Nothing applied."
         : "Canonical draft module reloaded. Nothing applied.");
