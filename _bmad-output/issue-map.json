@@ -4,7 +4,7 @@
   "native_type_projection": "labels-only",
   "generated_at": "2026-09-22",
   "next_ids": {
-    "bug": 208,
+    "bug": 212,
     "chore": 124,
     "decision": 15,
     "epic": 30,
@@ -10174,6 +10174,19 @@
       "type": "bug",
       "native_type": "Bug",
       "artifact_path": "_bmad-output/implementation-artifacts/AH-B207.md",
+      "parent_bmad_id": null,
+      "parent_github_number": null,
+      "lifecycle": "active",
+      "provenance": "authored"
+    },
+    {
+      "bmad_id": "AH-B211",
+      "github_number": 1396,
+      "github_url": "https://github.com/JakeSelby/model-citizen/issues/1396",
+      "title": "A refused spawn releases its subagent-cap reservation",
+      "type": "bug",
+      "native_type": "Bug",
+      "artifact_path": "_bmad-output/implementation-artifacts/AH-B211.md",
       "parent_bmad_id": null,
       "parent_github_number": null,
       "lifecycle": "active",
