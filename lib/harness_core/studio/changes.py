@@ -1,18 +1,21 @@
 # SPDX-License-Identifier: MIT
 """The Changes inbox: every managed draft with where it stands, and the apply journal's history.
 
-A draft's status reads only what already exists: the apply journal (`apply.journal_path`) and the
-draft-test records (`draft_tests.read_records`). It is `applied` while the draft's current revision
-is the one its latest completed apply wrote and no rollback still in effect reverses it, `rolled
-back` when one does, `tested` when a test record names its current revision, and `open` otherwise.
+A draft's status reads only what already exists: the apply journal (`apply.journal_path`), the
+draft-test records (`draft_tests.read_records`) and the record of each run they name. It is
+`applied` while the draft's current revision is the one its latest completed apply wrote and no
+rollback still in effect reverses it, `rolled back` when one does, `tested` when a test record
+names its current revision and that record's run reached `succeeded`, and `open` otherwise: a run
+still queued or running, one that ended any other way, and one that cannot be read leave it open.
 Applying, testing and rolling back stay on their own governed paths; this module never writes.
 """
 from __future__ import annotations
 
+import os
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Callable, Dict, List, Mapping, Optional
 
-from . import draft_tests, drafts
+from . import draft_tests, drafts, runs
 from . import rollback as draft_rollback
 
 SCHEMA_VERSION = 1
@@ -43,14 +46,34 @@ def _in_effect_reversal(entries: List[Mapping[str, Any]], apply_id: str) -> Opti
     return None
 
 
+def _run_status(state_root: Path, run_id: str) -> Optional[str]:
+    """The status in a run's own record under `<state_root>/runs`, or None when it is missing or
+    unreadable. It reads as `runs.read_only_list` does, one run by id: no recovery, no writes."""
+    opened = []
+    try:
+        opened.append(os.open(str(state_root), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW))
+        opened.append(runs._open_readonly_directory(opened[-1], "runs"))
+        opened.append(runs._open_readonly_directory(opened[-1], run_id))
+        record = runs.RunSupervisor._validate_record(runs._load_json(opened[-1], "run.json"), run_id)
+    except (OSError, ValueError, TypeError):
+        return None
+    finally:
+        for descriptor in reversed(opened):
+            os.close(descriptor)
+    return record["status"]
+
+
 def _status(draft: Mapping[str, Any], entries: List[Mapping[str, Any]],
-            records: List[Mapping[str, Any]]) -> Dict[str, Any]:
+            records: List[Mapping[str, Any]],
+            run_status: Callable[[str], Optional[str]]) -> Dict[str, Any]:
     applies = [entry for entry in entries if entry["kind"] == "apply" and entry["status"] == "completed"
                and entry["draft_id"] == draft["draft_id"]]
     latest = applies[-1] if applies else None
     reversal = _in_effect_reversal(entries, latest["apply_id"]) if latest else None
     tests = [record for record in records if record.get("draft_id") == draft["draft_id"]]
-    tested = any(record.get("revision") == draft["revision"] for record in tests)
+    # any() stops at the first succeeded run, so only current-revision records cost a run read.
+    tested = any(record.get("revision") == draft["revision"]
+                 and run_status(str(record.get("run_id") or "")) == "succeeded" for record in tests)
     if latest is not None and latest["revision"] == draft["revision"]:
         status = "rolled back" if reversal is not None else "applied"
     else:
@@ -70,7 +93,7 @@ def inbox(repo: Path, home: Path, tests_root: Path) -> Dict[str, Any]:
     listed = []
     for draft in drafts.list_drafts(repo):
         item = dict(draft)
-        item.update(_status(draft, entries, records))
+        item.update(_status(draft, entries, records, lambda run_id: _run_status(Path(tests_root), run_id)))
         listed.append(item)
     return {"schema_version": SCHEMA_VERSION, "drafts": listed}
 
