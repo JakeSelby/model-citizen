@@ -12,10 +12,14 @@ from decimal import Decimal
 from pathlib import Path
 
 from . import free_suites, run_store, spend_guard
-from .runs import (RunError, RunSupervisor, SuiteCatalog, TERMINAL, process_identity,
-                   terminate_owned_group, utc_now)
+from .runs import (RunError, RunSupervisor, SuiteCatalog, TERMINAL, charge_spend_cap,
+                   process_identity, terminate_owned_group, utc_now)
 
 MAX_FREE_RESULT_BYTES = 4 * 1024 * 1024
+
+
+def _failure_reason(exc: BaseException) -> str:
+    return "run worker failed: " + (str(exc) if isinstance(exc, RunError) else "I/O failure")
 
 
 def _free_case_results(supervisor, run_id, record, returncode):
@@ -159,17 +163,34 @@ def execute(supervisor: RunSupervisor, run_id: str, admission_token: str) -> int
             record["reason"] = "suite process identity could not be established"
             if not stopped:
                 record["capacity_reserved"] = True
+            else:
+                supervisor._record_final_spend_locked(record)
             supervisor._write(record)
             if stopped:
+                supervisor._settle_usage_locked(record)
                 supervisor._admit_locked()
             return 1
         try:
             supervisor._write(record)
-        except (OSError, RunError):
+        except (OSError, RunError) as exc:
             stopped = terminate_owned_group(process.pid, process=process)
             stdout.close()
             stderr.close()
             if stopped:
+                if record["cost_class"] == "spends_usage":
+                    # The stored record shows no start, so the ordinary failure path would
+                    # settle no spend for a paid command that did run.
+                    with contextlib.suppress(OSError, RunError):
+                        current = supervisor._read(run_id)
+                        if current["status"] not in TERMINAL:
+                            current.pop("admission_token", None)
+                            current["status"] = "failed"
+                            current["started_at"] = record["started_at"]
+                            current["completed_at"] = utc_now()
+                            current["reason"] = _failure_reason(exc)
+                            supervisor._record_final_spend_locked(current)
+                            supervisor._write(current)
+                            supervisor._settle_usage_locked(current)
                 raise
             # The command outlived its stop: keep its slot reserved rather than letting the
             # ordinary failure path admit queued work beside it.
@@ -233,9 +254,12 @@ def execute(supervisor: RunSupervisor, run_id: str, admission_token: str) -> int
                     record["case_results"] = paid_result["cases"]
                     if paid_result["stop_reason"] is not None:
                         record["spend_stop_reason"] = paid_result["stop_reason"]
+                else:
+                    charge_spend_cap(record)
             elif paid_error is not None:
                 record["status"] = "failed"
                 record["reason"] = paid_error
+                charge_spend_cap(record)
             elif paid_result is not None:
                 record["spend_actual"] = paid_result["spend_usd"]
                 record["case_results"] = paid_result["cases"]
@@ -286,8 +310,7 @@ def main(argv=None) -> int:
     except (OSError, RunError) as exc:
         if supervisor is not None:
             with contextlib.suppress(OSError, RunError):
-                detail = str(exc) if isinstance(exc, RunError) else "I/O failure"
-                supervisor.fail(args.run_id, "run worker failed: " + detail,
+                supervisor.fail(args.run_id, _failure_reason(exc),
                                 admission_token=args.admission_token)
         return 2
 

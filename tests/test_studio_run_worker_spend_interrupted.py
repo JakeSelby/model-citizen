@@ -1,4 +1,4 @@
-"""A paid run that is timed out or cancelled still records the spend its runner reported."""
+"""A paid run that is timed out or cancelled records the spend its runner reported, or its cap."""
 import base64
 import json
 import os
@@ -42,17 +42,21 @@ class InterruptedPaidRunTests(unittest.TestCase):
         self.catalog.write_text(json.dumps({"schema_version": 1, "suites": [{
             "id": "paid-suite", "version": 1, "argv": [sys.executable, "-c", REPORT_THEN_WAIT],
             "parameters": {}, "cost_class": "spends_usage", "expected_duration_seconds": 1,
+            "timeout_seconds": seconds, "targets": ["installed"], "cases": ["case-one"]}, {
+            "id": "silent-suite", "version": 1,
+            "argv": [sys.executable, "-c", "import time; time.sleep(60)"],
+            "parameters": {}, "cost_class": "spends_usage", "expected_duration_seconds": 1,
             "timeout_seconds": seconds, "targets": ["installed"], "cases": ["case-one"]}]}))
         self.supervisor = runs.RunSupervisor(self.root / "studio", self.catalog, 1,
                                              target_service=FixtureTargetService())
         self.addCleanup(self.supervisor.close)
 
-    def created(self):
-        preview = self.supervisor.spend_preview("paid-suite", {}, "installed", "current",
+    def created(self, suite="paid-suite"):
+        preview = self.supervisor.spend_preview(suite, {}, "installed", "current",
                                                 "0.2", "1", "api_credit")
         with mock.patch.object(self.supervisor, "_admit_locked"):
             return self.supervisor.start(
-                "paid-suite", {}, "installed", "current",
+                suite, {}, "installed", "current",
                 confirmed=preview["confirmation_token"], max_budget_usd="0.2",
                 spend_cap_usd="1", pricing_source="api_credit")["run_id"]
 
@@ -76,11 +80,7 @@ class InterruptedPaidRunTests(unittest.TestCase):
         self.assertEqual(final["spend_stop_reason"], "runner_failure")
         self.assertEqual(final["usage_ledger_state"], "recorded")
 
-    def test_a_cancelled_run_keeps_the_spend_its_runner_reported(self):
-        # Longer than the readiness wait, so a slow host cannot time the run out before the cancel.
-        self.use_timeout(40)
-        run_id = self.created()
-        token = self.starting(run_id)
+    def run_in_thread(self, run_id, token):
         def work():
             # A worker runs in its own process with its own supervisor; one per thread here.
             own = runs.RunSupervisor(self.root / "studio", self.catalog, 1,
@@ -91,6 +91,13 @@ class InterruptedPaidRunTests(unittest.TestCase):
                 own.close()
         worker = threading.Thread(target=work)
         worker.start()
+        return worker
+
+    def test_a_cancelled_run_keeps_the_spend_its_runner_reported(self):
+        # Longer than the readiness wait, so a slow host cannot time the run out before the cancel.
+        self.use_timeout(40)
+        run_id = self.created()
+        worker = self.run_in_thread(run_id, self.starting(run_id))
         result = self.root / "studio" / "runs" / run_id / "spend-result.json"
         deadline = time.monotonic() + 20
         while not result.exists() and time.monotonic() < deadline:
@@ -102,6 +109,46 @@ class InterruptedPaidRunTests(unittest.TestCase):
             worker.join(30)
         final = self.supervisor.show(run_id)
         self.assertEqual((final["status"], final["spend_actual"]), ("cancelled", 0.3))
+        self.assertNotIn("spend_basis", final)
+
+    def assert_charged_the_cap(self, final, status):
+        self.assertEqual((final["status"], final["spend_actual"], final["spend_basis"]),
+                         (status, 1.0, "cap"))
+        self.assertEqual(final["usage_ledger_state"], "recorded")
+        self.assertIn("no spend result was readable", final["reason"])
+        rows = [json.loads(line) for line in
+                (self.root / "usage.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([(row["run_id"], row["spend_usd"], row["spend_basis"]) for row in rows],
+                         [(final["run_id"], 1.0, "cap")])
+
+    def test_a_timed_out_run_with_no_result_is_charged_its_cap(self):
+        run_id = self.created("silent-suite")
+        run_worker.execute(self.supervisor, run_id, self.starting(run_id))
+        self.assert_charged_the_cap(self.supervisor.show(run_id), "timed_out")
+
+    def test_a_cancelled_run_with_no_result_is_charged_its_cap(self):
+        self.use_timeout(40)
+        run_id = self.created("silent-suite")
+        worker = self.run_in_thread(run_id, self.starting(run_id))
+        deadline = time.monotonic() + 20
+        while (self.supervisor.show(run_id)["status"] != "running"
+               and time.monotonic() < deadline):
+            time.sleep(0.05)
+        self.supervisor.cancel(run_id)
+        worker.join(30)
+        self.assert_charged_the_cap(self.supervisor.show(run_id), "cancelled")
+
+    def test_a_run_whose_command_never_started_records_no_spend(self):
+        run_id = self.created("silent-suite")
+        token = self.starting(run_id)
+        with mock.patch.object(run_worker.subprocess, "Popen", side_effect=OSError("refused")):
+            self.assertEqual(run_worker.execute(self.supervisor, run_id, token), 1)
+        final = self.supervisor.show(run_id)
+        self.assertEqual((final["status"], final["reason"]),
+                         ("failed", "suite process could not start"))
+        for name in ("spend_actual", "spend_basis", "usage_ledger_state", "started_at"):
+            self.assertNotIn(name, final)
+        self.assertFalse((self.root / "usage.jsonl").exists())
 
 
 if __name__ == "__main__":
