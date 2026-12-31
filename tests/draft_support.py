@@ -149,10 +149,16 @@ def draft_branches(repo: Path = ROOT) -> Set[str]:
 
 
 def draft_worktree_registered(name: str, repo: Path = ROOT) -> bool:
-    listed = subprocess.run(
-        ["git", "-C", str(repo), "worktree", "list", "--porcelain"],
-        capture_output=True, text=True, check=True,
-    )
+    # git's listing exits 128 when another process removes the repository's last linked worktree
+    # as it reads `.git/worktrees`; the next listing is sound, so only a repeated failure is one.
+    for attempt in range(5):
+        listed = subprocess.run(
+            ["git", "-C", str(repo), "worktree", "list", "--porcelain"],
+            capture_output=True, text=True, check=attempt == 4,
+        )
+        if not listed.returncode:
+            break
+        time.sleep(0.05)
     return ("branch refs/heads/draft/" + name) in listed.stdout.splitlines()
 
 

@@ -173,6 +173,34 @@ class VanishingWorktreeTests(unittest.TestCase):
                 drafts.read_config(self.repo, "kept")
         self.assertEqual(caught.exception.code, "not-a-draft")
 
+    def _listing_failing(self, times):
+        """`_git` whose worktree listing exits 128 `times` times, as it does mid-removal."""
+        real, left = drafts._git, [times]
+
+        def git_tripped(repo, *args, **kwargs):
+            if args[:2] == ("worktree", "list") and left[0]:
+                left[0] -= 1
+                failed = subprocess.CompletedProcess(
+                    ["git"], 128, "", "fatal: Invalid path '.git/worktrees': No such file")
+                if kwargs.get("check", True):
+                    raise drafts.DraftError("git-failed", failed.stderr)
+                return failed
+            return real(repo, *args, **kwargs)
+
+        return mock.patch.object(drafts, "_git", side_effect=git_tripped)
+
+    def test_a_listing_tripped_by_another_removal_is_asked_again(self):
+        with self._listing_failing(2), mock.patch.object(drafts.time, "sleep"):
+            listed = [Path(path).resolve() for path in drafts._registered_worktrees(self.repo)]
+        self.assertIn(self.draft, listed)
+
+    def test_a_listing_that_keeps_failing_is_still_refused(self):
+        with self._listing_failing(drafts.LISTING_ATTEMPTS), \
+                mock.patch.object(drafts.time, "sleep"), \
+                self.assertRaises(drafts.DraftError) as raised:
+            list(drafts._registered_worktrees(self.repo))
+        self.assertEqual(raised.exception.code, "git-failed")
+
     def test_a_present_checkout_that_git_refuses_fails_only_when_it_holds_a_draft(self):
         (self.other / ".git").write_text("gitdir: " + str(self.root / "missing") + "\n",
                                          encoding="utf-8")

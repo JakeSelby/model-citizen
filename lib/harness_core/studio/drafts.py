@@ -339,10 +339,27 @@ def _create_locked(
         raise DraftError("create-failed", str(primary)) from primary
 
 
+LISTING_ATTEMPTS = 5
+
+
+def _worktree_listing(repo: Path) -> str:
+    """git's worktree list, asked again when another process's removal trips it.
+
+    Removing a repository's last linked worktree deletes `.git/worktrees`, and a listing that
+    reads the folder at that moment exits 128. The next one sees a settled repository, so only
+    a listing that keeps failing is the repository's own fault.
+    """
+    for _ in range(LISTING_ATTEMPTS - 1):
+        run = _git(repo, "worktree", "list", "--porcelain", check=False)
+        if not run.returncode:
+            return run.stdout
+        time.sleep(0.05)
+    return _git(repo, "worktree", "list", "--porcelain").stdout
+
+
 def _registered_worktrees(repo: Path) -> Iterable[Path]:
     """Yield the checkouts git lists and does not mark prunable, without touching any of them."""
-    out = _git(repo, "worktree", "list", "--porcelain")
-    for block in out.stdout.strip().split("\n\n"):
+    for block in _worktree_listing(repo).strip().split("\n\n"):
         record = block.splitlines()
         line = next((item for item in record if item.startswith("worktree ")), None)
         if line is None or "bare" in record or any(
