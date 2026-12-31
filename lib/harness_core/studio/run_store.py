@@ -243,11 +243,12 @@ def _legal_transition(previous: Mapping[str, Any], current: Mapping[str, Any]) -
         return dict(current) == expected
     if not (before == "orphaned" and after == "orphaned"
             and previous.get("capacity_reserved") is True
-            and "capacity_reserved" not in current):
+            and "capacity_reserved" not in current
+            and "capacity_group" not in current):
         return False
     # Releasing a reservation is when a reserved orphan becomes final, so the same write may
-    # settle its spend; nothing else may change with it.
-    moving = RELEASE_SETTLEMENT_FIELDS | {"capacity_reserved"}
+    # settle its spend and drop the group it watched; nothing else may change with it.
+    moving = RELEASE_SETTLEMENT_FIELDS | {"capacity_reserved", "capacity_group"}
     if ({name: value for name, value in current.items() if name not in moving}
             != {name: value for name, value in previous.items() if name not in moving}):
         return False

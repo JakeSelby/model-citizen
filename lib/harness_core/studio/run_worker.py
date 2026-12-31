@@ -162,7 +162,9 @@ def execute(supervisor: RunSupervisor, run_id: str, admission_token: str) -> int
             record["completed_at"] = utc_now()
             record["reason"] = "suite process identity could not be established"
             if not stopped:
+                # The command leads its own session; its pid stays watchable as a group id.
                 record["capacity_reserved"] = True
+                record["capacity_group"] = process.pid
             else:
                 supervisor._record_final_spend_locked(record)
             supervisor._write(record)
