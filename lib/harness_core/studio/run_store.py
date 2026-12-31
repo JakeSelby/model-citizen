@@ -50,6 +50,8 @@ IMMUTABLE_FIELDS = (
     "case_identities", "spend_estimate", "spend_cap", "pricing_identity",
 )
 OPTIONAL_IMMUTABLE_FIELDS = ("rerun_of",)
+RELEASE_SETTLEMENT_FIELDS = frozenset(("spend_actual", "spend_basis", "spend_stop_reason",
+                                       "case_results", "usage_ledger_state", "reason"))
 LEGAL_TRANSITIONS = {
     "queued": frozenset(("admitted", "cancelled")),
     "admitted": frozenset(("starting", "failed", "cancelled", "orphaned")),
@@ -239,9 +241,21 @@ def _legal_transition(previous: Mapping[str, Any], current: Mapping[str, Any]) -
             and current.get("usage_ledger_state") == "recorded"):
         expected = dict(previous, usage_ledger_state="recorded")
         return dict(current) == expected
-    return (before == "orphaned" and after == "orphaned"
+    if not (before == "orphaned" and after == "orphaned"
             and previous.get("capacity_reserved") is True
-            and "capacity_reserved" not in current)
+            and "capacity_reserved" not in current
+            and "capacity_group" not in current):
+        return False
+    # Releasing a reservation is when a reserved orphan becomes final, so the same write may
+    # settle its spend and drop the group it watched; nothing else may change with it.
+    moving = RELEASE_SETTLEMENT_FIELDS | {"capacity_reserved", "capacity_group"}
+    if ({name: value for name, value in current.items() if name not in moving}
+            != {name: value for name, value in previous.items() if name not in moving}):
+        return False
+    if "spend_actual" in previous or "spend_actual" not in current:
+        return all(current.get(name) == previous.get(name) for name in RELEASE_SETTLEMENT_FIELDS)
+    return (current.get("usage_ledger_state") == "pending"
+            and not any(name in previous for name in RELEASE_SETTLEMENT_FIELDS - {"reason"}))
 
 
 def _read_metadata(directory_fd: int) -> Optional[Dict[str, Any]]:
@@ -891,6 +905,8 @@ def studio_record(record: Mapping[str, Any], metadata: Mapping[str, Any]) -> Dic
                                    SIDECAR_META_NAME)] + [AUTHORITY_NAME],
         "raw": raw,
     }
+    if "spend_basis" in record:
+        normalized["spend"]["basis"] = record["spend_basis"]
     return _seal_index_record(normalized, str(metadata["creation_digest"]), metadata)
 
 

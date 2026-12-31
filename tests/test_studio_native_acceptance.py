@@ -336,7 +336,8 @@ class StudioNativeAcceptanceTests(unittest.TestCase):
         admission = studio_native.SupervisorAdmission(
             supervisor, target_service, self.directory / "native-evidence")
         admission.identity = mock.Mock(return_value={"source_commit": COMMIT})
-        admission._validate_target = mock.Mock()
+        bound = {"tree": "e" * 40, "config_digest": "d" * 64}
+        admission._validate_target = mock.Mock(return_value=bound)
         target = {"kind": "worktree", "ref": "/target", "source_commit": None}
         spend = {"max_budget_usd": "0.20", "spend_cap_usd": "1.00",
                  "pricing_source": "api_credit"}
@@ -353,7 +354,7 @@ class StudioNativeAcceptanceTests(unittest.TestCase):
 
         supervisor.spend_preview.assert_called_once_with(
             "native-acceptance", parameters, "worktree", "/target",
-            "0.20", "1.00", "api_credit")
+            "0.20", "1.00", "api_credit", target_identity=bound)
         supervisor.start.assert_called_once_with(
             "native-acceptance", parameters, "worktree", "/target",
             confirmed="f" * 64, max_budget_usd="0.20",
@@ -371,7 +372,8 @@ class StudioNativeAcceptanceTests(unittest.TestCase):
                 self.records = []
                 self.target_service = TargetService()
 
-            def spend_preview(self, suite_id, parameters, kind, root, maximum, cap, pricing):
+            def spend_preview(self, suite_id, parameters, kind, root, maximum, cap, pricing,
+                              **_bound):
                 self.parameters = parameters
                 return {
                     "estimate": {"amount_usd": None, "basis": "no_history",
@@ -598,6 +600,86 @@ class StudioNativeAcceptanceTests(unittest.TestCase):
         self.assertEqual(first["selection"]["target_ref"], first["selection"]["source_commit"])
         self.assertEqual(resumed["selection"]["source_commit"],
                          first["selection"]["source_commit"])
+
+    def binding_launch(self):
+        root = Path(os.path.realpath(self.directory))
+        repository = root / "binding-repository"
+        repository.mkdir()
+        subprocess.run(["git", "init", "-q", "-b", "main", str(repository)], check=True)
+        subprocess.run(["git", "-C", str(repository), "config", "user.name", "Test"], check=True)
+        subprocess.run(["git", "-C", str(repository), "config", "user.email", "test"], check=True)
+        (repository / "bin").mkdir()
+        harness = repository / "bin" / "harness"
+        harness.write_text("#!/usr/bin/env python3\nraise SystemExit(0)\n", encoding="utf-8")
+        harness.chmod(0o755)
+        (repository / "VERSION").write_text("0.18.0\n", encoding="utf-8")
+        (repository / "tracked.txt").write_text("previewed\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(repository), "add", "."], check=True)
+        subprocess.run(["git", "-C", str(repository), "commit", "-qm", "target"], check=True)
+        state = root / "binding-state"
+        service = targets.TargetService(repository)
+        supervisor = runs.RunSupervisor(
+            state, REPO / "policy" / "studio" / "suites.json", target_service=service)
+        self.addCleanup(supervisor.close)
+        adapter = studio_native.NativeRunAdapter(
+            REPO, state, studio_native.SupervisorAdmission(
+                supervisor, service, state / "native-evidence"))
+        return repository, supervisor, adapter
+
+    def assert_refused_without_a_run(self, supervisor, adapter, selected, token):
+        spend = {"max_budget_usd": "0.20", "spend_cap_usd": "1.00",
+                 "pricing_source": "api_credit"}
+        with mock.patch.object(supervisor, "_admit_locked") as admit:
+            with self.assertRaisesRegex(
+                    runs.RunError, r"^target changed since the preview; preview again$"):
+                adapter.start(selected, spend, token)
+        admit.assert_not_called()
+        self.assertEqual(supervisor.list(), [])
+        self.assertEqual(os.listdir(str(supervisor.state_root / "preparations")), [])
+        self.assertEqual(os.listdir(str(supervisor.targets_dir)), [])
+        self.assertFalse((supervisor.state_root.parent / "usage.jsonl").exists())
+        # Like every refusal after the build, the token is not used up.
+        self.assertTrue((supervisor.state_root / "confirmations"
+                         / supervisor._confirmation_name(token)).is_file())
+
+    def test_launch_refuses_a_branch_that_moved_after_an_unpinned_preview(self):
+        repository, supervisor, adapter = self.binding_launch()
+        spend = {"max_budget_usd": "0.20", "spend_cap_usd": "1.00",
+                 "pricing_source": "api_credit"}
+        selected = {**self.selection.public(), "source_commit": "",
+                    "target_kind": "branch", "target_ref": "main"}
+        preview = adapter.preview(selected, spend)
+        (repository / "tracked.txt").write_text("moved\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(repository), "commit", "-qam", "moved"], check=True)
+
+        self.assert_refused_without_a_run(
+            supervisor, adapter, selected, preview["confirmation_token"])
+
+        again = adapter.preview(selected, spend)
+        with mock.patch.object(supervisor, "_admit_locked"):
+            started = adapter.start(selected, spend, again["confirmation_token"])
+        moved = subprocess.run(["git", "-C", str(repository), "rev-parse", "main"],
+                               capture_output=True, text=True, check=True).stdout.strip()
+        self.assertEqual(started["selection"]["source_commit"], moved)
+
+    def test_launch_refuses_a_worktree_edited_after_its_preview(self):
+        repository, supervisor, adapter = self.binding_launch()
+        worktree = Path(os.path.realpath(self.directory)) / "binding-worktree"
+        subprocess.run(["git", "-C", str(repository), "worktree", "add", "-q",
+                        "--detach", str(worktree)], check=True)
+        self.addCleanup(lambda: subprocess.run(
+            ["git", "-C", str(repository), "worktree", "remove", "--force", str(worktree)],
+            capture_output=True, check=False))
+        (worktree / "tracked.txt").write_text("dirty\n", encoding="utf-8")
+        spend = {"max_budget_usd": "0.20", "spend_cap_usd": "1.00",
+                 "pricing_source": "api_credit"}
+        selected = {**self.selection.public(), "source_commit": "",
+                    "target_kind": "worktree", "target_ref": str(worktree)}
+        preview = adapter.preview(selected, spend)
+        (worktree / "tracked.txt").write_text("edited after the preview\n", encoding="utf-8")
+
+        self.assert_refused_without_a_run(
+            supervisor, adapter, selected, preview["confirmation_token"])
 
     def test_commit_lookup_remains_reliable_after_more_than_one_hundred_runs(self):
         admission = studio_native.SupervisorAdmission(

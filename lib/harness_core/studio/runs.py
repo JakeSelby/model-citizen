@@ -99,6 +99,31 @@ def utc_now() -> str:
     return dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+def command_started(record: Mapping[str, Any]) -> bool:
+    """Whether the run's command was launched: only the worker writes `started_at` and
+    `command_pid`, right after the command process exists, and no later write removes them.
+    `capacity_group` is not evidence: it may name a runner that never launched the command."""
+    return "started_at" in record or "command_pid" in record
+
+
+def charge_spend_cap(record: Dict[str, Any]) -> bool:
+    """Charge a final paid run that left no readable spend result its whole-run cap.
+
+    Unknown spend is assumed to be the most the run was allowed to spend, so a lost or corrupt
+    result never records less than may have been charged. A run whose command never started is
+    charged nothing, and a reported spend is never replaced."""
+    if (record.get("cost_class") != "spends_usage" or not command_started(record)
+            or "spend_actual" in record):
+        return False
+    cap = record["spend_cap"]["spend_cap_usd"]
+    record["spend_actual"] = float(Decimal(cap))
+    record["spend_basis"] = "cap"
+    record["usage_ledger_state"] = "pending"
+    note = "spend assumed at the %s USD cap because no spend result was readable" % cap
+    record["reason"] = record["reason"] + "; " + note if record.get("reason") else note
+    return True
+
+
 def _strict_keys(value: Mapping[str, Any], allowed: Iterable[str], where: str) -> None:
     extra = set(value) - set(allowed)
     if extra:
@@ -358,6 +383,33 @@ def _load_json(directory_fd: int, name: str) -> Dict[str, Any]:
     return value
 
 
+def _valid_target_identity(value: Any) -> bool:
+    return (isinstance(value, dict) and set(value) == {"tree", "config_digest"}
+            and isinstance(value.get("tree"), str)
+            and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", value["tree"]) is not None
+            and isinstance(value.get("config_digest"), str)
+            and re.fullmatch(r"[0-9a-f]{64}", value["config_digest"]) is not None)
+
+
+def built_target_identity(prepared: Any) -> Optional[Dict[str, str]]:
+    """The content a built target runs: its source's git tree and its configuration digest.
+
+    The tree, not the commit, because a dirty worktree's snapshot commit is new on every build
+    while its tree stays the same for the same content. None when the build names no source."""
+    if not isinstance(prepared, Mapping) or not isinstance(prepared.get("source_path"), str):
+        return None
+    try:
+        done = subprocess.run(
+            ["git", "-C", prepared["source_path"], "rev-parse", "--verify", "HEAD^{tree}"],
+            capture_output=True, text=True, timeout=30, check=False)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RunError("run target identity is unavailable") from exc
+    value = {"tree": done.stdout.strip().lower(), "config_digest": prepared.get("config_digest")}
+    if done.returncode or not _valid_target_identity(value):
+        raise RunError("run target identity is unavailable")
+    return value
+
+
 def _open_directory(parent_fd: int, name: str, create: bool = False) -> int:
     if not name or name in (".", "..") or os.sep in name:
         raise RunError("run state has an unsafe directory name")
@@ -418,6 +470,15 @@ def _group_exists(pgid: int) -> bool:
         return False
     except PermissionError:
         return True
+
+
+def capacity_held(record: Mapping[str, Any]) -> bool:
+    """Whether a reserved orphan's process group may still be running.
+
+    `capacity_group` names a group whose leader's identity was never established, so it is only
+    probed here and never signalled: a reused id could belong to an unrelated process."""
+    return any(isinstance(record.get(name), int) and _group_exists(record[name])
+               for name in ("command_pid", "capacity_group"))
 
 
 def terminate_group(pgid: int, identity: str, timeout: float = 5.0) -> bool:
@@ -605,7 +666,7 @@ class RunSupervisor:
         optional = {"admission_token", "runner_pid", "runner_identity", "command_pid", "command_identity",
                     "started_at", "completed_at", "reason", "returncode", "capacity_reserved",
                     "spend_actual", "spend_stop_reason", "case_results", "usage_ledger_state",
-                    "rerun_of"}
+                    "rerun_of", "spend_basis", "capacity_group"}
         lifecycle_optional = optional - {"rerun_of"}
         if set(record) - required - optional or required - set(record):
             raise RunError("run state record has unsupported or missing fields")
@@ -732,7 +793,7 @@ class RunSupervisor:
                     raise RunError("run state record has an invalid " + name) from exc
                 if parsed.tzinfo is None:
                     raise RunError("run state record has an invalid " + name)
-        for name in ("runner_pid", "command_pid"):
+        for name in ("runner_pid", "command_pid", "capacity_group"):
             if name in record and (not isinstance(record[name], int)
                                    or isinstance(record[name], bool)
                                    or not 1 <= record[name] <= (2 ** 31 - 1)):
@@ -749,6 +810,9 @@ class RunSupervisor:
         if ("spend_stop_reason" in record
                 and record["spend_stop_reason"] not in spend_guard.STOP_REASONS):
             raise RunError("run state record has invalid spend stop reason")
+        if "spend_basis" in record and (record["spend_basis"] != "cap" or not paid
+                                         or "spend_actual" not in record):
+            raise RunError("only a paid run with actual spend may carry a spend basis")
         if "case_results" in record:
             results = record["case_results"]
             paid_shape = (paid and all(isinstance(item, dict)
@@ -810,12 +874,15 @@ class RunSupervisor:
             raise RunError("cancel-requested run state has no runner identity")
         if "capacity_reserved" in record and record["status"] != "orphaned":
             raise RunError("only an orphaned run may reserve capacity")
+        if "capacity_group" in record and ("capacity_reserved" not in record
+                                           or "command_pid" in record):
+            raise RunError("only a reservation without a command identity may name its group")
         return record
 
     @staticmethod
     def _public(record: Mapping[str, Any]) -> Dict[str, Any]:
         private = {"admission_token", "argv", "parameters", "stdout_path", "stderr_path",
-                   "worker_log_path", "profile_path"}
+                   "worker_log_path", "profile_path", "capacity_group"}
         public = {name: value for name, value in record.items() if name not in private}
         target = record.get("target", {})
         public["target"] = {"kind": target.get("kind"), "reference_set": bool(target.get("ref"))}
@@ -879,26 +946,40 @@ class RunSupervisor:
             raise RunError("paid run requires a valid confirmation token")
         return hashlib.sha256(token.encode("ascii")).hexdigest() + ".json"
 
-    def _issue_confirmation_locked(self, request_digest: str) -> str:
-        token = secrets.token_hex(32)
-        _atomic_json(self._confirmations_fd, self._confirmation_name(token), {
+    def _issue_confirmation_locked(
+            self, request_digest: str,
+            target_identity: Optional[Mapping[str, str]] = None) -> str:
+        value: Dict[str, Any] = {
             "schema_version": 1,
             "request_digest": request_digest,
             "created_at": utc_now(),
-        })
+        }
+        if target_identity is not None:
+            if not _valid_target_identity(target_identity):
+                raise RunError("paid run target identity is invalid")
+            value["target_identity"] = dict(target_identity)
+        token = secrets.token_hex(32)
+        _atomic_json(self._confirmations_fd, self._confirmation_name(token), value)
         return token
 
-    def _check_confirmation_locked(self, token: Optional[str], request_digest: str) -> str:
+    def _load_confirmation_locked(self, token: Optional[str],
+                                  request_digest: str) -> Tuple[str, Dict[str, Any]]:
         name = self._confirmation_name(token or "")
         try:
             pending = _load_json(self._confirmations_fd, name)
         except RunError as exc:
             raise RunError("paid run confirmation is missing, invalid, or already used") from exc
-        if (set(pending) != {"schema_version", "request_digest", "created_at"}
+        keys = {"schema_version", "request_digest", "created_at"}
+        if (set(pending) not in (keys, keys | {"target_identity"})
+                or ("target_identity" in pending
+                    and not _valid_target_identity(pending["target_identity"]))
                 or not isinstance(pending.get("request_digest"), str)
                 or not hmac.compare_digest(pending["request_digest"], request_digest)):
             raise RunError("paid run confirmation does not match the exact displayed request")
-        return name
+        return name, pending
+
+    def _check_confirmation_locked(self, token: Optional[str], request_digest: str) -> str:
+        return self._load_confirmation_locked(token, request_digest)[0]
 
     def _consume_confirmation_locked(self, token: Optional[str], request_digest: str) -> None:
         name = self._check_confirmation_locked(token, request_digest)
@@ -1139,9 +1220,10 @@ class RunSupervisor:
                 _DETACHED_WORKERS.pop(pid, None)
         for record in self._records():
             if record.get("capacity_reserved") is True:
-                command_pid = record.get("command_pid")
-                if not isinstance(command_pid, int) or not _group_exists(command_pid):
+                if not capacity_held(record):
                     record.pop("capacity_reserved")
+                    record.pop("capacity_group", None)
+                    self._record_final_spend_locked(record)
                     self._write(record)
                 continue
             if record.get("status") not in ACTIVE:
@@ -1162,6 +1244,8 @@ class RunSupervisor:
             record["reason"] = "supervisor or command identity was not recoverable"
             if not stopped:
                 record["capacity_reserved"] = True
+            else:
+                self._record_final_spend_locked(record)
             self._write(record)
         for record in self._records():
             self._settle_usage_locked(record)
@@ -1210,6 +1294,8 @@ class RunSupervisor:
             record["completed_at"] = utc_now()
             record["reason"] = "run worker identity could not be established"
             record["capacity_reserved"] = True
+            # The worker leads its own session, so its pid is the group to watch.
+            record["capacity_group"] = process.pid
             _DETACHED_WORKERS[process.pid] = process
             self._write(record)
             return
@@ -1227,10 +1313,12 @@ class RunSupervisor:
             for record in records:
                 if record.get("capacity_reserved") is not True:
                     continue
-                command_pid = record.get("command_pid")
-                if not isinstance(command_pid, int) or not _group_exists(command_pid):
+                if not capacity_held(record):
                     record.pop("capacity_reserved")
+                    record.pop("capacity_group", None)
+                    self._record_final_spend_locked(record)
                     self._write(record)
+                    self._settle_usage_locked(record)
                     released = True
             if released:
                 continue
@@ -1318,6 +1406,10 @@ class RunSupervisor:
               estimate_ceiling_usd: Any = None,
               expected_argv: Optional[Sequence[str]] = None,
               expected_cases: Optional[Sequence[str]] = None) -> Dict[str, Any]:
+        """Queue a run and return its public record.
+
+        An error raised once the run exists carries the run's id as `run_id`, so a caller can
+        bind to the run instead of treating the error as a refusal; an earlier error has none."""
         suite, argv, cases = self._start_request(suite_id, parameters, target_kind, target_ref,
                                                  case_identities, expected_argv, expected_cases)
         if (suite.cost_class != "spends_usage"
@@ -1372,7 +1464,12 @@ class RunSupervisor:
                         or prepared.get("profile_path") != expected_profile):
                     raise RunError("target service returned paths outside the reserved run target")
                 if request_digest is not None:
-                    self._check_confirmation_locked(confirmed, request_digest)
+                    _name, pending = self._load_confirmation_locked(confirmed, request_digest)
+                    # The preview built its own copy; a branch that moved or a worktree edited
+                    # since then builds different content under the same request digest.
+                    bound = pending.get("target_identity")
+                    if bound is not None and built_target_identity(prepared) != bound:
+                        raise RunError("target changed since the preview; preview again")
                 target = {
                     "kind": target_kind,
                     "ref": target_ref,
@@ -1419,9 +1516,9 @@ class RunSupervisor:
                 reserved = False
                 self._admit_locked()
                 return self._public(self._read(run_id))
-        finally:
+        except BaseException as exc:
+            committed = persisted
             if not persisted:
-                committed = False
                 if reserved:
                     with self.lock():
                         # The authority ledger is the commit point: once it names the run,
@@ -1434,11 +1531,17 @@ class RunSupervisor:
                 if not committed:
                     shutil.rmtree(str(target_directory), ignore_errors=True)
                     shutil.rmtree(str(run_directory), ignore_errors=True)
+            if committed:
+                setattr(exc, "run_id", run_id)
+            raise
 
     def spend_preview(self, suite_id: str, parameters: Mapping[str, str], target_kind: str,
                       target_ref: str, max_budget_usd: Any, spend_cap_usd: Any,
                       pricing_source: Optional[str], *,
-                      case_identities: Optional[Sequence[str]] = None) -> Dict[str, Any]:
+                      case_identities: Optional[Sequence[str]] = None,
+                      target_identity: Optional[Mapping[str, str]] = None) -> Dict[str, Any]:
+        """A paid request's estimate and one-use confirmation token. A caller that built the
+        target passes its `target_identity`, and `start` then refuses a build that differs."""
         suite = SuiteCatalog.load(self.catalog_path).get(suite_id)
         suite.render(parameters, target_kind, target_ref)
         if suite.cost_class != "spends_usage":
@@ -1459,7 +1562,8 @@ class RunSupervisor:
                 raise RunError(str(exc)) from exc
             request = spend_guard.confirmation_request(
                 suite.suite_id, suite.version, parameters, target_kind, target_ref, cases, preview)
-            token = self._issue_confirmation_locked(spend_guard.confirmation_digest(request))
+            token = self._issue_confirmation_locked(spend_guard.confirmation_digest(request),
+                                                    target_identity)
             return dict(preview, confirmation_token=token, cost_class=suite.cost_class,
                         case_identities=cases)
 
@@ -1740,7 +1844,11 @@ class RunSupervisor:
                 record["reason"] = "run ownership could not be recovered for cancellation"
                 if isinstance(command_pid, int) and _group_exists(command_pid):
                     record["capacity_reserved"] = True
+                else:
+                    self._record_final_spend_locked(record)
                 self._write(record)
+                if record.get("usage_ledger_state") == "pending":
+                    record = self._settle_usage_locked(record)
                 with contextlib.suppress(RunError):
                     self._admit_locked()
                 return self._public(record)
@@ -1759,8 +1867,8 @@ class RunSupervisor:
                 if stopped is False:
                     record["reason"] = "process identity could not be stopped safely"
                     record["capacity_reserved"] = True
-                if stopped and record.get("cost_class") == "spends_usage":
-                    self._record_cancelled_spend_locked(record)
+                if stopped:
+                    self._record_final_spend_locked(record)
                 self._write(record)
                 if record.get("usage_ledger_state") == "pending":
                     self._settle_usage_locked(record)
@@ -1768,16 +1876,22 @@ class RunSupervisor:
                 self._admit_locked()
             return self._public(self._read(run_id))
 
-    def _record_cancelled_spend_locked(self, record: Dict[str, Any]) -> None:
-        """Keep the spend a cancelled paid runner reported before it was stopped, if it did."""
+    def _record_final_spend_locked(self, record: Dict[str, Any]) -> None:
+        """Keep the spend a stopped paid runner reported, or charge its cap when none is readable."""
+        if (record.get("cost_class") != "spends_usage" or not command_started(record)
+                or "spend_actual" in record):
+            return
         descriptor = self._run_directory(record["run_id"])
         try:
             reported = spend_guard.read_result(descriptor, record["run_id"],
                                                record["case_identities"])
         except spend_guard.SpendGuardError:
-            return
+            reported = None
         finally:
             os.close(descriptor)
+        if reported is None:
+            charge_spend_cap(record)
+            return
         record["spend_actual"] = reported["spend_usd"]
         record["case_results"] = reported["cases"]
         if reported["stop_reason"] is not None:
@@ -1785,10 +1899,12 @@ class RunSupervisor:
         record["usage_ledger_state"] = "pending"
 
     def fail(self, run_id: str, reason: str, admission_token: Optional[str] = None) -> None:
-        """Record a pre-launch worker failure and release its slot to the FIFO queue.
+        """Record a worker failure and release its slot to the FIFO queue.
 
         With `admission_token`, only the worker that holds the run's handoff, or that the run
-        names as its runner, may fail it."""
+        names as its runner, may fail it. A failure after the command started may leave its
+        group alive; the run then holds its slot as a reserved orphan and its spend is settled
+        when that reservation is released."""
         with self.lock():
             record = self._read(run_id)
             owned = (admission_token is None
@@ -1797,10 +1913,18 @@ class RunSupervisor:
                          and process_matches(os.getpid(), record.get("runner_identity"))))
             if owned and record["status"] not in TERMINAL:
                 record.pop("admission_token", None)
-                record["status"] = "failed"
                 record["completed_at"] = utc_now()
                 record["reason"] = reason
+                command_pid = record.get("command_pid")
+                if isinstance(command_pid, int) and _group_exists(command_pid):
+                    record["status"] = "orphaned"
+                    record["capacity_reserved"] = True
+                else:
+                    record["status"] = "failed"
+                    self._record_final_spend_locked(record)
                 self._write(record)
+                if record.get("usage_ledger_state") == "pending":
+                    self._settle_usage_locked(record)
             self._admit_locked()
 
 

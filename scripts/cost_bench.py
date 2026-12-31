@@ -3740,14 +3740,16 @@ def replay_tag(tag, args, common, harness):
                           **({"tier": micro.MICRO} if is_micro else {"tier": LONG_SESSION} if is_long else {}),
                           **common.get("pack_stamp", {}),
                           "os": "linux container on %s %s" % (platform.system(), platform.release()),
+                          # Every row names its price table, so Studio can refuse to compare
+                          # costs priced at different rates or at rates nobody recorded.
+                          "prices_sha256": replay_pair.sha256(ROOT / "policy" / "prices.json"),
                           **common["protocol"]}}
         if pair:
             # One record for both harness arms: launch-spec parity is exact by construction here.
             opts.update(arm_names=replay_pair.ARMS, pair=pair, selections=replay_pair.selections(pair),
                         arms={"bare": common["bare"], "reference": harness, "treatment": harness},
                         decisions=out / replay_pair.DECISIONS, tasks_sha256=replay_pair.sha256(args.tasks),
-                        prices_sha256=replay_pair.sha256(ROOT / "policy" / "prices.json"))
-            opts["stamp"]["prices_sha256"] = opts["prices_sha256"]
+                        prices_sha256=opts["stamp"]["prices_sha256"])
         if tasks and replay_pack.is_pack(tasks[0]):
             opts.update(preflight_prompt=replay_pack.preflight_prompt(tasks[0]),
                         preflight_green=replay_pack.GATE_GREEN)

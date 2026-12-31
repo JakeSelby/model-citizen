@@ -605,6 +605,12 @@ development_status:
   ah-b188-fix-usage-price-worker-rows-recorded-under-a: ready-for-dev
   ah-b189-fix-workers-codex-role-workers-record-no-token: ready-for-dev
   ah-b192-ci-test-and-test-py39-fail-because-ubuntu-latest: ready-for-dev
+  ah-b193-compare-treats-unrecorded-price-tables-as: ready-for-dev
+  ah-b195-a-paid-run-that-ends-with-no-readable-spend: ready-for-dev
+  ah-b196-the-usage-report-labels-a-total-that-mixes: ready-for-dev
+  ah-b213-a-paid-native-acceptance-launch-can-run-a: ready-for-dev
+  ah-b214-an-orphaned-run-loses-its-capacity-reservation: ready-for-dev
+  ah-b215-a-start-error-raised-after-the-run-is-persisted: ready-for-dev
   ah-c001-refactor-rules-cap-always-loaded-context-at-200: done
   ah-c002-docs-positioning-line-comparison-rows-and: done
   ah-c003-docs-no-prerequisites-no-platform-statement-and: done
@@ -690,6 +696,7 @@ development_status:
   ah-d004-decide-whether-repeated-agent-pairs-get-an: done
   ah-d012-record-the-layered-configurable-measurable: done
   ah-d013-align-the-prd-architecture-spine-and-milestone: done
+  ah-d015-effort-and-surface-drift-stops-stay-marked-as: ready-for-dev
   ah-s001-feat-hook-stop-hook-runs-the-repo-gate-and: done
   ah-s002-feat-agents-ship-gatherer-reviewer-and-log: done
   ah-s003-feat-stance-add-cost-stance-and-cache-hygiene: done

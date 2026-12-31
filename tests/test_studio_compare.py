@@ -30,6 +30,9 @@ FIXTURE = REPO / "studio" / "tests" / "fixtures" / "compare.json"
 FIRST_RUN = "00000000-0000-4000-8000-000000000001"
 SECOND_RUN = "00000000-0000-4000-8000-000000000002"
 BASE_REV, CANDIDATE_REV, OTHER_REV = "a" * 40, "b" * 40, "c" * 40
+# Every replay row names its price table; `stamp={}` builds a run that recorded none.
+PRICES = "p" * 64
+PRICED = {"prices_sha256": PRICES}
 
 
 def spec(costs, tasks=("a", "b", "c"), passed=True):
@@ -69,14 +72,15 @@ class Runs:
 
     def add(self, run_id, selected, rows_by_revision, status="succeeded", stop_after=None, stamp=None):
         """`stop_after` keeps only that many tasks of the first target and stops at the cap, as
-        the native runner does, so the second target never launches."""
+        the native runner does, so the second target never launches. `stamp` replaces the default
+        price stamp on every row."""
         run_root = self.root / run_id
         run_root.mkdir()
 
         def launch(command, **_kwargs):
             ref = command[command.index("--tag") + 1]
             rows = [dict(row, tag=ref, harness_sha=ref, model=selected.model, schema_version=1,
-                         **(stamp or {}))
+                         **(PRICED if stamp is None else stamp))
                     for row in rows_for(rows_by_revision[ref])]
             if stop_after is not None:
                 kept = sorted({row["task"] for row in rows})[:stop_after]
@@ -254,7 +258,7 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(compare.refusals(base, base), ["both sides are target 1 of the same run"])
 
     def test_pinned_stamps_must_match_and_a_different_run_date_is_named(self):
-        stamp = {"cli_version": "2.1.0", "os": "linux", "prices_sha256": "p" * 64,
+        stamp = {"cli_version": "2.1.0", "os": "linux", "prices_sha256": PRICES,
                  "date": "2026-09-01"}
         later = "00000000-0000-4000-8000-000000000007"
         upgraded = "00000000-0000-4000-8000-000000000008"
@@ -274,8 +278,15 @@ class CompareTests(unittest.TestCase):
         _status, payload = route_call(self.runs, sides((FIRST_RUN, 1), (later, 2)))
         self.assertEqual(payload["refusals"], [
             "different CLI versions: the base ran unrecorded, the candidate 2.1.0",
-            "different container platforms: the base ran unrecorded, the candidate linux",
-            "different price tables: the base ran unrecorded, the candidate " + "p" * 64])
+            "different container platforms: the base ran unrecorded, the candidate linux"])
+        repriced = "00000000-0000-4000-8000-00000000000a"
+        self.runs.add(repriced, request([target("branch", "main", BASE_REV),
+                                         target("branch", "faster", CANDIDATE_REV)]),
+                      {BASE_REV: BASE, CANDIDATE_REV: CHEAPER},
+                      stamp=dict(stamp, prices_sha256="q" * 64))
+        _status, payload = route_call(self.runs, sides((later, 1), (repriced, 2)))
+        self.assertEqual(payload["refusals"], [
+            "different price tables: the base ran %s, the candidate %s" % (PRICES, "q" * 64)])
         same_day = dict(stamp, date="2026-09-01")
         self.runs.add("00000000-0000-4000-8000-000000000009",
                       request([target("branch", "main", BASE_REV),
@@ -287,6 +298,39 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("runs: note, different run dates: the base ran 2026-09-01, the candidate "
                       "2026-10-01", printed)
+
+    def test_a_side_that_recorded_no_price_table_is_refused_by_name(self):
+        unpriced = "00000000-0000-4000-8000-00000000000b"
+        self.runs.add(unpriced, request([target("branch", "main", BASE_REV),
+                                         target("branch", "faster", CANDIDATE_REV)]),
+                      {BASE_REV: BASE, CANDIDATE_REV: CHEAPER}, stamp={})
+        _status, payload = route_call(self.runs, sides((unpriced, 1), (FIRST_RUN, 2)))
+        self.assertFalse(payload["comparable"])
+        self.assertIsNone(payload["result"])
+        self.assertEqual(payload["refusals"], ["the base run did not record its price table"])
+        _status, payload = route_call(self.runs, sides((FIRST_RUN, 1), (unpriced, 2)))
+        self.assertEqual(payload["refusals"], ["the candidate run did not record its price table"])
+        code, printed = cli(self.runs, (FIRST_RUN, 1), (unpriced, 2), json_mode=False)
+        self.assertEqual(code, 1)
+        self.assertIn("the candidate run did not record its price table", printed)
+
+    def test_two_sides_that_both_recorded_no_price_table_do_not_match_on_it(self):
+        unpriced = "00000000-0000-4000-8000-00000000000c"
+        self.runs.add(unpriced, request([target("branch", "main", BASE_REV),
+                                         target("branch", "faster", CANDIDATE_REV)]),
+                      {BASE_REV: BASE, CANDIDATE_REV: CHEAPER}, stamp={})
+        _status, payload = route_call(self.runs, sides((unpriced, 1), (unpriced, 2)))
+        self.assertFalse(payload["comparable"])
+        self.assertEqual(payload["refusals"], ["the base run did not record its price table",
+                                               "the candidate run did not record its price table"])
+
+    def test_one_unstamped_row_leaves_its_side_unrecorded(self):
+        base = compare.load_side(self.runs, REPO, FIRST_RUN, 1)
+        candidate = compare.load_side(self.runs, REPO, FIRST_RUN, 2)
+        mixed = dict(candidate, stamps=dict(candidate["stamps"], prices_sha256=[PRICES, None]))
+        self.assertEqual(compare.refusals(base, candidate), [])
+        self.assertEqual(compare.refusals(base, mixed),
+                         ["the candidate run did not record its price table"])
 
     def test_a_direction_is_withheld_unless_the_result_could_be_cited(self):
         base = compare.load_side(self.runs, REPO, FIRST_RUN, 1)

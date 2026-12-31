@@ -429,6 +429,29 @@ class StudioSpendGuardTests(unittest.TestCase):
         final = supervisor.show(created["run_id"])
         self.assertEqual(final["status"], "failed")
         self.assertIn("did not report spend", final["reason"])
+        self.assertIn("spend assumed at the 1.0 USD cap", final["reason"])
+        self.assertEqual((final["spend_actual"], final["spend_basis"]), (1.0, "cap"))
+        self.assertEqual(final["usage_ledger_state"], "recorded")
+        self.assertNotIn("case_results", final)
+        rows = [json.loads(line) for line in
+                (self.root / "usage.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([(row["spend_usd"], row["spend_basis"]) for row in rows],
+                         [(1.0, "cap")])
+        indexed = supervisor.history.get(created["run_id"])
+        self.assertEqual((indexed["cost"]["amount_usd"], indexed["spend"]["basis"]),
+                         (1.0, "cap"))
+
+    def test_a_reported_spend_row_carries_no_spend_basis(self):
+        record = {"run_id": "run-1", "suite_id": "paid-suite", "spend_actual": 0.1,
+                  "pricing_identity": {"source": "api_credit"},
+                  "spend_cap": {"spend_cap_usd": "1"}, "completed_at": "2026-01-01T00:00:00Z"}
+        for extra, expected in (({}, None), ({"spend_basis": "cap"}, "cap")):
+            with self.subTest(extra=extra):
+                path = self.root / ("usage-%s.jsonl" % (expected or "reported"))
+                self.assertTrue(spend_guard.upsert_usage(path, dict(record, **extra)))
+                row = json.loads(path.read_text(encoding="utf-8"))
+                self.assertEqual(row.get("spend_basis"), expected)
+                self.assertEqual("spend_basis" in row, expected is not None)
 
 
 if __name__ == "__main__":

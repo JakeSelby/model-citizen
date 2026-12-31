@@ -459,6 +459,31 @@ class RunStoreTests(unittest.TestCase):
         with self.assertRaisesRegex(runs.RunError, "illegal lifecycle transition"):
             supervisor.show(created["run_id"])
 
+    def test_releasing_a_reservation_may_settle_spend_and_change_nothing_else(self):
+        reserved = {"run_id": "r", "status": "orphaned", "reason": "fixture orphan",
+                    "completed_at": "2026-01-01T00:00:00Z", "capacity_reserved": True}
+        released = {name: value for name, value in reserved.items()
+                    if name != "capacity_reserved"}
+        charged = dict(released, spend_actual=1.0, spend_basis="cap",
+                       usage_ledger_state="pending",
+                       reason="fixture orphan; spend assumed at the 1 USD cap")
+        reported = dict(released, spend_actual=0.2, usage_ledger_state="pending",
+                        case_results=[], spend_stop_reason="runner_failure")
+        for current in (released, charged, reported):
+            with self.subTest(sorted(current)):
+                self.assertTrue(run_store._legal_transition(reserved, current))
+        for label, current in (
+                ("reservation kept", dict(charged, capacity_reserved=True)),
+                ("other field changed", dict(released, completed_at="2026-01-02T00:00:00Z")),
+                ("reason changed without spend", dict(released, reason="rewritten")),
+                ("settled but not pending", dict(charged, usage_ledger_state="recorded")),
+                ("status changed", dict(charged, status="failed"))):
+            with self.subTest(label):
+                self.assertFalse(run_store._legal_transition(reserved, current))
+        settled = dict(reserved, spend_actual=0.2, usage_ledger_state="pending")
+        self.assertFalse(run_store._legal_transition(
+            settled, dict(released, spend_actual=1.0, usage_ledger_state="pending")))
+
     def test_terminal_digest_is_required_and_verified(self):
         for terminal in (None, "f" * 64):
             with self.subTest(terminal=terminal):
