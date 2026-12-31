@@ -85,11 +85,18 @@ class HomeCase(unittest.TestCase):
     def items(self, source):
         return [item for item in self.queue()["items"] if item["source"] == source]
 
-    def transcript(self, session_id, contexts, age_hours=1):
-        """A main-thread transcript, one call per context size, last written `age_hours` ago."""
+    def transcript(self, session_id, contexts, age_hours=1, call_hours=None):
+        """A main-thread transcript, one call per context size, last written `age_hours` ago. Each
+        call is stamped `call_hours[n]` hours before the real clock, by default `age_hours`."""
         files = fixture.Transcripts(self.home)
+        clock = now()
+        hours = list(call_hours) if call_hours is not None else [age_hours] * len(contexts)
         entries = [fixture.prompt(0)] + [fixture.reply(n + 1, "%s-m%d" % (session_id, n), read=size)
                                          for n, size in enumerate(contexts)]
+        # The digest reads each call's own time against the real clock, not the fixture's.
+        entries[0]["timestamp"] = base.stamp(clock - dt.timedelta(hours=max(hours or [age_hours]), minutes=1))
+        for n, (entry, ago) in enumerate(zip(entries[1:], hours)):
+            entry["timestamp"] = base.stamp(clock - dt.timedelta(hours=ago) + dt.timedelta(seconds=n))
         path = files.write(session_id, entries)
         when = time.time() - age_hours * 3600
         os.utime(str(path), (when, when))
@@ -246,6 +253,43 @@ class DigestAndCapTests(HomeCase):
         self.warm()
         digest = studio_home.report(self.home.root)["digest"]
         self.assertEqual((digest["sessions"], digest["calls"]), (1, 1))
+
+    def test_a_file_written_now_with_only_old_calls_counts_nothing(self):
+        self.transcript("stale", [500000, 200000], age_hours=0, call_hours=[72, 72])
+        self.warm()
+        digest = studio_home.report(self.home.root)["digest"]
+        self.assertEqual({k: digest[k] for k in ("sessions", "calls", "calls_over_limit", "calls_over_warn",
+                                                  "sessions_over_limit", "max_context", "cost")},
+                         {"sessions": 0, "calls": 0, "calls_over_limit": 0, "calls_over_warn": 0,
+                          "sessions_over_limit": 0, "max_context": None, "cost": None})
+        self.assertEqual(self.items("context"), [])
+
+    def test_a_session_across_the_cutoff_counts_only_its_recent_calls(self):
+        self.transcript("mixed", [500000, 200000, 450000, 20000], age_hours=0, call_hours=[50, 50, 2, 1])
+        self.warm()
+        snap = transcripts.snapshot(self.home.root, days=1)
+        recent = [c["cost"] for c in snap["sessions"][0]["calls"] if c["context_tokens"] in (450010, 20010)]
+        digest = studio_home.report(self.home.root)["digest"]
+        self.assertEqual({k: digest[k] for k in ("sessions", "calls", "calls_over_limit", "calls_over_warn",
+                                                  "sessions_over_limit", "max_context", "cost",
+                                                  "cost_complete")},
+                         {"sessions": 1, "calls": 2, "calls_over_limit": 1, "calls_over_warn": 1,
+                          "sessions_over_limit": 1, "max_context": 450010, "cost": round(sum(recent), 2),
+                          "cost_complete": True})
+        found = {i["id"]: i for i in self.items("context")}
+        self.assertEqual(sorted(found), ["context:over-limit"])
+        self.assertTrue(found["context:over-limit"]["detail"].startswith("1 main-thread call past 400k"))
+
+    def test_an_injected_clock_moves_the_last_day(self):
+        self.transcript("yesterday", [500000], age_hours=0, call_hours=[30])
+        self.warm()
+        clock = now()
+        self.assertEqual(studio_home.report(self.home.root, now=clock)["digest"]["calls"], 0)
+        self.assertEqual(context_source.source(self.home.root, now=clock), [])
+        earlier = clock - dt.timedelta(hours=12)
+        self.assertEqual(studio_home.report(self.home.root, now=earlier)["digest"]["calls"], 1)
+        self.assertEqual([i["id"] for i in context_source.source(self.home.root, now=earlier)],
+                         ["context:over-limit"])
 
     def test_a_failing_digest_leaves_the_queue(self):
         self.drafts["drafts"] = [{"name": "keep", "status": "open"}]

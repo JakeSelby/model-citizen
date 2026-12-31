@@ -81,6 +81,7 @@ NOT_TRACKED = (
      "where": "/harness/rules"},
 )
 NO_CLAIM = "The project publishes no measured claim: product.json binds no evidence card."
+PRODUCT_UNREADABLE = "product.json could not be read, so no published claim can be checked."
 
 Store = Any
 Verifier = Callable[[Path], Mapping[str, Any]]
@@ -364,13 +365,9 @@ def _refusal(bundle: str) -> str:
 
 
 def _declarations(repository: Path) -> List[Dict[str, str]]:
-    try:
-        document = json.loads((Path(repository) / "product.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return []
-    cards = document.get("evidence_cards") if isinstance(document, dict) else None
+    """The claims `product.json` publishes; raises `evaluation.ProductUnreadable` when unreadable."""
     out = []
-    for card in cards if isinstance(cards, list) else []:
+    for card in evaluation.evidence_cards(repository):
         if isinstance(card, dict) and all(_text(card.get(name)) for name in ("field", "text", "bundle", "card")):
             out.append({name: card[name] for name in ("field", "text", "bundle", "card")})
     return out
@@ -418,8 +415,11 @@ def proof_set(repository: Path, verify: Optional[Verifier] = None,
     The verifier runs git in subprocesses, so no bundle starts once `VERIFY_BUDGET_SECONDS` is
     spent, and none past `MAX_BUNDLES`; each of those reads "not checked", never failed."""
     verify = verify or evaluation.verify_bundle
-    published = _declarations(repository)
-    bound = evaluation.bound_bundles(repository)
+    try:
+        published = _declarations(repository)
+        bound = evaluation.bound_bundles(repository, strict=True)
+    except evaluation.ProductUnreadable as exc:
+        return {"statement": PRODUCT_UNREADABLE, "claims": [], "bundles": [], "error": str(exc)}
     deadline = clock() + VERIFY_BUDGET_SECONDS
     bundles = []
     for number, relative in enumerate(bound):

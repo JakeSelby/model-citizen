@@ -67,13 +67,16 @@ CONFIRMATIONS = "confirmations.jsonl"
 def _confirmation_rows(path: Path, end: int, limit: int,
                        filters: Dict[str, str]) -> Tuple[List[Tuple[int, Dict[str, object]]], int, bool]:
     """Up to `limit` matching confirmations before `end`, newest first, with their offsets; the
-    offset the scan stopped at, and whether it reached the start of the file."""
+    offset the scan stopped at, and whether it reached the start of the file. The scan stops at
+    `MAX_SCAN_ROWS` rows or `MAX_SCAN_BYTES` bytes, blank lines included."""
     found = []  # type: List[Tuple[int, Dict[str, object]]]
-    stopped, scanned = end, 0
+    stopped, scanned, scanned_bytes = end, 0, 0
     for offset, line in _reverse_lines(path, end):
         stopped = offset
-        scanned += 1
-        if len(line) <= MAX_LINE_BYTES:
+        scanned_bytes += len(line) + 1
+        if line:
+            scanned += 1
+        if line and len(line) <= MAX_LINE_BYTES:
             try:
                 row = json.loads(line.decode("utf-8"))
             except (UnicodeError, ValueError):
@@ -83,13 +86,14 @@ def _confirmation_rows(path: Path, end: int, limit: int,
                 item["id"] = "%s@c%d" % (item["id"], offset)
                 if _matches(item, filters):
                     found.append((offset, item))
-        if len(found) >= limit or scanned >= MAX_SCAN_ROWS:
+        if len(found) >= limit or scanned >= MAX_SCAN_ROWS or scanned_bytes >= MAX_SCAN_BYTES:
             return found, stopped, stopped == 0
     return found, stopped, True
 
 
 def _reverse_lines(path: Path, end: int) -> Iterator[Tuple[int, bytes]]:
-    """Yield `(line_start, line)` newest first without loading `path` whole."""
+    """Yield `(line_start, line)` newest first without loading `path` whole. Blank lines are
+    yielded empty, so a scan budget charges their bytes too."""
     with path.open("rb") as stream:
         position = end
         buffer = b""
@@ -105,8 +109,7 @@ def _reverse_lines(path: Path, end: int) -> Iterator[Tuple[int, bytes]]:
                 line = buffer[split + 1:]
                 line_start = position + split + 1
                 buffer = buffer[:split]
-                if line:
-                    yield line_start, line
+                yield line_start, line
         if buffer:
             yield 0, buffer
 
@@ -353,6 +356,7 @@ def query(state_root: Path, request: Dict[str, object]) -> Dict[str, object]:
     exhausted = True
     scan_limited = False
     confirmations = state_root / CONFIRMATIONS
+    confirmation_source = None  # type: Optional[Dict[str, object]]
     try:
         confirmations_size = confirmations.stat().st_size if confirmations.is_file() else 0
     except OSError:
@@ -375,16 +379,20 @@ def query(state_root: Path, request: Dict[str, object]) -> Dict[str, object]:
                 if decision_limit == 0:
                     break
                 row_bytes = len(line) + 1
-                if scanned_rows and scanned_bytes + row_bytes > MAX_SCAN_BYTES:
+                # The first row of a page is always read, so a page never stalls on one large row.
+                if (scanned_rows or not line) and scanned_bytes and \
+                        scanned_bytes + row_bytes > MAX_SCAN_BYTES:
                     next_offset = continuation
                     exhausted = False
                     scan_limited = True
                     break
-                scanned_rows += 1
                 scanned_bytes += row_bytes
                 next_offset = offset
                 continuation = offset
-                if len(line) > MAX_LINE_BYTES:
+                scanned_rows += 1 if line else 0
+                if not line:  # a blank line costs bytes but is neither a row nor malformed
+                    pass
+                elif len(line) > MAX_LINE_BYTES:
                     malformed += 1
                 else:
                     try:
@@ -430,8 +438,13 @@ def query(state_root: Path, request: Dict[str, object]) -> Dict[str, object]:
         try:
             found, stopped, done = _confirmation_rows(confirmations, confirmations_end, limit,
                                                       filters)
-        except OSError:
-            found, stopped, done = [], 0, True
+            confirmation_source = {"id": "confirmation-ledger", "status": "current",
+                                   "message": "Confirmation ledger available."}
+        except OSError as exc:
+            # Keep the offset so the next page retries the ledger rather than ending its paging.
+            found, stopped, done = [], confirmations_end, confirmations_end == 0
+            confirmation_source = {"id": "confirmation-ledger", "status": "failed",
+                                   "message": "Confirmation ledger could not be read: %s" % exc}
         # Each ledger is newest first already; a two-way merge keeps a prefix of each, so each
         # resumes exactly after the last row it gave this page.
         decided = [(decision_offsets[id(item)], item) for item in entries]
@@ -462,7 +475,8 @@ def query(state_root: Path, request: Dict[str, object]) -> Dict[str, object]:
         "schema_version": SCHEMA_VERSION,
         "entries": entries,
         "next_cursor": next_cursor,
-        "sources": [decision_source, ownership_source],
+        "sources": [decision_source, ownership_source]
+        + ([confirmation_source] if confirmation_source is not None else []),
         "filters": filters,
         "command": _command(limit, cursor_text, filters),
         "next_command": _command(limit, next_cursor, filters, json_output=False)

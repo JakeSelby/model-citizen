@@ -795,53 +795,6 @@ def _evaluate_candidate(candidate: Path, config: Mapping[str, Any], item: Dict[s
             pass
 
 
-def _projections(harness: Any, candidate: Path, config: Mapping[str, Any],
-                 item: Dict[str, Any], rendered: Dict[str, str]) -> List[Dict[str, Any]]:
-    posture = harness.load_posture()
-    if posture is None:
-        raise ModuleEditError("projection-unavailable", "the draft cannot render runtime projections")
-    selected = posture.selection({}, strict=True, config=config, root=candidate)
-    off = harness.switched_off(selected)
-    source = (candidate / item["_relative"]).read_text(encoding="utf-8")
-    if item["kind"] == "stances":
-        dimension, variant = item["name"].split("/", 1)
-        active = selected.get("stances", {}).get(dimension) == variant
-    elif item["kind"] == "rules" and item["name"] in off["rules"]:
-        active = False
-    elif item["kind"] == "skills" and item["name"] in off["skills"]:
-        active = False
-    else:
-        active = True
-    if item["kind"] in ("rules", "stances"):
-        texts = {runtime: (rendered[runtime] if active else "")
-                 for runtime, _label in selection.RUNTIMES}
-    else:
-        texts = {runtime: (source if active else "") for runtime, _label in selection.RUNTIMES}
-    result = []
-    for projection in item["projections"]:
-        full = texts[projection["runtime"]]
-        start = 0
-        if len(full) > MAX_PROJECTION_CHARS and source.strip():
-            marker = ""
-            if projection["runtime"] == "codex":
-                if item["kind"] == "stances":
-                    dimension, variant = item["name"].split("/", 1)
-                    marker = "<!-- stance " + dimension + ": " + variant + " -->"
-                elif item["kind"] == "rules":
-                    marker = "/" + item["name"] + ".md -->"
-            location = full.find(marker) if marker else -1
-            if location < 0:
-                location = full.find(source.strip())
-            if location >= 0:
-                start = min(location, len(full) - MAX_PROJECTION_CHARS)
-        result.append({
-            "runtime": projection["runtime"], "path": projection["path"],
-            "text": full[start:start + MAX_PROJECTION_CHARS],
-            "truncated": len(full) > MAX_PROJECTION_CHARS,
-        })
-    return result
-
-
 def _locked_module_snapshot(repo: Path, worktree: Path, state: Dict[str, Any],
                             raw_config: Dict[str, Any], key: str
                             ) -> Tuple[Dict[str, Any], Dict[str, Any], str, str]:

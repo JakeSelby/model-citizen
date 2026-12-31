@@ -2,11 +2,13 @@
 """Home item: context overage. Sessions in the last day whose main-thread calls sent more than the
 cost stance's lines, `transcripts.CONTEXT_LIMIT` (high) or only `CONTEXT_WARN` (medium), read
 from what the transcript index already holds: a cold index is still warming, never waited on.
+Only calls stamped inside the last day count, through `transcripts.recent` as the digest counts.
 An observational reading of the user's own transcripts, not evidence."""
 from __future__ import annotations
 
+import datetime as dt
 from pathlib import Path
-from typing import Any, Dict, List, Mapping
+from typing import Any, Dict, List, Mapping, Optional
 
 from .. import transcripts
 from ..attention import register_attention
@@ -34,8 +36,8 @@ def _item(key: str, severity: str, sessions: List[Mapping[str, Any]], calls: int
             "action": {"label": "See sessions", "href": HREF}}
 
 
-def items(snapshot: Mapping[str, Any]) -> List[Dict[str, Any]]:
-    sessions = list(snapshot.get("sessions") or ())
+def items(snapshot: Mapping[str, Any], *, now: Optional[dt.datetime] = None) -> List[Dict[str, Any]]:
+    sessions = transcripts.recent(snapshot.get("sessions") or (), days=DAYS, now=now)
     over = [s for s in sessions if s.get("over_limit")]
     warn = [s for s in sessions if s.get("over_warn") and not s.get("over_limit")]
     out = []
@@ -49,8 +51,8 @@ def items(snapshot: Mapping[str, Any]) -> List[Dict[str, Any]]:
     return out
 
 
-def source(home: Path) -> List[Dict[str, Any]]:
-    return items(transcripts.snapshot(home, days=DAYS))
+def source(home: Path, *, now: Optional[dt.datetime] = None) -> List[Dict[str, Any]]:
+    return items(transcripts.snapshot(home, days=DAYS, now=now), now=now)
 
 
 register_attention(NAME, source)

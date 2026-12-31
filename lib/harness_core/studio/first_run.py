@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional
 
 from . import apply as draft_apply
-from . import drafts
+from . import drafts, targets
 
 SCHEMA_VERSION = 1
 DRAFT = "first-run"
@@ -254,16 +254,15 @@ def clear_partial(repo: Path, name: str) -> str:
 def _clear_partial_locked(repo: Path, name: str) -> str:
     branch = "draft/" + name
     shown = drafts._git(repo, "show-ref", "--verify", "--quiet", "refs/heads/" + branch, check=False)
-    listed = drafts._git(repo, "worktree", "list", "--porcelain", check=False)
-    if listed.returncode != 0:
+    listed = targets.worktree_records(repo)
+    if listed is None:
         return FAILED
     worktree = None
     initializing = False
-    for block in listed.stdout.strip().split("\n\n"):
-        lines = block.splitlines()
-        if "branch refs/heads/" + branch in lines:
-            worktree = Path(lines[0][len("worktree "):])
-            initializing = any(line.startswith("locked") for line in lines)
+    for record in listed:
+        if record["branch"] == "refs/heads/" + branch:
+            worktree = record["path"]
+            initializing = record["locked"]
     if shown.returncode != 0 and worktree is None:
         return NOTHING
     if worktree is not None and worktree.exists():

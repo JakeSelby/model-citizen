@@ -21,7 +21,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_harness import REPO  # noqa: E402
 import test_evidence_bundle as bundle_tests  # noqa: E402  a module import keeps its tests out
-from harness_core.studio import run_store, runs, trends  # noqa: E402
+from harness_core.studio import evaluation, run_store, runs, trends  # noqa: E402
 
 FIXTURE = REPO / "studio" / "tests" / "fixtures" / "trends.json"
 GENERATED_AT = "2026-10-04T00:00:00Z"
@@ -390,6 +390,23 @@ class ProofSetTests(Fixture):
         self.assertEqual(proof["statement"], trends.NO_CLAIM)
         self.assertEqual((proof["bundles"], proof["claims"]), ([], []))
         self.assertEqual(verify.calls, [])
+
+    def test_an_unreadable_product_json_says_so_instead_of_claiming_nothing(self):
+        verify = fake_verify(VERIFIED)
+        for broken in ("{not json", json.dumps(["a list"]), json.dumps({"evidence_cards": "x"})):
+            (self.repository / "product.json").write_text(broken)
+            proof = self.report(verify)["proof"]
+            self.assertEqual(proof["statement"], trends.PRODUCT_UNREADABLE)
+            self.assertNotEqual(proof["statement"], trends.NO_CLAIM)
+            self.assertTrue(proof["error"])
+            self.assertEqual((proof["bundles"], proof["claims"]), ([], []))
+            # The run store's caller keeps its quiet empty answer.
+            self.assertEqual(evaluation.bound_bundles(self.repository), [])
+        self.assertEqual(verify.calls, [])
+        (self.repository / "product.json").unlink()
+        proof = self.report(verify)["proof"]
+        self.assertEqual(proof["statement"], trends.NO_CLAIM)
+        self.assertNotIn("error", proof)
 
     def test_a_bound_bundle_shows_its_verify_status_and_cards_as_the_verifier_reports(self):
         self.bind([{"field": "/hero/line", "text": "Observed cost ratio 0.82", "bundle": "proof/one",

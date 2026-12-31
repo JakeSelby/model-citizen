@@ -13,9 +13,10 @@ A period boundary comes from one of four sources; the first three in order of pr
 - **config-git**: a commit of the user's `config.json`, when that file is tracked in git, whose
   version names a different value for the item than the version before it;
 - **usage**: usage rows stamped with the item's value. Values are compared within one profile
-  stream (a row kind, local or bridge), because streams interleave. A transition A to B counts only
-  when A stops appearing before B starts, within `TOLERANCE`; when both stay live it is overlap
-  (concurrent profiles, a worker stamped with its start profile) and starts no period.
+  stream (a row kind, local or bridge), because streams interleave. Each run of one value
+  starts a period, so a setting that goes A, B, A reads as three periods, except a run shorter
+  than `STABLE_RUN` that interrupts a single value: that is overlap (concurrent profiles, a worker
+  stamped with its start profile) and starts no period.
 - **baseline**: a baseline recorded from the Studio's Baseline page (`baselines_path`). It changes
   no setting: it starts a period at the value its snapshot names, so later periods compare against
   it. It is never collapsed into the boundary before it, and never explains away a usage boundary.
@@ -43,7 +44,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
-TOLERANCE = dt.timedelta(hours=2)
+# An interruption of one or two sessions cannot be told from a concurrent session, and could not
+# be measured as a period anyway.
+STABLE_RUN = 3
 # A usage boundary this close to an applies or config-git boundary to the same value is the same
 # change seen late: the first session under it ends hours after the change was made.
 SAME_CHANGE = dt.timedelta(days=1)
@@ -227,25 +230,36 @@ def _boundary(at: dt.datetime, before: Optional[str], after: str, source: str) -
 
 
 def usage_boundaries(observations: Sequence[Observation]) -> Tuple[List[Dict[str, Any]], int]:
-    """Clean value changes per profile stream, merged across streams; and the overlap count."""
-    by_stream: Dict[str, Dict[str, List[Any]]] = {}
+    """Clean value changes per profile stream, merged across streams; and the overlap count.
+
+    Each stream's rows, in time order, form runs of one value. A run shorter than `STABLE_RUN`
+    between two runs of the same value is a stray: it counts as one overlap and its neighbours
+    merge, until none is left. Every other run starts a period, at its first row, so a setting
+    that goes A, B, A for long enough reads as three periods."""
+    by_stream: Dict[str, List[Tuple[dt.datetime, str]]] = {}
     for ts, value, stream in observations:
-        spans = by_stream.setdefault(stream, {})
-        span = spans.get(value)
-        if span is None:
-            spans[value] = [ts, ts]
-        else:
-            span[0] = min(span[0], ts)
-            span[1] = max(span[1], ts)
+        by_stream.setdefault(stream, []).append((ts, value))
     clean: List[Dict[str, Any]] = []
     overlaps = 0
-    for spans in by_stream.values():
-        ordered = sorted(spans.items(), key=lambda kv: kv[1][0])
-        for (a, sa), (b, sb) in zip(ordered, ordered[1:]):
-            if sa[1] <= sb[0] + TOLERANCE:
-                clean.append(_boundary(sb[0], a, b, "usage"))
+    for rows in by_stream.values():
+        rows.sort(key=lambda r: r[0])
+        runs: List[List[Any]] = []  # [first time, value, count]
+        for ts, value in rows:
+            if runs and runs[-1][1] == value:
+                runs[-1][2] += 1
             else:
+                runs.append([ts, value, 1])
+        i = 1
+        while i < len(runs) - 1:
+            if runs[i][2] < STABLE_RUN and runs[i - 1][1] == runs[i + 1][1]:
                 overlaps += 1
+                runs[i - 1][2] += runs[i + 1][2]
+                del runs[i:i + 2]
+                i = max(i - 1, 1)
+            else:
+                i += 1
+        for (_at, before, _n), (first, after, _m) in zip(runs, runs[1:]):
+            clean.append(_boundary(first, before, after, "usage"))
     return clean, overlaps
 
 

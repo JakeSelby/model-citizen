@@ -83,6 +83,8 @@ jobs:
           fi
           unshare --map-current-user --net -- true
       - name: Unit tests, share ${{ matrix.slice }} of 5
+        env:
+          STUDIO_NETNS: "1"
         run: python3 scripts/run_tests.py --slice ${{ matrix.slice }}/5
 
   test:

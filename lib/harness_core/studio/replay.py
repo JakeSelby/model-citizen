@@ -263,8 +263,11 @@ class ReplayRequest:
         definitive = value.get("definitive", False)
         if definitive is not True and definitive is not False:
             raise ReplayError("definitive must be true or false")
-        return cls(targets, model, repetitions, tuple(raw_tasks), maximum, cap, registration,
-                   dict(pack) if pack is not None else None, evidence, definitive)
+        parsed = cls(targets, model, repetitions, tuple(raw_tasks), maximum, cap, registration,
+                     dict(pack) if pack is not None else None, evidence, definitive)
+        # Each ref may reach 4096 alone, so only the whole request shows it cannot launch.
+        _request_json(parsed)
+        return parsed
 
     def as_dict(self) -> Dict[str, Any]:
         return {"targets": [target.as_dict() for target in self.targets], "model": self.model,
@@ -353,17 +356,24 @@ def preview_payload(records: Iterable[Mapping[str, Any]], request: ReplayRequest
                 command=native_commands(request))
 
 
+def _request_json(request: ReplayRequest) -> str:
+    """The request as the catalog's `request_json` parameter carries it, refused over that
+    parameter's 4096-character bound."""
+    serialized = json.dumps(request.as_dict(), sort_keys=True, separators=(",", ":"))
+    if len(serialized) > 4096:
+        raise ReplayError("resolved replay request is too large for the catalog boundary")
+    return serialized
+
+
 def launch_payload(request: ReplayRequest, confirmation_token: str,
                    repository: Optional[Path] = None) -> Dict[str, Any]:
     """Adapt a resolved preview to the shared supervisor's replay start handler."""
     if (not isinstance(confirmation_token, str) or not confirmation_token
             or len(confirmation_token) > 512 or "\0" in confirmation_token):
         raise ReplayError("replay start needs its one-use confirmation token")
-    request_json = json.dumps(request.as_dict(), sort_keys=True, separators=(",", ":"))
-    if len(request_json) > 4096:
-        raise ReplayError("resolved replay request is too large for the catalog boundary")
+    serialized = _request_json(request)
     primary = request.targets[0]
-    parameters = {"request_json": request_json}
+    parameters = {"request_json": serialized}
     if repository is not None:
         parameters["repository"] = str(Path(repository).resolve())
     return {

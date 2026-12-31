@@ -75,3 +75,10 @@ jobs:
           assert all(case["status"] == "passed" for case in record["cases"])
           print(json.dumps(record, indent=2, sort_keys=True))
           PY
+      # Default discovery never compiles the presence helper; this leg is where the real build runs.
+      - name: Build, sign and verify the presence helper
+        if: runner.os == 'macOS'
+        working-directory: tests
+        env:
+          STUDIO_HELPER_BUILD: "1"
+        run: python3 -m unittest test_presence_helper.RealBuild -v

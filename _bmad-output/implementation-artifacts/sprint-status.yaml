@@ -615,8 +615,16 @@ development_status:
   ah-b189-fix-workers-codex-role-workers-record-no-token: ready-for-dev
   ah-b192-ci-test-and-test-py39-fail-because-ubuntu-latest: ready-for-dev
   ah-b193-compare-treats-unrecorded-price-tables-as: ready-for-dev
+  ah-b194-periods-treat-a-repeated-setting-as-its-own: ready-for-dev
   ah-b195-a-paid-run-that-ends-with-no-readable-spend: ready-for-dev
   ah-b196-the-usage-report-labels-a-total-that-mixes: ready-for-dev
+  ah-b202-home-digest-and-context-attention-count-calls: ready-for-dev
+  ah-b203-reports-say-when-an-input-could-not-be-read: ready-for-dev
+  ah-b204-the-inbox-marks-a-draft-tested-only-after-a: ready-for-dev
+  ah-b205-configure-save-and-preview-corrections: ready-for-dev
+  ah-b206-worktree-paths-and-replay-selections-are-bounded: ready-for-dev
+  ah-b207-routine-removal-reports-a-failed-unload: ready-for-dev
+  ah-b211-a-refused-spawn-releases-its-subagent-cap: ready-for-dev
   ah-b213-a-paid-native-acceptance-launch-can-run-a: ready-for-dev
   ah-b214-an-orphaned-run-loses-its-capacity-reservation: ready-for-dev
   ah-b215-a-start-error-raised-after-the-run-is-persisted: ready-for-dev
@@ -697,7 +705,9 @@ development_status:
   ah-c114-record-fleet-orchestration-as-the-delivery-after: ready-for-dev
   ah-c115-reword-field-scan-7-now-that-fleet-orchestration: ready-for-dev
   ah-c116-land-the-citizen-studio-on-main-for-v0-16-0: ready-for-dev
+  ah-c117-the-draft-cleanup-scan-sees-skipped-guards-and: ready-for-dev
   ah-c118-the-isolation-guard-reports-a-background-touch: ready-for-dev
+  ah-c121-platform-only-tests-must-run-somewhere: ready-for-dev
   ah-c122-timing-tests-hold-on-a-loaded-machine: ready-for-dev
   ah-c123-run-the-gate-s-test-files-in-parallel-with-a: ready-for-dev
   ah-d001-docs-bmad-decide-the-builder-routing-follow-up: done

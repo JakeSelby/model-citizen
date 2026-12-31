@@ -52,6 +52,10 @@ class ContractError(ValueError):
     """A row or bundle that names a contract version Studio cannot read."""
 
 
+class ProductUnreadable(Exception):
+    """`product.json` exists but could not be read or parsed, so its bindings are unknown."""
+
+
 def _text(value: Any) -> bool:
     return isinstance(value, str) and bool(value)
 
@@ -198,15 +202,43 @@ def verify_bundle(bundle: Path) -> Dict[str, Any]:
     return _load_bundle_verifier().verify(Path(bundle))
 
 
-def bound_bundles(repository: Path) -> List[str]:
-    """The repository-relative bundles `product.json` binds measured claims to, in order."""
+def evidence_cards(repository: Path) -> List[Any]:
+    """`product.json`'s `evidence_cards` list; empty when the file or the key is absent.
+
+    Raises `ProductUnreadable` when the file exists but cannot be read, is not JSON, is not an
+    object, or carries `evidence_cards` that is not a list: none of those means "no claim"."""
     try:
-        document = json.loads((Path(repository) / "product.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        text = (Path(repository) / "product.json").read_text(encoding="utf-8")
+    except FileNotFoundError:
         return []
-    cards = document.get("evidence_cards") if isinstance(document, dict) else None
+    except (OSError, ValueError) as exc:
+        raise ProductUnreadable("product.json could not be read: %s" % exc) from exc
+    try:
+        document = json.loads(text)
+    except ValueError as exc:
+        raise ProductUnreadable("product.json is not valid JSON: %s" % exc) from exc
+    if not isinstance(document, dict):
+        raise ProductUnreadable("product.json is not a JSON object")
+    cards = document.get("evidence_cards")
+    if cards is None:
+        return []
+    if not isinstance(cards, list):
+        raise ProductUnreadable("product.json's evidence_cards is not a list")
+    return cards
+
+
+def bound_bundles(repository: Path, strict: bool = False) -> List[str]:
+    """The repository-relative bundles `product.json` binds measured claims to, in order.
+
+    An unreadable `product.json` binds nothing unless `strict`, which raises `ProductUnreadable`."""
+    try:
+        cards = evidence_cards(repository)
+    except ProductUnreadable:
+        if strict:
+            raise
+        return []
     out: List[str] = []
-    for card in cards if isinstance(cards, list) else []:
+    for card in cards:
         bundle = card.get("bundle") if isinstance(card, dict) else None
         if not _text(bundle):
             continue

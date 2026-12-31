@@ -2,7 +2,9 @@
 """The session caps: live subagents against the cost variant's fan-out cap, web searches against the
 research rule's, a warning past 80% of either and a denial at it. Run: python3 -m unittest discover tests
 """
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import tempfile
@@ -250,6 +252,72 @@ class SearchTests(Fixture):
         self.config({"rules": {CAPS.RULE: "off"}})
         self.searched(400)
         self.assertNotEqual(decision(self.search()), "deny")
+
+
+class PermissionDeniedTests(Fixture):
+    """A spawn the hooks allowed and the auto-mode classifier then refused."""
+
+    def refused(self, tool_use_id=None, tool="Agent", tool_input=None):
+        payload = {"hook_event_name": "PermissionDenied", "session_id": SESSION, "tool_name": tool,
+                   "tool_input": tool_input or {"prompt": "Find the callers of load()."},
+                   "reason": "[Destructive or Unwanted Actions]"}
+        if tool_use_id is not None:
+            payload["tool_use_id"] = tool_use_id
+        return lifecycle.dispatch("claude-code", payload)
+
+    def test_a_refused_spawn_gives_its_slot_back_at_once(self):
+        self.started(5)
+        self.assertNotEqual(decision(self.spawn(tool_use_id="toolu_refused")), "deny")
+        self.assertEqual(self.refused("toolu_refused"), {})
+        self.assertNotEqual(decision(self.spawn(tool_use_id="toolu_again")), "deny")
+
+    def test_an_unknown_tool_use_releases_nothing(self):
+        self.started(5)
+        self.assertNotEqual(decision(self.spawn(tool_use_id="toolu_live")), "deny")
+        self.refused("toolu_unknown")
+        self.assertEqual(decision(self.spawn(tool_use_id="toolu_concurrent")), "deny")
+
+    def test_a_started_subagent_keeps_its_slot_after_a_late_refusal(self):
+        self.started(5)
+        self.spawn(tool_use_id="toolu_started")
+        self.event("SubagentStart", "started")
+        self.refused("toolu_started")
+        self.assertEqual(CAPS.tally(CAPS.records(self.journal))["live"], 6)
+        self.assertEqual(decision(self.spawn(tool_use_id="toolu_next")), "deny")
+
+    def test_with_no_tool_use_id_the_newest_open_reservation_is_released(self):
+        self.started(4)
+        self.spawn(tool_use_id="toolu_first")
+        self.spawn()
+        self.refused()
+        counts = CAPS.tally(CAPS.records(self.journal))
+        self.assertEqual((counts["running"], counts["reserved"]), (4, 1))
+        self.refused()
+        self.refused()
+        self.assertEqual(CAPS.tally(CAPS.records(self.journal))["live"], 4)
+
+    def test_a_refusal_with_nothing_reserved_and_other_tools_are_ignored(self):
+        self.started(6)
+        self.refused()
+        self.refused("toolu_none", tool="Bash", tool_input={"command": "rm -rf build"})
+        self.assertEqual(CAPS.tally(CAPS.records(self.journal))["live"], 6)
+
+    def test_a_refused_non_spawn_tool_with_a_bare_payload_is_silent(self):
+        for tool in ("Bash", "Read"):
+            payload = {"hook_event_name": "PermissionDenied", "session_id": SESSION, "tool_name": tool,
+                       "tool_input": {}, "tool_use_id": "toolu_bare", "reason": "[Fixture]"}
+            printed = io.StringIO()
+            with patch("sys.stdin", io.StringIO(json.dumps(payload))), \
+                    contextlib.redirect_stdout(printed):
+                lifecycle.main("claude-code", [])
+            self.assertEqual(printed.getvalue(), "", msg=tool)
+        self.assertFalse(self.journal.exists())
+
+    def test_the_event_is_registered_for_claude_code_only(self):
+        self.assertIn("PermissionDenied", lifecycle.registration(REPO, "claude-code")["hooks"])
+        self.assertNotIn("PermissionDenied", lifecycle.registration(REPO, "codex")["hooks"])
+        self.assertEqual(lifecycle.dispatch("codex", {"hook_event_name": "PermissionDenied",
+                                                      "session_id": SESSION, "tool_name": "Agent"}), {})
 
 
 class HeadlessTests(Fixture):

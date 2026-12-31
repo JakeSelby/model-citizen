@@ -153,13 +153,51 @@ def _validate_symlinks(root: Path, allowed: Tuple[Path, ...]) -> None:
                                   + path.relative_to(root).as_posix())
 
 
+def worktree_records(repo: Path) -> Optional[List[Dict[str, Any]]]:
+    """The repository's worktrees from `git worktree list --porcelain`, or None when git fails.
+
+    Each record carries `path`, `head`, `branch` (a full ref, or None), and `bare`, `detached`,
+    `locked` and `prunable` as booleans. `-z` keeps a path containing a newline whole; a git
+    older than 2.36 refuses that flag with a usage error, and its newline list is read instead.
+    """
+    listed = drafts._git(repo, "worktree", "list", "--porcelain", "-z", check=False)
+    separator = "\0"
+    if listed.returncode != 0:
+        listed = drafts._git(repo, "worktree", "list", "--porcelain", check=False)
+        separator = "\n"
+        if listed.returncode != 0:
+            return None
+    records: List[Dict[str, Any]] = []
+    current: List[str] = []
+    # An empty attribute ends a record, in both forms.
+    for line in listed.stdout.split(separator) + [""]:
+        if line:
+            current.append(line)
+            continue
+        if current and current[0].startswith("worktree "):
+            values = dict(item.partition(" ")[::2] for item in current[1:])
+            records.append({
+                "path": Path(current[0][len("worktree "):]),
+                "head": values.get("HEAD"),
+                "branch": values.get("branch"),
+                "bare": "bare" in values,
+                "detached": "detached" in values,
+                "locked": "locked" in values,
+                "prunable": "prunable" in values,
+            })
+        current = []
+    return records
+
+
 def _registered_worktree(repo: Path, requested: str) -> Path:
     candidate = Path(requested).expanduser()
     if not candidate.is_absolute() or not candidate.is_dir():
         raise TargetError("worktree target must name an existing absolute path")
     candidate = candidate.resolve()
-    records = _git(repo, "worktree", "list", "--porcelain").splitlines()
-    registered = {Path(line[9:]).resolve() for line in records if line.startswith("worktree ")}
+    records = worktree_records(repo)
+    if records is None:
+        raise TargetError("could not list this repository's worktrees")
+    registered = {record["path"].resolve() for record in records}
     if candidate not in registered:
         raise TargetError("worktree target is not registered with this repository")
     return candidate

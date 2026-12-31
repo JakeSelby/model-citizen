@@ -10063,6 +10063,19 @@
       "provenance": "authored"
     },
     {
+      "bmad_id": "AH-B194",
+      "github_number": 1368,
+      "github_url": "https://github.com/JakeSelby/model-citizen/issues/1368",
+      "title": "Periods treat a repeated setting as its own period",
+      "type": "bug",
+      "native_type": "Bug",
+      "artifact_path": "_bmad-output/implementation-artifacts/AH-B194.md",
+      "parent_bmad_id": null,
+      "parent_github_number": null,
+      "lifecycle": "active",
+      "provenance": "authored"
+    },
+    {
       "bmad_id": "AH-D015",
       "github_number": 1369,
       "github_url": "https://github.com/JakeSelby/model-citizen/issues/1369",
@@ -10085,6 +10098,19 @@
       "artifact_path": "_bmad-output/implementation-artifacts/AH-T042.md",
       "parent_bmad_id": "AH-E023",
       "parent_github_number": 956,
+      "lifecycle": "active",
+      "provenance": "authored"
+    },
+    {
+      "bmad_id": "AH-B202",
+      "github_number": 1371,
+      "github_url": "https://github.com/JakeSelby/model-citizen/issues/1371",
+      "title": "Home digest and context attention count calls within the last day",
+      "type": "bug",
+      "native_type": "Bug",
+      "artifact_path": "_bmad-output/implementation-artifacts/AH-B202.md",
+      "parent_bmad_id": null,
+      "parent_github_number": null,
       "lifecycle": "active",
       "provenance": "authored"
     },
@@ -10115,6 +10141,19 @@
       "provenance": "authored"
     },
     {
+      "bmad_id": "AH-B203",
+      "github_number": 1374,
+      "github_url": "https://github.com/JakeSelby/model-citizen/issues/1374",
+      "title": "Reports say when an input could not be read",
+      "type": "bug",
+      "native_type": "Bug",
+      "artifact_path": "_bmad-output/implementation-artifacts/AH-B203.md",
+      "parent_bmad_id": null,
+      "parent_github_number": null,
+      "lifecycle": "active",
+      "provenance": "authored"
+    },
+    {
       "bmad_id": "AH-B196",
       "github_number": 1375,
       "github_url": "https://github.com/JakeSelby/model-citizen/issues/1375",
@@ -10141,6 +10180,19 @@
       "provenance": "authored"
     },
     {
+      "bmad_id": "AH-B204",
+      "github_number": 1377,
+      "github_url": "https://github.com/JakeSelby/model-citizen/issues/1377",
+      "title": "The inbox marks a draft tested only after a finished test run",
+      "type": "bug",
+      "native_type": "Bug",
+      "artifact_path": "_bmad-output/implementation-artifacts/AH-B204.md",
+      "parent_bmad_id": null,
+      "parent_github_number": null,
+      "lifecycle": "active",
+      "provenance": "authored"
+    },
+    {
       "bmad_id": "AH-B213",
       "github_number": 1378,
       "github_url": "https://github.com/JakeSelby/model-citizen/issues/1378",
@@ -10148,6 +10200,19 @@
       "type": "bug",
       "native_type": "Bug",
       "artifact_path": "_bmad-output/implementation-artifacts/AH-B213.md",
+      "parent_bmad_id": null,
+      "parent_github_number": null,
+      "lifecycle": "active",
+      "provenance": "authored"
+    },
+    {
+      "bmad_id": "AH-B205",
+      "github_number": 1379,
+      "github_url": "https://github.com/JakeSelby/model-citizen/issues/1379",
+      "title": "Configure save and preview corrections",
+      "type": "bug",
+      "native_type": "Bug",
+      "artifact_path": "_bmad-output/implementation-artifacts/AH-B205.md",
       "parent_bmad_id": null,
       "parent_github_number": null,
       "lifecycle": "active",
@@ -10167,6 +10232,32 @@
       "provenance": "authored"
     },
     {
+      "bmad_id": "AH-B206",
+      "github_number": 1381,
+      "github_url": "https://github.com/JakeSelby/model-citizen/issues/1381",
+      "title": "Worktree paths and replay selections are bounded where they are parsed",
+      "type": "bug",
+      "native_type": "Bug",
+      "artifact_path": "_bmad-output/implementation-artifacts/AH-B206.md",
+      "parent_bmad_id": null,
+      "parent_github_number": null,
+      "lifecycle": "active",
+      "provenance": "authored"
+    },
+    {
+      "bmad_id": "AH-B207",
+      "github_number": 1382,
+      "github_url": "https://github.com/JakeSelby/model-citizen/issues/1382",
+      "title": "Routine removal reports a failed unload",
+      "type": "bug",
+      "native_type": "Bug",
+      "artifact_path": "_bmad-output/implementation-artifacts/AH-B207.md",
+      "parent_bmad_id": null,
+      "parent_github_number": null,
+      "lifecycle": "active",
+      "provenance": "authored"
+    },
+    {
       "bmad_id": "AH-B198",
       "github_number": 1384,
       "github_url": "https://github.com/JakeSelby/model-citizen/issues/1384",
@@ -10176,6 +10267,19 @@
       "artifact_path": "_bmad-output/implementation-artifacts/AH-B198.md",
       "parent_bmad_id": "AH-E023",
       "parent_github_number": 956,
+      "lifecycle": "active",
+      "provenance": "authored"
+    },
+    {
+      "bmad_id": "AH-C117",
+      "github_number": 1387,
+      "github_url": "https://github.com/JakeSelby/model-citizen/issues/1387",
+      "title": "The draft-cleanup scan sees skipped guards and CLI creates",
+      "type": "chore",
+      "native_type": "Task",
+      "artifact_path": "_bmad-output/implementation-artifacts/AH-C117.md",
+      "parent_bmad_id": null,
+      "parent_github_number": null,
       "lifecycle": "active",
       "provenance": "authored"
     },
@@ -10219,6 +10323,19 @@
       "provenance": "authored"
     },
     {
+      "bmad_id": "AH-C121",
+      "github_number": 1393,
+      "github_url": "https://github.com/JakeSelby/model-citizen/issues/1393",
+      "title": "Platform-only tests must run somewhere",
+      "type": "chore",
+      "native_type": "Task",
+      "artifact_path": "_bmad-output/implementation-artifacts/AH-C121.md",
+      "parent_bmad_id": null,
+      "parent_github_number": null,
+      "lifecycle": "active",
+      "provenance": "authored"
+    },
+    {
       "bmad_id": "AH-C122",
       "github_number": 1394,
       "github_url": "https://github.com/JakeSelby/model-citizen/issues/1394",
@@ -10241,6 +10358,19 @@
       "artifact_path": "_bmad-output/implementation-artifacts/AH-B201.md",
       "parent_bmad_id": "AH-E023",
       "parent_github_number": 956,
+      "lifecycle": "active",
+      "provenance": "authored"
+    },
+    {
+      "bmad_id": "AH-B211",
+      "github_number": 1396,
+      "github_url": "https://github.com/JakeSelby/model-citizen/issues/1396",
+      "title": "A refused spawn releases its subagent-cap reservation",
+      "type": "bug",
+      "native_type": "Bug",
+      "artifact_path": "_bmad-output/implementation-artifacts/AH-B211.md",
+      "parent_bmad_id": null,
+      "parent_github_number": null,
       "lifecycle": "active",
       "provenance": "authored"
     },

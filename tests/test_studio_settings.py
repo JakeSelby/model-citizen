@@ -22,6 +22,8 @@ sys.path.insert(0, str(ROOT / "lib"))
 from harness_core.studio import server, settings  # noqa: E402
 from harness_core.studio.mutations import MutationExecutor  # noqa: E402
 
+import draft_support  # noqa: E402
+
 loader = importlib.machinery.SourceFileLoader("harness_studio_settings_test", str(ROOT / "bin" / "harness"))
 spec = importlib.util.spec_from_loader("harness_studio_settings_test", loader)
 harness = importlib.util.module_from_spec(spec)
@@ -206,6 +208,11 @@ class SettingsValidationTests(unittest.TestCase):
         )
         self.integration_health.start()
         self.addCleanup(self.integration_health.stop)
+        self.no_replay = mock.patch.object(
+            settings.drafts, "replay_config_request", return_value=None,
+        )
+        self.no_replay.start()
+        self.addCleanup(self.no_replay.stop)
 
     def draft(self, config=None):
         base = json.loads((ROOT / "config.example.json").read_text(encoding="utf-8"))
@@ -360,7 +367,8 @@ class SettingsValidationTests(unittest.TestCase):
         marker = "HARNESS_OTLP_HEADERS"
         captured = {}
 
-        def checkpoint(_root, _name, _revision, _key, config, check_command=None):
+        def checkpoint(_root, _name, _revision, _key, config, check_command=None,
+                       request_identity=None):
             captured.update(config)
             return {"revision": "b" * 40, "replayed": False}
 
@@ -384,7 +392,8 @@ class SettingsValidationTests(unittest.TestCase):
             "headers_file": "/private/header-reference",
         }}
 
-        def checkpoint(_root, _name, _revision, _key, config, check_command=None):
+        def checkpoint(_root, _name, _revision, _key, config, check_command=None,
+                       request_identity=None):
             captured.update(config)
             return {"revision": "b" * 40, "replayed": False}
 
@@ -549,6 +558,51 @@ class SettingsValidationTests(unittest.TestCase):
         written = checkpoint.call_args.args[4]
         self.assertEqual(written["identity"]["name"], "After")
         self.assertEqual(written["future_key"], {"kept": True})
+
+
+class SettingsSaveReplayTests(unittest.TestCase):
+    def test_save_retried_after_a_later_save_replays_instead_of_conflicting(self):
+        draft_support.lend_identity(self)
+        name = draft_support.draft_name("settings-replay-")
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary) / "home"
+            config_path = home / ".config" / "agent-harness" / "config.json"
+            config_path.parent.mkdir(parents=True)
+            config_path.write_text((ROOT / "config.example.json").read_text(encoding="utf-8"),
+                                   encoding="utf-8")
+            environment = {key: value for key, value in os.environ.items()
+                           if not key.startswith("HARNESS_")}
+            environment.update({
+                "HARNESS_HOME": str(home),
+                "HARNESS_WORKTREE_ROOT": str(Path(temporary) / "worktrees"),
+            })
+            created = draft_support.create_draft(self, name, environment, timeout=30,
+                                                 missing_ok=True)
+            self.assertEqual(created.returncode, 0, created.stderr or created.stdout)
+            try:
+                revision = json.loads(created.stdout)["revision"]
+                changes = {"identity.name": "First"}
+                with mock.patch.dict(os.environ, environment, clear=True), \
+                        mock.patch.object(settings.integrations, "resolve",
+                                          return_value={"availability": "available"}), \
+                        mock.patch.object(settings.integrations, "invoke", return_value={
+                            "status": "ok", "result": {"capabilities": []}}):
+                    first = settings.save(ROOT, name, revision, "first-save", dict(changes))
+                    later = settings.save(ROOT, name, first["result"]["revision"],
+                                          "later-save", {"identity.role": "Later role"})
+                    retried = settings.save(ROOT, name, revision, "first-save", dict(changes))
+                self.assertTrue(first["saved"], first["errors"])
+                self.assertTrue(later["saved"], later["errors"])
+                self.assertTrue(retried["saved"], retried["errors"])
+                self.assertTrue(retried["result"]["replayed"])
+                self.assertEqual(retried["result"]["revision"], first["result"]["revision"])
+                self.assertEqual(retried["base_revision"], later["result"]["revision"])
+                self.assertEqual(retried["preview"]["identity.role"], "Later role")
+                reloaded = settings.drafts.read_config(ROOT, name)
+                self.assertEqual(reloaded["draft"]["revision"], later["result"]["revision"])
+                self.assertEqual(reloaded["config"]["identity"]["role"], "Later role")
+            finally:
+                draft_support.discard_draft(self, name, environment)
 
 
 class DraftConfigurationOperationTests(unittest.TestCase):
