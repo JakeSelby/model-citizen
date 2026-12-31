@@ -53,7 +53,8 @@ and the failing files again at the end as one command.
 `--slice I/N` runs one of N shares of the files, so that N machines each given a different I run
 the suite between them. Every file is in exactly one share, the same one wherever the same commit
 is sliced, and the shares' recorded seconds are about level, the pool's files and the serial
-lane's each dealt out separately.
+lane's each dealt out separately. It is refused with `--record-durations`, which would change the
+seconds the other shares are dealt from.
 
 Exit status: 0 when every job passed, 1 when any failed or no test file ran, 2 for a bad marker,
 durations file or argument, or a checkout `--clone` will not run.
@@ -311,14 +312,15 @@ def parse_slice(text: str) -> Tuple[int, int]:
 
 def sliced(names: Iterable[str], known: Dict[str, float], index: int, count: int) -> List[str]:
     """Share `index` of `count` of the files. Dealt longest first, each to the share holding the
-    fewest recorded seconds so far, so the shares come out level; nothing but the names and the
-    recorded seconds decides it, so every machine slicing the same commit agrees."""
+    fewest recorded seconds so far, and of those the fewest files, so the shares come out level
+    and files with no seconds recorded still spread; nothing but the names and the recorded
+    seconds decides it, so every machine slicing the same commit agrees."""
     totals = file_seconds(known)
     default = statistics.median(totals.values()) if totals else 0.0
     shares = [[] for _ in range(count)]  # type: List[List[str]]
     held = [0.0] * count
     for name in longest_first(names, known):
-        lightest = min(range(count), key=lambda share: (held[share], share))
+        lightest = min(range(count), key=lambda share: (held[share], len(shares[share]), share))
         shares[lightest].append(name)
         held[lightest] += totals.get(name, default)
     return shares[index - 1]
@@ -868,6 +870,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         help="run share I of N level shares of the files, so N machines run the "
                              "suite between them")
     args = parser.parse_args(argv)
+    if args.slice and args.record_durations:
+        print("--slice and --record-durations cannot be combined: every share must be dealt from "
+              "the same recorded durations", file=sys.stderr)
+        return 2
     tests_dir = Path(args.tests_dir).resolve()
     known = discover(tests_dir)
     names = known
@@ -893,7 +899,21 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.jobs < 1 or args.serial_jobs < 1 or heavy_jobs < 1:
         print("--jobs, --heavy-jobs and --serial-jobs must be at least 1", file=sys.stderr)
         return 2
+    root = tests_dir
+    absent = []  # type: List[str]
     try:
+        if args.clone:
+            # Before the files are planned: one the commit does not hold would move the others
+            # between slices, and other machines slicing the commit do not have it.
+            root = checkout_of(tests_dir)
+            absent = untracked_tests(root, tests_dir)
+            missing = [name for name in names if name in absent]
+            if args.files and missing:
+                raise CloneError("not in the HEAD commit, so --clone cannot run: %s"
+                                 % ", ".join(missing))
+            names = [name for name in names if name not in absent]
+            if absent:
+                print("not run, untracked and so not in the commit: %s" % ", ".join(absent))
         pooled, serial = plan(tests_dir, names)
         if args.slice:
             index, count = parse_slice(args.slice)
@@ -902,7 +922,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             names = sliced(pooled, recorded, index, count) + sliced(serial, recorded, index, count)
             pooled, serial = plan(tests_dir, names)
             print("slice %d of %d: %d of %d files" % (index, count, len(names), whole), flush=True)
-    except (MarkerError, DurationsError, SliceError) as error:
+    except (CloneError, MarkerError, DurationsError, SliceError) as error:
         print(str(error), file=sys.stderr)
         return 2
     if args.list:
@@ -919,18 +939,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     started = time.monotonic()
     # A stop request ends the run as an interrupt does: no test process and no clone left behind.
     previous = _catch_stops() if _main_thread() else {}
-    absent = []  # type: List[str]
     try:
         if args.clone:
-            root = checkout_of(tests_dir)
-            absent = untracked_tests(root, tests_dir)
-            missing = [name for name in names if name in absent]
-            if args.files and missing:
-                raise CloneError("not in the HEAD commit, so --clone cannot run: %s"
-                                 % ", ".join(missing))
-            names = [name for name in names if name not in absent]
-            if absent:
-                print("not run, untracked and so not in the commit: %s" % ", ".join(absent))
             clone = clone_head(root)
             run_dir = clone / tests_dir.relative_to(root)
             shown = (str(clone), str(root))

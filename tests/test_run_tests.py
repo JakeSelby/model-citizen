@@ -88,6 +88,23 @@ class SchedulingTests(unittest.TestCase):
         shares = [runner.sliced(names, known, index, 3) for index in (1, 2, 3)]
         self.assertEqual(sorted(name for share in shares for name in share), sorted(names))
 
+    def test_files_with_no_seconds_to_tell_them_apart_are_dealt_out_evenly(self):
+        names = ["test_a.py", "test_b.py", "test_c.py", "test_d.py", "test_e.py"]
+        for known in ({}, dict.fromkeys(names, 0.0)):
+            for order in (names, list(reversed(names))):
+                self.assertEqual([runner.sliced(order, known, index, 2) for index in (1, 2)],
+                                 [["test_a.py", "test_c.py", "test_e.py"],
+                                  ["test_b.py", "test_d.py"]])
+
+    def test_a_slice_that_would_rewrite_the_seconds_it_is_dealt_from_is_refused(self):
+        errors = io.StringIO()
+        with mock.patch("sys.stderr", errors), mock.patch("sys.stdout", io.StringIO()), \
+                mock.patch.object(runner, "run", return_value=[]) as ran:
+            self.assertEqual(runner.main(["--slice", "1/2", "--record-durations"]), 2)
+        ran.assert_not_called()
+        self.assertRegex(errors.getvalue(),
+                         r"\A--slice and --record-durations .* same recorded durations\n\Z")
+
     def test_a_slice_that_is_not_one_of_the_shares_is_refused(self):
         self.assertEqual(runner.parse_slice("2/5"), (2, 5))
         for text in ("0/5", "6/5", "2", "2/0", "a/b", "-1/5", "2/5/1", " 2/5"):
@@ -1137,6 +1154,31 @@ class CloneTests(unittest.TestCase):
         status, _printed, errors = self.main(str(self.tests / "test_new.py"))
         self.assertEqual(status, 2)
         self.assertIn("test_new.py", errors)
+
+    def test_an_untracked_test_file_does_not_move_the_committed_ones_between_slices(self):
+        def shares():
+            dealt = []
+            for index in (1, 2):
+                status, printed, errors = self.main("--list", "--slice", "%d/2" % index)
+                self.assertEqual(status, 0, errors)
+                dealt.append([line.split()[1] for line in printed.splitlines()
+                              if line.startswith(("pool ", "serial "))])
+            return dealt
+
+        for name in ("test_b.py", "test_c.py", "test_d.py"):
+            self.write(name, WHERE)
+        (self.tests / runner.DURATIONS).write_text(
+            "test_b.py\t3.0\ntest_c.py\t2.0\ntest_d.py\t1.0\n", encoding="utf-8")
+        self.commit()
+        clean = shares()
+        self.assertEqual(clean, [["test_b.py"], ["test_c.py", "test_d.py"]])
+        self.write("test_a.py", FAILING)
+        self.assertEqual(shares(), clean)
+        status, printed, _errors = self.main("--slice", "2/2")
+        self.assertEqual(status, 0, printed)
+        self.assertIn("slice 2 of 2: 2 of 3 files", printed)
+        self.assertEqual(sorted(Path(line).name for line in self.traced("file")),
+                         ["test_c.py", "test_d.py"])
 
     def test_an_ignored_test_file_is_named_as_not_run_like_any_uncommitted_one(self):
         self.write("test_where.py", WHERE)
