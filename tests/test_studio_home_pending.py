@@ -13,6 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import isolation  # noqa: E402
 import test_studio_home as home_case  # noqa: E402
 from harness_core.studio import attention, home as studio_home, server  # noqa: E402
 
@@ -48,9 +49,12 @@ class SlowReadCase(home_case.HomeCase):
     def timed_report(self):
         # perf_counter, not monotonic: a test that patches the module's monotonic clock for cache
         # expiry patches this module's too, which would make every elapsed time zero.
-        started = time.perf_counter()
-        result = studio_home.report(self.home.root, wait=False)
-        return result, time.perf_counter() - started
+        # The isolation guard judges what the report read after the clock stops.
+        with isolation.measured():
+            started = time.perf_counter()
+            result = studio_home.report(self.home.root, wait=False)
+            elapsed = time.perf_counter() - started
+        return result, elapsed
 
     def settle(self):
         """Let every warm finish, the probe's included."""

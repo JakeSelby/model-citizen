@@ -227,6 +227,128 @@ class StudioHomeGuardTests(unittest.TestCase):
                 os.close(descriptor)
         self.assertIn((ME, "os.stat", probe), self.recorded())
 
+    def test_a_read_inside_a_measured_block_is_judged_when_the_block_ends(self):
+        probe = os.path.join(isolation.REAL_HOME, ".studio-guard-probe")
+
+        def reads(tmp):
+            os.listdir(isolation.REAL_HOME)
+            os.path.exists(probe)
+            Path(probe).is_file()
+            os.listdir(tmp)  # a fixture read: held like the rest, and found harmless
+
+        with tempfile.TemporaryDirectory() as tmp:
+            reads(tmp)
+            at_once = sorted(set(self.recorded()))
+            del isolation.STUDIO_HOME_TOUCHES[self.before:]
+            with isolation.measured():
+                reads(tmp)
+                self.assertEqual(self.recorded(), [], "held, not judged, inside the block")
+        self.assertIn((ME, "os.listdir", HOME), at_once)
+        self.assertIn((ME, "os.path.exists", os.path.join(HOME, ".studio-guard-probe")), at_once)
+        self.assertEqual(sorted(set(self.recorded())), at_once,
+                         "the block records what the same reads record outside it")
+
+    def test_a_measured_block_resolves_no_path_until_it_ends(self):
+        probe = os.path.join(isolation.REAL_HOME, ".studio-guard-probe")
+        resolved = []
+        real = os.path.realpath
+
+        def counting(path, *args, **kwargs):
+            resolved.append(path)
+            return real(path, *args, **kwargs)
+
+        with mock.patch.object(isolation.os.path, "realpath", counting):
+            with isolation.measured():
+                for _ in range(50):
+                    os.path.exists(probe)
+                    os.lstat(isolation.REAL_HOME)
+                self.assertEqual(resolved, [], "the guard resolved a path inside the block")
+            self.assertTrue(resolved)
+            held = [row for row in self.recorded() if row[1] == "os.path.exists"]
+            judged = len(resolved)
+            os.path.exists(probe)  # outside the block every read is resolved as it is made
+            self.assertGreater(len(resolved), judged)
+        self.assertEqual(held, [(ME, "os.path.exists", os.path.join(HOME, ".studio-guard-probe"))],
+                         "fifty repeats of one read are judged once")
+
+    def test_a_measured_block_that_raises_still_judges_and_then_stands_aside(self):
+        with self.assertRaises(RuntimeError):
+            with isolation.measured():
+                os.listdir(isolation.REAL_HOME)
+                raise RuntimeError("the measured work failed")
+        self.assertIn((ME, "os.listdir", HOME), self.recorded())
+        self.assertIsNone(isolation._held)
+        del isolation.STUDIO_HOME_TOUCHES[self.before:]
+        os.listdir(isolation.REAL_HOME)  # after the block: judged at once, as before it
+        self.assertEqual(self.recorded(), [(ME, "os.listdir", HOME)])
+
+    def test_nested_measured_blocks_are_judged_by_the_outermost(self):
+        with isolation.measured():
+            with isolation.measured():
+                os.listdir(isolation.REAL_HOME)
+            self.assertEqual(self.recorded(), [], "the inner block ended inside the outer one")
+            self.assertIsNotNone(isolation._held)
+        self.assertEqual(self.recorded(), [(ME, "os.listdir", HOME)])
+        self.assertIsNone(isolation._held)
+
+    def test_a_thread_started_inside_a_measured_block_keeps_its_test_and_owner(self):
+        with isolation.measured():
+            inner = threading.Timer(0, os.listdir, args=(isolation.REAL_HOME,))
+            outer = threading.Thread(target=inner.start)
+            outer.start()
+            outer.join()
+            inner.join()
+        rows = isolation.STUDIO_HOME_TOUCHES[self.before:]
+        self.assertEqual(rows, [(ME, "os.listdir", HOME, self.id())])
+
+    def test_a_relative_read_inside_a_measured_block_is_judged_from_where_it_was_made(self):
+        with self.synthetic_home() as (home, checkout, _tree):
+            here = os.getcwd()
+            with isolation.measured():
+                os.chdir(home)
+                try:
+                    os.path.exists(".studio-guard-probe")
+                finally:
+                    os.chdir(here)
+        self.assertIn((ME, "os.path.exists", os.path.join(home, ".studio-guard-probe")),
+                      self.recorded())
+        self.assertEqual(set(self.paths()), {os.path.join(home, ".studio-guard-probe")})
+
+    def test_a_studio_test_that_reads_the_real_home_inside_a_measured_block_fails(self):
+        class Leaky(unittest.TestCase):
+            def test_leak(self):
+                with isolation.measured():
+                    os.listdir(isolation.REAL_HOME)
+
+        Leaky.__module__ = __name__  # a Studio test module, as the guard reads it
+        result = unittest.TestResult()
+        Leaky("test_leak").run(result)
+        self.assertEqual(len(result.failures), 1)
+        self.assertIn("read the real home outside its fixtures", result.failures[0][1])
+        self.assertIn(HOME, result.failures[0][1])
+
+    def test_a_measured_block_left_open_is_closed_judged_and_fails_its_test(self):
+        blocks = []  # held here: a block nothing refers to is closed as it is collected
+
+        class Careless(unittest.TestCase):
+            def test_leaves_it_open(self):
+                blocks.append(isolation.measured())
+                blocks[0].__enter__()
+                os.listdir(isolation.REAL_HOME)
+
+        Careless.__module__ = __name__
+        result = unittest.TestResult()
+        Careless("test_leaves_it_open").run(result)
+        self.assertIsNone(isolation._held, "the block outlived the test that opened it")
+        self.assertEqual(isolation._held_depth, 0)
+        messages = sorted(message.strip().splitlines()[-1] for _test, message in result.failures)
+        self.assertEqual(len(messages), 2, messages)
+        self.assertIn("measured block of the isolation guard still open", messages[0])
+        self.assertIn("read the real home outside its fixtures", messages[1])
+        self.assertIn(HOME, messages[1])
+        os.listdir(isolation.REAL_HOME)  # the next read is judged at once
+        self.assertIn((ME, "os.listdir", HOME), self.recorded())
+
     def test_no_allowed_root_holds_the_home_itself(self):
         for root in isolation.ALLOWED_ROOTS:
             self.assertFalse(HOME == root or HOME.startswith(root.rstrip(os.sep) + os.sep), root)

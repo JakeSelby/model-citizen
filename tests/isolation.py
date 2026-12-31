@@ -18,6 +18,7 @@ module therefore moves the whole test process onto a disposable home, `SUITE_HOM
 nothing reaches it.
 """
 import atexit
+import contextlib
 import fcntl
 import os
 import pwd
@@ -163,6 +164,9 @@ quiet_git_maintenance()
 # the run first joins the non-daemon threads Studio tests left running, within a bound, and fails
 # for any still running then: nothing after it could report what such a thread reads.
 # A Studio test that found evaluator packs beside the checkout read `~/repos` this way.
+# Judging one read resolves its path, a dozen stats of the guard's own, so a test that measures
+# the CPU or wall time of code that reads files measures the guard with it. Such a test wraps
+# what it measures in `measured`: see there.
 CHECKOUT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STUDIO_TEST_PREFIX = "test_studio"
 STUDIO_HOME_TOUCHES = []  # (test file, event, resolved path, owning test id or None)
@@ -342,6 +346,24 @@ def _fd_directory(fd):
     return os.readlink(link) if os.path.islink(link) else None
 
 
+# The reads held while a measured block is open, else None: (event, absolute path, thread) to
+# (test file, owning test id). One entry per read a thread repeats, since each is judged alike.
+_held = None
+_held_depth = 0
+_held_opener = None  # the id of the test that opened the block
+_held_lock = threading.Lock()
+
+
+def _judge(test, event, path, owner):
+    """Record the read when its path resolves under the real home, outside the allowed roots."""
+    if not outside_fixtures(path):
+        return
+    resolved = os.path.realpath(os.path.abspath(path))
+    if event in _STAT_EVENTS and _environment_probe(resolved):
+        return
+    STUDIO_HOME_TOUCHES.append((test, event, resolved, owner))
+
+
 def _record(event, path, dir_fd=None):
     if getattr(_local, "busy", False):
         return  # the guard's own path resolution
@@ -353,6 +375,12 @@ def _record(event, path, dir_fd=None):
             path = os.fsdecode(path)
         if not isinstance(path, str):
             return
+        held = _held
+        if held is not None and dir_fd is None:
+            if not os.path.isabs(path):
+                path = os.path.abspath(path)  # against the folder the read was made from
+            if (event, path, threading.get_ident()) in held:
+                return  # this thread's same read is already held for judging
         test = _attributed()  # first: a test outside the Studio pays for no path resolution
         if test is None:
             return
@@ -361,16 +389,60 @@ def _record(event, path, dir_fd=None):
             if base is None:
                 return
             path = os.path.join(base, path)
-        if not outside_fixtures(path):
-            return
-        resolved = os.path.realpath(os.path.abspath(path))
-        if event in _STAT_EVENTS and _environment_probe(resolved):
-            return
-        STUDIO_HOME_TOUCHES.append((test, event, resolved, _owner()))
+        if held is not None:
+            with _held_lock:
+                if _held is not None:  # still open: a block that closed meanwhile judges now
+                    _held[(event, path, threading.get_ident())] = (test, _owner())
+                    return
+        _judge(test, event, path, _owner())
     except Exception:  # the guard must never break the operation it watches
         return
     finally:
         _local.busy = False
+
+
+def _close_measured(force=False):
+    """Leave one measured block, or all with `force`; the last one out judges every held read."""
+    global _held, _held_depth, _held_opener
+    with _held_lock:
+        if not _held_depth:
+            return
+        _held_depth = 0 if force else _held_depth - 1
+        if _held_depth:
+            return
+        held, _held, _held_opener = _held, None, None
+    busy, _local.busy = getattr(_local, "busy", False), True
+    try:
+        for (event, path, _thread), (test, owner) in held.items():
+            try:
+                _judge(test, event, path, owner)
+            except Exception:  # one unreadable path does not excuse the rest
+                continue
+    finally:
+        _local.busy = busy
+
+
+@contextlib.contextmanager
+def measured():
+    """Keep the guard's own work out of a block whose CPU or wall time a test measures.
+
+    Inside the block the guard sees every open, listing and stat as before, with the test and
+    the owner it belongs to, and holds it: the path is resolved, and the read judged, when the
+    block ends, on the way out even of a block that raises. No read is passed over, so a test
+    that reads the real home inside the block fails as it does outside it. Two things differ: a
+    path is judged by where it leads when the block ends, not at the moment of the read, and a
+    read one thread repeats is judged once. Blocks nest; the outermost judges. A test that
+    finishes with its block still open has it closed and judged, and fails.
+    """
+    global _held, _held_depth, _held_opener
+    with _held_lock:
+        if not _held_depth:
+            _held, _held_opener = {}, _owner()
+        _held_depth += 1
+    try:
+        yield
+    finally:
+        _close_measured()
 
 
 def _audit(event, args):
@@ -474,6 +546,9 @@ def _run_guarded(self, result=None):
         _running.remove(test_id)  # the innermost entry, should the same id be nested
         _running.reverse()
         _finished.add(test_id)
+        left_open = _held_depth > 0 and _held_opener == test_id
+        if left_open:
+            _close_measured(force=True)  # before this test's reads are settled below
     module = sys.modules.get(type(self).__module__)
     source = os.path.basename(getattr(module, "__file__", "") or "")
     # A test run inside another reports to its own result, which the enclosing test may discard,
@@ -491,6 +566,9 @@ def _run_guarded(self, result=None):
                                                        for _test, event, path in found))
     if orphans:
         _fail(result, self, _late_message(orphans))
+    if left_open:
+        _fail(result, self, "finished with a measured block of the isolation guard still open "
+                            "(use `with isolation.measured():`); the reads it held were judged")
     return result
 
 

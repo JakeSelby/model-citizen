@@ -16,6 +16,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import isolation
 from test_studio import StudioFixture
 
 from harness_core.studio import server as studio_server
@@ -70,13 +71,15 @@ def least_cpu_seconds(work, samples: int = CPU_SAMPLES) -> float:
     runs leaves out machine load: a contended run is scheduled onto a slower core or a lower
     clock and spends more CPU on the same work, never less. A real regression, more work per
     poll, raises every run, the least included, so the budget it is judged against still
-    measures the scanner.
+    measures the scanner. The isolation guard holds its own path resolution until the samples
+    are taken (`isolation.measured`), since it would cost about as much again as each scan.
     """
     spent = []
-    for _ in range(samples):
-        started = time.thread_time()
-        work()
-        spent.append(time.thread_time() - started)
+    with isolation.measured():
+        for _ in range(samples):
+            started = time.thread_time()
+            work()
+            spent.append(time.thread_time() - started)
     return min(spent)
 
 
@@ -483,26 +486,31 @@ class ScannerTests(unittest.TestCase):
                     return current
 
                 watcher.scanner.scan = recorded_scan
-                # The whole process at the real cadence, so a stream thread that spins without
-                # scanning still counts. The budget is 2% of the nominal window, a constant, and
-                # the least window is judged, so a window a loaded machine stretches cannot fail it.
-                scans_before = watcher.scan_count
-                process_windows = []
-                for _ in range(PROCESS_SAMPLES):
-                    started = time.process_time()
-                    time.sleep(PROCESS_WINDOW_SECONDS)
-                    process_windows.append(time.process_time() - started)
-                self.assertGreater(watcher.scan_count, scans_before,
-                                   "watcher never polled at its real cadence")
-                self.assertLess(min(process_windows), PROCESS_WINDOW_SECONDS * 0.02,
-                                "20 live streams with 500 modules exceeded 2% of one core")
+                # Both budgets are the scanner's, so the isolation guard judges what these
+                # windows read once they are over: resolving each path as it is read costs
+                # this process about as much CPU again as the scans themselves.
+                with isolation.measured():
+                    # The whole process at the real cadence, so a stream thread that spins
+                    # without scanning still counts. The budget is 2% of the nominal window, a
+                    # constant, and the least window is judged, so a window a loaded machine
+                    # stretches cannot fail it.
+                    scans_before = watcher.scan_count
+                    process_windows = []
+                    for _ in range(PROCESS_SAMPLES):
+                        started = time.process_time()
+                        time.sleep(PROCESS_WINDOW_SECONDS)
+                        process_windows.append(time.process_time() - started)
+                    self.assertGreater(watcher.scan_count, scans_before,
+                                       "watcher never polled at its real cadence")
+                    self.assertLess(min(process_windows), PROCESS_WINDOW_SECONDS * 0.02,
+                                    "20 live streams with 500 modules exceeded 2% of one core")
 
-                # The per-poll budget need not wait out the real cadence; a fixed count of polls
-                # keeps the wall clock out of the measurement.
-                watcher.poll = measured_poll
-                watcher._wait = lambda _interval: watcher._stopped.wait(0.01)
-                self.assertTrue(measured.wait(POLL_HANG_GUARD_SECONDS),
-                                "watcher did not complete %d polls" % polls)
+                    # The per-poll budget need not wait out the real cadence; a fixed count of
+                    # polls keeps the wall clock out of the measurement.
+                    watcher.poll = measured_poll
+                    watcher._wait = lambda _interval: watcher._stopped.wait(0.01)
+                    self.assertTrue(measured.wait(POLL_HANG_GUARD_SECONDS),
+                                    "watcher did not complete %d polls" % polls)
                 windows = [sum(spent[start:start + POLLS_PER_WINDOW])
                            for start in range(0, polls, POLLS_PER_WINDOW)]
                 self.assertEqual(scanned_on, {"studio-live-watcher"},
