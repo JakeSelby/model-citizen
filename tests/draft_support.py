@@ -36,6 +36,13 @@ NAME_LOG_ENV = "DRAFT_SUPPORT_NAME_LOG"
 STUDIO_STOP_HANG_GUARD_SECONDS = 60
 DRAFT_DISCARD_HANG_GUARD_SECONDS = 60
 REMOVE_ATTEMPTS = 20
+# Runs "$@" as the leader of its process group, and kills that group once the writer of the pipe on
+# standard input is gone. The runner stops a test file with SIGKILL, which no cleanup survives and
+# which does not reach a group of its own; the pipe closes however the test process ends.
+_WHILE_WATCHED = """exec 3<&0 </dev/null
+{ read -r _ <&3; kill -9 0; } >/dev/null 2>&1 &
+exec "$@" 3<&-
+"""
 # p<pid of the process that minted it>r<random>: unique per process, so no fixed value is usable.
 _TOKEN = re.compile(r"^p([0-9]+)r[0-9a-f]{8}$")
 
@@ -252,12 +259,15 @@ def remove_remains(name: str, repo: Path = ROOT) -> None:
     _check_own(name)
     failed = ""
     # Repeated because a sibling suite can hold the shared repository's ref locks for a moment.
-    for attempt in range(REMOVE_ATTEMPTS):
+    # The pass after the last attempt only looks, so a removal that worked then is not reported.
+    for attempt in range(REMOVE_ATTEMPTS + 1):
         if not repo.exists():
             return
         worktree, branch = _draft_worktree(name, repo), draft_branch_exists(name, repo)
         if worktree is None and not branch:
             return
+        if attempt == REMOVE_ATTEMPTS:
+            break
         if attempt:
             time.sleep(0.1)
         commands = []
@@ -308,14 +318,22 @@ def create_draft(
     argv = [sys.executable, str(cli), "draft", "create", name, "--json"]
     # Its own process group, so a timeout also kills the git it started, which would otherwise go
     # on making the draft while the cleanup removes it.
-    process = subprocess.Popen(argv, cwd=repo, env=env, stdout=subprocess.PIPE,
-                               stderr=subprocess.PIPE, text=True, start_new_session=True)
-    with process:
+    watched, alive = os.pipe()
+    try:
         try:
-            stdout, stderr = process.communicate(timeout=timeout)
-        except BaseException:
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.killpg(process.pid, signal.SIGKILL)
-            raise
+            process = subprocess.Popen(["/bin/sh", "-c", _WHILE_WATCHED, "sh", *argv], cwd=repo,
+                                       env=env, stdin=watched, stdout=subprocess.PIPE,
+                                       stderr=subprocess.PIPE, text=True, start_new_session=True)
+        finally:
+            os.close(watched)
+        with process:
+            try:
+                stdout, stderr = process.communicate(timeout=timeout)
+            except BaseException:
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                raise
+    finally:
+        os.close(alive)
     finished = process.returncode == 0
     return subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)

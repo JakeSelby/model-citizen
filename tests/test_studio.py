@@ -28,6 +28,7 @@ from unittest import mock
 REPO = Path(__file__).resolve().parent.parent
 CLI = REPO / "bin" / "harness"
 sys.path.insert(0, str(REPO / "lib"))
+sys.path.insert(0, str(REPO / "tests"))
 
 import draft_support  # noqa: E402
 from harness_core import workers  # noqa: E402
