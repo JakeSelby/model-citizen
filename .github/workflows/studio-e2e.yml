@@ -62,12 +62,16 @@ jobs:
         run: python3 -m unittest -v test_studio_accessibility_browser test_studio_accessibility_checker
 
   # Every requirement, journey step, click path and refusal of the Studio's pages, one module per
-  # area, under the same fixture home, network seal and model-call seal as the flows above. Its
-  # own job so the flows keep their time budget.
+  # area, under the same fixture home, network seal and model-call seal as the flows above. Each
+  # module has a runner of its own: together in one process they took seventeen minutes.
   coverage:
-    name: studio-e2e-coverage
+    name: studio-e2e-coverage (${{ matrix.area }})
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        area: [shell, harness_changes, evals]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -80,8 +84,8 @@ jobs:
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
           unshare --map-current-user --net -- true
-      - name: Shell, Harness and Changes, and Evals paths
+      - name: Every path of the ${{ matrix.area }} area
         working-directory: tests
         env:
           STUDIO_E2E: "1"
-        run: python3 -m unittest -v test_e2e_studio_shell test_e2e_studio_harness_changes test_e2e_studio_evals
+        run: python3 -m unittest -v test_e2e_studio_${{ matrix.area }}

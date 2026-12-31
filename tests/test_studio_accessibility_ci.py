@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -36,6 +37,19 @@ class AccessibilityInCiTests(unittest.TestCase):
         self.assertIn('STUDIO_E2E: "1"', step)
         self.assertNotIn("coverage:", step)
         self.assertIn("google-chrome --version", text[:text.index("- name: Accessibility")])
+
+    def test_every_end_to_end_module_has_a_step_or_a_runner_of_its_own(self):
+        # The coverage modules each run on a runner named in a matrix; one the workflow does not
+        # name would never run in CI and nothing would say so.
+        text = WORKFLOW.read_text(encoding="utf-8")
+        areas = re.search(r"(?m)^        area: \[([a-z_, ]+)\]$", text)
+        self.assertIsNotNone(areas, "the coverage job names no areas")
+        named = {"test_e2e_studio_" + area.strip() for area in areas.group(1).split(",")}
+        self.assertIn("run: python3 -m unittest -v test_e2e_studio_${{ matrix.area }}\n", text)
+        named.update(re.findall(r"\btest_e2e_studio_[a-z_]+\b", text))
+        modules = {path.stem for path in WORKFLOW.parents[2].joinpath("tests").glob("test_e2e_studio_*.py")}
+        self.assertEqual(sorted(modules - named), [])
+        self.assertEqual(sorted(named - modules - {"test_e2e_studio_"}), [])
 
     def test_only_pull_request_runs_share_a_concurrency_group(self):
         # A group keeps one pending run, so a shared group for pushes would cancel a queued commit.
