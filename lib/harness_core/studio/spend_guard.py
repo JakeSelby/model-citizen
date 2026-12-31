@@ -35,8 +35,12 @@ def _money_text(value: Any, name: str) -> str:
 
 
 def _reported_money(value: Any, name: str) -> float:
-    if (not isinstance(value, (int, float)) or isinstance(value, bool)
-            or not math.isfinite(value) or value < 0):
+    try:
+        valid = (isinstance(value, (int, float)) and not isinstance(value, bool)
+                 and math.isfinite(value) and value >= 0)
+    except OverflowError:
+        valid = False
+    if not valid:
         raise SpendGuardError(name + " must be a finite nonnegative dollar amount")
     return round(float(value), 6)
 
@@ -176,11 +180,13 @@ def read_result(directory_fd: int, run_id: str,
             os.close(descriptor)
     allowed = {"schema_version", "run_id", "spend_usd", "cases", "stop_reason"}
     if (not isinstance(value, dict) or set(value) - allowed
+            or type(value.get("schema_version")) is not int
             or value.get("schema_version") != 1 or value.get("run_id") != run_id):
         raise SpendGuardError("paid suite result has an invalid identity or schema")
     spend = _reported_money(value.get("spend_usd"), "reported spend")
     stop_reason = value.get("stop_reason")
-    if stop_reason is not None and stop_reason not in STOP_REASONS:
+    if stop_reason is not None and (not isinstance(stop_reason, str)
+                                    or stop_reason not in STOP_REASONS):
         raise SpendGuardError("paid suite result has an invalid stop reason")
     rows = value.get("cases")
     if not isinstance(rows, list):
@@ -192,6 +198,8 @@ def read_result(directory_fd: int, run_id: str,
                 or row.get("id") not in expected or row.get("id") in by_id
                 or row.get("status") not in ("completed", "not_run")):
             raise SpendGuardError("paid suite result has invalid cases")
+        if row["status"] == "completed" and "spend_usd" not in row:
+            raise SpendGuardError("a completed case must report its spend")
         amount = _reported_money(row.get("spend_usd", 0), "case spend")
         if row["status"] == "not_run" and amount != 0:
             raise SpendGuardError("a not-run case cannot report spend")

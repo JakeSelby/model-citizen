@@ -58,9 +58,16 @@ def read_only_list(state_root: Path) -> List[Dict[str, Any]]:
             return []
         records = []
         for run_id in sorted(os.listdir(runs_fd)):
-            descriptor = _open_readonly_directory(runs_fd, run_id)
+            try:
+                descriptor = _open_readonly_directory(runs_fd, run_id)
+            except FileNotFoundError:
+                continue  # removed by cleanup after the listing
             try:
                 record = RunSupervisor._validate_record(_load_json(descriptor, "run.json"), run_id)
+            except RunError as exc:
+                if isinstance(exc.__cause__, FileNotFoundError):
+                    continue  # its record was removed after the directory was opened
+                raise
             finally:
                 os.close(descriptor)
             records.append(record)
@@ -125,7 +132,8 @@ class ParameterSpec:
                     or len(set(values)) != len(values) or pattern is not None):
                 raise RunError("parameter " + name + " needs unique string choices")
         elif kind == "pattern":
-            if not isinstance(pattern, str) or not pattern or len(pattern) > 256 or values:
+            if (not isinstance(pattern, str) or not pattern or len(pattern) > 256
+                    or not isinstance(values, list) or values):
                 raise RunError("parameter " + name + " needs one bounded pattern")
             try:
                 re.compile(pattern)
@@ -209,12 +217,15 @@ class SuiteSpec:
         if (not isinstance(timeout, int) or isinstance(timeout, bool)
                 or not expected <= timeout <= 604800):
             raise RunError("suite " + suite_id + " has invalid timeout")
-        if (not isinstance(targets, list) or not targets or len(set(targets)) != len(targets)
-                or any(target not in TARGET_KINDS for target in targets)):
+        if (not isinstance(targets, list) or not targets
+                or any(not isinstance(target, str) or target not in TARGET_KINDS
+                       for target in targets)
+                or len(set(targets)) != len(targets)):
             raise RunError("suite " + suite_id + " has invalid targets")
-        if (not isinstance(cases, list) or len(set(cases)) != len(cases)
+        if (not isinstance(cases, list)
                 or any(not isinstance(case, str) or not IDENTIFIER.fullmatch(case)
-                       for case in cases)):
+                       for case in cases)
+                or len(set(cases)) != len(cases)):
             raise RunError("suite " + suite_id + " has invalid cases")
         return cls(suite_id, version, tuple(argv), parsed, cost_class, expected, timeout,
                    tuple(targets), tuple(cases))
@@ -276,6 +287,36 @@ class SuiteCatalog:
 
 def default_catalog_path(root: Path) -> Path:
     return Path(root) / "policy" / "studio" / "suites.json"
+
+
+_ABANDONED_TEMPORARY = re.compile(
+    r"\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.json\.[0-9a-f]{32}")
+
+
+def _splits_code_point(descriptor: int, cursor: int) -> bool:
+    """True when `cursor` falls inside a well-formed UTF-8 sequence; a stray continuation
+    byte is not a code point, so a cursor before it is a boundary."""
+    leading = os.pread(descriptor, 1, cursor)
+    if not leading or leading[0] & 0xC0 != 0x80:
+        return False
+    back = min(cursor, 3)
+    window = os.pread(descriptor, back + 4, cursor - back)
+    for offset in range(1, back + 1):
+        lead = window[back - offset]
+        length = (2 if 0xC2 <= lead <= 0xDF else 3 if 0xE0 <= lead <= 0xEF
+                  else 4 if 0xF0 <= lead <= 0xF4 else 0)
+        if lead & 0xC0 == 0x80:
+            continue
+        if length <= offset:
+            return False
+        sequence = window[back - offset:back - offset + length]
+        try:
+            sequence.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            # A sequence still being written counts as one code point.
+            return exc.reason == "unexpected end of data"
+        return True
+    return False
 
 
 def _atomic_json(directory_fd: int, name: str, value: Mapping[str, Any]) -> None:
@@ -923,10 +964,8 @@ class RunSupervisor:
                     if hasattr(os, "getuid") and info.st_uid != os.getuid():
                         raise RunError("run output is owned by another user")
                     size = os.fstat(descriptor).st_size
-                    if cursor < size:
-                        leading = os.pread(descriptor, 1, cursor)
-                        if leading and leading[0] & 0xC0 == 0x80:
-                            raise RunError("output cursor is not at a UTF-8 boundary")
+                    if cursor < size and _splits_code_point(descriptor, cursor):
+                        raise RunError("output cursor is not at a UTF-8 boundary")
                     data = os.pread(descriptor, limit, cursor)
                     while data:
                         try:
@@ -1047,6 +1086,12 @@ class RunSupervisor:
 
     def _recover_preparations_locked(self) -> None:
         for name in sorted(os.listdir(self._preparations_fd)):
+            if _ABANDONED_TEMPORARY.fullmatch(name):
+                # `_atomic_json` writes reservations under this lock, so a temporary seen here
+                # belongs to a writer that died before its rename.
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(name, dir_fd=self._preparations_fd)
+                continue
             if not name.endswith(".json"):
                 raise RunError("target preparation state has an unsafe entry")
             run_id = name[:-5]
@@ -1082,6 +1127,9 @@ class RunSupervisor:
             if process_matches(value.get("owner_pid"), value.get("owner_identity")):
                 continue
             shutil.rmtree(str(self._target_directory(run_id)), ignore_errors=True)
+            # A run directory with no authoritative record was never committed; left behind it
+            # would make every later history read fail on its missing run.json.
+            shutil.rmtree(str(self.runs_dir / run_id), ignore_errors=True)
             self._remove_preparation_locked(run_id)
 
     def _recover_locked(self) -> None:
@@ -1373,11 +1421,19 @@ class RunSupervisor:
                 return self._public(self._read(run_id))
         finally:
             if not persisted:
+                committed = False
                 if reserved:
                     with self.lock():
-                        self._remove_preparation_locked(run_id)
-                shutil.rmtree(str(target_directory), ignore_errors=True)
-                shutil.rmtree(str(run_directory), ignore_errors=True)
+                        # The authority ledger is the commit point: once it names the run,
+                        # recovery repairs the cache and consumes the confirmation.
+                        with contextlib.suppress(RunError):
+                            committed = (self._authoritative_preparation_record_locked(run_id)
+                                         is not None)
+                        if not committed:
+                            self._remove_preparation_locked(run_id)
+                if not committed:
+                    shutil.rmtree(str(target_directory), ignore_errors=True)
+                    shutil.rmtree(str(run_directory), ignore_errors=True)
 
     def spend_preview(self, suite_id: str, parameters: Mapping[str, str], target_kind: str,
                       target_ref: str, max_budget_usd: Any, spend_cap_usd: Any,
@@ -1728,11 +1784,18 @@ class RunSupervisor:
             record["spend_stop_reason"] = reported["stop_reason"]
         record["usage_ledger_state"] = "pending"
 
-    def fail(self, run_id: str, reason: str) -> None:
-        """Record a pre-launch worker failure and release its slot to the FIFO queue."""
+    def fail(self, run_id: str, reason: str, admission_token: Optional[str] = None) -> None:
+        """Record a pre-launch worker failure and release its slot to the FIFO queue.
+
+        With `admission_token`, only the worker that holds the run's handoff, or that the run
+        names as its runner, may fail it."""
         with self.lock():
             record = self._read(run_id)
-            if record["status"] not in TERMINAL:
+            owned = (admission_token is None
+                     or record.get("admission_token") == admission_token
+                     or (record.get("runner_pid") == os.getpid()
+                         and process_matches(os.getpid(), record.get("runner_identity"))))
+            if owned and record["status"] not in TERMINAL:
                 record.pop("admission_token", None)
                 record["status"] = "failed"
                 record["completed_at"] = utc_now()

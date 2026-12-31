@@ -117,6 +117,10 @@ def money(value, name):
     return amount
 
 
+class SpendCapReached(SpendAccountingError):
+    """The set's cap is spent: every charge so far is known and no further turn may start."""
+
+
 class SpendBudget:
     """Bound native Claude turns and account case spend without treating unknown as zero."""
 
@@ -137,7 +141,7 @@ class SpendBudget:
     def turn_limit(self):
         remaining = self.cap - self.total
         if remaining <= 0:
-            raise SpendAccountingError("spend cap reached before the next native turn")
+            raise SpendCapReached("spend cap reached before the next native turn")
         return min(self.maximum, remaining)
 
     def add(self, value):
@@ -177,6 +181,14 @@ class SpendBudget:
         # The prior process already reported this spend to the usage ledger. It still constrains
         # this set's remaining cap, while this process reports zero incremental spend for reuse.
         self.cases[case] = {"id": case, "status": "completed", "spend_usd": 0.0}
+
+    def restore_attempt(self, value):
+        """A resumed attempt that earned no kept verdict still spent from this set's cap. The
+        prior process already reported it, so it counts against the cap only."""
+        if isinstance(value, bool) or not isinstance(value, (int, float)) \
+                or not math.isfinite(value) or value < 0:
+            return
+        self.total += Decimal(str(value))
 
     def result(self, run_id, names, studio_case=None):
         if self.error:
@@ -2177,7 +2189,14 @@ def worker_result(record):
         return ""
 
 
+# Cases whose `harness role run` workers launch the client outside this runner's turn cap.
+UNCAPPED_WORKER_CASES = ("role-confinement", "spawn-confinement")
+
+
 def role_run(home, name, brief, *extra, **kwargs):
+    if isinstance(getattr(home, "spend_budget", None), SpendBudget):
+        raise SpendAccountingError(
+            "an isolated worker has no in-flight dollar cap; budgeted launch refused")
     # `harness role run` requires `--runtime`, and the worker runs on the client under test.
     return home.harness("role", "run", name, "--runtime", home.runtime,
                         "--workspace", str(home.project), "--prompt-file", str(brief),
@@ -3618,7 +3637,10 @@ def probe(client, name, model, keep, confirmed=(), login=None, budget=None):
         reason = "%s: %s" % (type(error).__name__, error) if not isinstance(error, Unverified) else str(error)
         item = {"case": name, "result": "unverified", "observation": scrub(reason),
                 "seconds": round(time.time() - started, 1), "sessions": home.launched}
-        return item if isinstance(error, SpendAccountingError) else measured(item)
+        # A cap stop is known spend, unlike a turn whose cost could not be read.
+        unknown = (isinstance(error, SpendAccountingError)
+                   and not isinstance(error, SpendCapReached))
+        return item if unknown else measured(item)
     finally:
         home.discard()
 
@@ -3900,13 +3922,17 @@ def record(client, names, model, keep, runner=probe, progress=None, confirmed=()
         # A verdict is kept only when this round could reach one itself: on a surface it has not
         # confirmed, `probe` reads every case as unverified, so a pass an earlier round recorded
         # under --home-confirmed runs again rather than surviving an unconfirmed resume.
-        prior = ({} if unobserved_note(client, confirmed)
-                 else settled_items(progress_lines(progress, header)))
+        attempts = progress_lines(progress, header)
+        prior = ({} if unobserved_note(client, confirmed) else settled_items(attempts))
         kept = {name: item["result"] for name, item in prior.items()}
         if budget is not None:
             for name in names:
                 if name in prior:
                     budget.reuse_case(name, prior[name].get("spend_usd"))
+            reused = set(id(item) for item in prior.values())
+            for item in attempts:
+                if item.get("case") in names and id(item) not in reused:
+                    budget.restore_attempt(item.get("spend_usd"))
         results = []
         for name in names:
             if name in kept:
@@ -3993,6 +4019,10 @@ def main(argv=None):
         raise SystemExit("spend caps cannot be applied while rebuilding from a progress log")
     if budget is not None and CLIENTS[args.client]["runtime"] == "codex":
         raise SystemExit("Codex native acceptance has no in-flight dollar cap; launch refused")
+    uncapped = [name for name in names if name in UNCAPPED_WORKER_CASES]
+    if budget is not None and uncapped:
+        raise SystemExit("%s launch isolated workers with no in-flight dollar cap; budgeted "
+                         "launch refused" % ", ".join(uncapped))
     result_path = os.environ.get("CITIZEN_STUDIO_RESULT")
     run_id = os.environ.get("CITIZEN_STUDIO_RUN_ID")
     if budget is not None and (not result_path or not run_id):

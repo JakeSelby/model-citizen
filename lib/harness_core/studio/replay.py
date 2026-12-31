@@ -1,6 +1,7 @@
 """Validated two-target adapter for the live cost replay."""
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import hashlib
 import json
@@ -145,7 +146,7 @@ class ReplayTarget:
         kind, ref, revision = value.get("kind"), value.get("ref"), value.get("revision")
         version, draft = value.get("version"), value.get("draft")
         digest = value.get("config_digest")
-        if kind not in TARGET_KINDS:
+        if not isinstance(kind, str) or kind not in TARGET_KINDS:
             raise ReplayError("replay target has an unsupported kind")
         if (not isinstance(ref, str) or not ref or len(ref) > 4096 or "\0" in ref
                 or not isinstance(revision, str) or not FULL_COMMIT.fullmatch(revision)):
@@ -227,7 +228,8 @@ class ReplayRequest:
         if (not isinstance(raw_tasks, list) or not raw_tasks
                 or any(not isinstance(item, str) or not IDENTIFIER.fullmatch(item)
                        for item in raw_tasks)
-                or len(set(raw_tasks)) != len(raw_tasks)):
+                # Case identities fold case (`case_id`), so `Job` and `job` are one task.
+                or len({item.lower() for item in raw_tasks}) != len(raw_tasks)):
             raise ReplayError("replay requires unique explicit task ids")
         maximum = _money(value.get("max_budget_usd"), "--max-budget-usd")
         cap = _money(value.get("spend_cap_usd"), "--spend-cap")
@@ -293,7 +295,7 @@ def resolve_request(value: Any,
     resolved = []
     for item in supplied:
         if (not isinstance(item, dict) or set(item) != {"kind", "ref"}
-                or item.get("kind") not in TARGET_KINDS
+                or not isinstance(item.get("kind"), str) or item["kind"] not in TARGET_KINDS
                 or not isinstance(item.get("ref"), str) or not item["ref"]):
             raise ReplayError("target selection must contain only kind and ref")
         result = resolver(item["kind"], item["ref"])
@@ -844,6 +846,22 @@ def _restore_history_pair(home: Path, transaction: Path,
             raise ReplayError("replay history recovery manifest is invalid")
 
 
+def _discard_history_transaction(transaction: Path) -> None:
+    """Remove a finished transaction so that no interruption leaves it recoverable: the manifest
+    first, then the snapshots, and the `committed` marker last. `rmtree` removes in directory
+    order, which could drop the marker while the manifest stays and revert a published pair."""
+    children = [child for child in transaction.iterdir() if child.name != "committed"]
+    children.sort(key=lambda child: child.name != "manifest.json")
+    for child in children:
+        if child.is_dir() and not child.is_symlink():
+            shutil.rmtree(child)
+        else:
+            child.unlink()
+    with contextlib.suppress(FileNotFoundError):
+        (transaction / "committed").unlink()
+    transaction.rmdir()
+
+
 def _recover_history_pair(home: Path) -> None:
     transaction = home / HISTORY_TRANSACTION
     if not transaction.exists():
@@ -851,7 +869,7 @@ def _recover_history_pair(home: Path) -> None:
     if not transaction.is_dir() or transaction.is_symlink():
         raise ReplayError("replay history recovery state is unsafe")
     if (transaction / "committed").is_file():
-        shutil.rmtree(transaction)
+        _discard_history_transaction(transaction)
         return
     manifest_path = transaction / "manifest.json"
     if manifest_path.is_file():
@@ -862,7 +880,7 @@ def _recover_history_pair(home: Path) -> None:
         if not isinstance(manifest, dict):
             raise ReplayError("replay history recovery manifest is invalid")
         _restore_history_pair(home, transaction, manifest)
-    shutil.rmtree(transaction)
+    _discard_history_transaction(transaction)
 
 
 def _replace_history_file(source: Path, destination: Path) -> None:
@@ -892,11 +910,11 @@ def _publish_history_pair(home: Path, stage: Path,
     except BaseException as exc:
         try:
             _restore_history_pair(home, transaction, manifest)
-            shutil.rmtree(transaction)
+            _discard_history_transaction(transaction)
         except BaseException as recovery_exc:
             raise ReplayError("replay history publish failed; recovery is pending") from recovery_exc
         raise ReplayError("replay history publish failed and was rolled back") from exc
-    shutil.rmtree(transaction)
+    _discard_history_transaction(transaction)
 
 
 def _sweep_stale_stages(home: Path) -> None:
@@ -1176,12 +1194,18 @@ def execute(request: ReplayRequest, repository: Path, output: Path,
             stopped = True
             break
         target_out = output / ("target-%d" % index)
-        target_out.mkdir(mode=0o700)
         snapshot = snapshots[index - 1]
         configs = Path(snapshot["path"]) if snapshot else None
         expected_config = snapshot["config_sha256"] if snapshot else None
-        command = command_for_target(request, target, repository, target_out,
-                                     format(remaining, "f"), config=configs)
+        try:
+            target_out.mkdir(mode=0o700)
+            command = command_for_target(request, target, repository, target_out,
+                                         format(remaining, "f"), config=configs)
+        except (OSError, ReplayError) as exc:
+            # Nothing launched for this target, but an earlier one may have spent: settle the
+            # summary below so the runner still reports the verified charges.
+            failure = ("replay target %d could not be prepared: %s" % (index, exc), exc)
+            break
         native_out = target_out / target.execution_ref
         result_path = native_out / RESULTS_NAME
         spend_path = native_out / SPEND_NAME
@@ -1353,11 +1377,11 @@ def read_summary(path: Path) -> Dict[str, Any]:
                 or not isinstance(item.get("runs"), int) or isinstance(item.get("runs"), bool)
                 or not isinstance(item.get("passed"), int) or isinstance(item.get("passed"), bool)
                 or item["runs"] < 0 or item["passed"] < 0 or item["passed"] > item["runs"]
-                or (item.get("pass_rate") is not None and item["pass_rate"] > 1)
                 or any(number is not None and (not isinstance(number, (int, float))
                                                or isinstance(number, bool)
                                                or not math.isfinite(number) or number < 0)
-                       for number in (item.get("pass_rate"), item.get("cost_per_passed")))):
+                       for number in (item.get("pass_rate"), item.get("cost_per_passed")))
+                or (item.get("pass_rate") is not None and item["pass_rate"] > 1)):
             raise ReplayError("replay summary has an invalid result table")
     return value
 
@@ -1671,8 +1695,7 @@ def read_progress_rows(path: Path, target: ReplayTarget,
     finally:
         if descriptor >= 0:
             os.close(descriptor)
-    if not data.endswith(b"\n"):
-        data = data.rsplit(b"\n", 1)[0] + (b"\n" if b"\n" in data else b"")
+    data = data[:data.rfind(b"\n") + 1]  # only whole lines; a fragment alone is no rows
     rows = []
     for number, line in enumerate(data.decode("utf-8").splitlines(), 1):
         if not line:

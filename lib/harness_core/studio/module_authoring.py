@@ -394,10 +394,16 @@ def _candidate_findings(posture: Any, worktree: Path, mapped: Dict[str, Any],
         candidate = Path(temporary) / own["label"]
         if own["path"].is_dir():
             shutil.copytree(str(own["path"]), str(candidate), symlinks=True)
+        else:
+            candidate.mkdir()
         for relative, content in files.items():
-            target = candidate / relative
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(content)
+            # The copy keeps the root's links; write without following any of them, and refuse
+            # a linked path as the save itself would.
+            with drafts._anchored_target(candidate, relative) as (parent, leaf):
+                descriptor = os.open(leaf, os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+                                     | getattr(os, "O_NOFOLLOW", 0), 0o644, dir_fd=parent)
+                with os.fdopen(descriptor, "wb") as stream:
+                    stream.write(content)
         config = dict(mapped)
         config["primitive_roots"] = [
             str(candidate) if Path(os.path.abspath(str(value))) == own["path"] else value

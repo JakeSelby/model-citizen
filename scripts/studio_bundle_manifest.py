@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
@@ -17,6 +18,10 @@ from pathlib import Path, PurePosixPath
 SCHEMA_VERSION = 1
 NORMALIZED_ENV = {"TZ": "UTC", "LANG": "C", "LC_ALL": "C", "CI": "1"}
 EXCLUDED_SOURCE_PARTS = {"node_modules", "dist", ".npm-cache", "reproducibility"}
+# Bounds on the isolated rebuild's commands. A cold CI runner installs and builds in minutes, so only
+# a stalled command reaches them.
+INSTALL_TIMEOUT_SECONDS = 20 * 60
+BUILD_TIMEOUT_SECONDS = 20 * 60
 QUALIFYING_LICENSES = {
     "(MIT OR CC0-1.0)",
     "0BSD",
@@ -29,6 +34,34 @@ QUALIFYING_LICENSES = {
 }
 class UnsafeOutput(ValueError):
     """Raised when output or manifest paths can leave their declared root."""
+
+
+class RebuildTimeout(ValueError):
+    """Raised when a rebuild command outlives its bound; its whole process group was stopped."""
+
+
+def _stop_group(process):
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except OSError:
+        pass
+    process.wait()
+
+
+def _run_bounded(argv, cwd, env, timeout):
+    """`subprocess.run(argv, check=True)` in its own process group, stopped after `timeout`."""
+    process = subprocess.Popen(argv, cwd=str(cwd), env=env, start_new_session=True)
+    try:
+        returncode = process.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _stop_group(process)
+        raise RebuildTimeout("{} did not finish within {} seconds and was stopped".format(
+            " ".join(argv), timeout)) from None
+    except BaseException:
+        _stop_group(process)
+        raise
+    if returncode:
+        raise subprocess.CalledProcessError(returncode, argv)
 
 
 def _safe_relative(value):
@@ -469,8 +502,8 @@ def verify_committed(source, committed):
         env.update(NORMALIZED_ENV)
         env["npm_config_cache"] = str(cache)
         enforce_runtime(expected, runtime_metadata(extracted, env))
-        subprocess.run(["npm", "ci"], cwd=str(extracted), env=env, check=True)
-        subprocess.run(["npm", "run", "build"], cwd=str(extracted), env=env, check=True)
+        _run_bounded(["npm", "ci"], extracted, env, INSTALL_TIMEOUT_SECONDS)
+        _run_bounded(["npm", "run", "build"], extracted, env, BUILD_TIMEOUT_SECONDS)
         expected_manifest = temp_root / "expected.json"
         committed_manifest = temp_root / "committed.json"
         write_json(expected_manifest, build_manifest(extracted / "dist"))

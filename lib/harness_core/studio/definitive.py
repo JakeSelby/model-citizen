@@ -59,6 +59,10 @@ def _regular(path: Path) -> bool:
     return path.is_file() and not path.is_symlink()
 
 
+def _present(path: Path) -> bool:
+    return path.is_symlink() or path.exists()
+
+
 def _scorecard(folder: Path) -> Dict[str, Any]:
     path = folder / SCORECARD_NAME
     if path.stat().st_size > MAX_REPORT_BYTES:
@@ -121,21 +125,24 @@ def _judge_state(folder: Path) -> Tuple[Any, ...]:
 
 def judge_report(folder: Path) -> Dict[str, Any]:
     """The judge section for `folder`, read once per folder state and one child at a time."""
-    key = _judge_state(folder)
-    cached = _JUDGE_CACHE.get(key)
+    cached = _JUDGE_CACHE.get(_judge_state(folder))
     if cached is None:
         if not _JUDGE_TURN.acquire(timeout=JUDGE_TIMEOUT_SECONDS):
             raise JudgeBusy("the judge report is being read; reload in a moment")
         try:
+            # The key is taken after the wait, and a result is kept only when the files did not
+            # change while the child read them: an entry always describes its own key's state.
+            key = _judge_state(folder)
             cached = _JUDGE_CACHE.get(key)
             if cached is None:
                 try:
                     cached = (_judge(folder), None)
                 except JudgeRefused as exc:
                     cached = (None, str(exc))
-                if len(_JUDGE_CACHE) >= JUDGE_CACHE_LIMIT:
-                    _JUDGE_CACHE.clear()
-                _JUDGE_CACHE[key] = cached
+                if _judge_state(folder) == key:
+                    if len(_JUDGE_CACHE) >= JUDGE_CACHE_LIMIT:
+                        _JUDGE_CACHE.clear()
+                    _JUDGE_CACHE[key] = cached
         finally:
             _JUDGE_TURN.release()
     value, error = cached
@@ -201,6 +208,10 @@ def engine_reports(repository: Optional[Path], relative: Any) -> Dict[str, Any]:
                 reports["judge"] = judge_report(folder)
             except (OSError, ValueError, JudgeBusy) as exc:
                 reports["errors"].append("diff-quality judge: " + str(exc))
+        elif all(_present(folder / JUDGE_FOLDER / name) for name in JUDGE_FILES):
+            # Every file is there but one is a link or not a regular file: this folder's
+            # answer, as an error, never a reason to read a farther one.
+            reports["errors"].append("diff-quality judge: a judge file is a link or not a regular file")
         else:
             judge_seen = False  # an incomplete folder holds no report; a farther one may
     return reports

@@ -44,6 +44,9 @@ _WARMING: Dict[Tuple[str, str], threading.Thread] = {}
 _LOCK = threading.Lock()
 # False while `report(home, wait=False)` runs: a read then answers from the cache or raises Pending.
 _WAIT: contextvars.ContextVar[bool] = contextvars.ContextVar("studio_home_wait", default=True)
+# Inside one waiting `report(home)`: the reads its prefetch saw fail, raised again rather than rerun.
+_FAILED: contextvars.ContextVar[Optional[Dict[str, BaseException]]] = contextvars.ContextVar(
+    "studio_home_failed", default=None)
 
 
 def register_read(name: str, compute: Callable[[Path], Any]) -> None:
@@ -61,6 +64,9 @@ def read(name: str, home: Path) -> Any:
     key = (name, str(Path(home)))
     if not _WAIT.get():
         return _cached(name, Path(home), key)
+    failed = _FAILED.get()
+    if failed is not None and name in failed:
+        raise failed[name]
     with _LOCK:
         lock = _KEY_LOCKS.setdefault(key, threading.Lock())
     with lock:
@@ -86,7 +92,8 @@ def _cached(name: str, home: Path, key: Tuple[str, str]) -> Any:
         cached = _CACHE.get(key)
         failed = _ERRORS.get(key)
     if cached is not None:
-        if now - cached[0] >= READ_TTL:
+        # A refresh that failed under `ERROR_TTL` ago is not retried on every request.
+        if now - cached[0] >= READ_TTL and not (failed is not None and now - failed[0] < ERROR_TTL):
             warm(name, home)
         return cached[1]
     if warming(name, home):
@@ -123,13 +130,15 @@ def warming(name: str, home: Path) -> bool:
     return thread is not None and thread.is_alive()
 
 
-def prefetch(home: Path) -> None:
-    """Run every registered read concurrently and wait for all of them; errors stay for `read`."""
+def prefetch(home: Path) -> Dict[str, BaseException]:
+    """Run every registered read concurrently and wait for all of them; return the failures."""
+    failures: Dict[str, BaseException] = {}
+
     def one(name: str) -> None:
         try:
             read(name, home)
-        except Exception:
-            pass  # Raised again, uncached, when the source reads it.
+        except Exception as exc:
+            failures[name] = exc  # The same report raises it again; a later one retries.
 
     threads = [threading.Thread(target=one, args=(name,), name="studio-home-" + name, daemon=True)
                for name in sorted(_READS)]
@@ -137,6 +146,7 @@ def prefetch(home: Path) -> None:
         thread.start()
     for thread in threads:
         thread.join()
+    return failures
 
 
 def clear_cache() -> None:
@@ -186,8 +196,7 @@ def report(home: Path, *, wait: bool = True) -> Dict[str, Any]:
     costs Home the others. With `wait=False` no slow read runs on this thread: see the module."""
     home = Path(home)
     attention.sources()  # Imports the sources, which register their reads.
-    if wait:
-        prefetch(home)
+    failed_token = _FAILED.set(prefetch(home) if wait else None)
     token = _WAIT.set(wait)
     try:
         if not wait:
@@ -206,6 +215,7 @@ def report(home: Path, *, wait: bool = True) -> Dict[str, Any]:
         queue = attention.queue(home)
     finally:
         _WAIT.reset(token)
+        _FAILED.reset(failed_token)
     return {
         "schema_version": SCHEMA_VERSION,
         "generated_at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),

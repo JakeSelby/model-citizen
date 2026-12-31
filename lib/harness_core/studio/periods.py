@@ -30,6 +30,7 @@ here.
 from __future__ import annotations
 
 import base64
+import copy
 import datetime as dt
 import importlib
 import json
@@ -49,7 +50,9 @@ SAME_CHANGE = dt.timedelta(days=1)
 WINDOW_DAYS = 7
 MAX_DAYS = 365
 GIT_TIMEOUT = 5.0
-TERMINAL = ("completed", "recovered")
+# A `recovered` row puts back the intent's `prior_config`, so it changes no setting and is no
+# boundary: only a completed apply or rollback is one.
+TERMINAL = ("completed",)
 NOTE = ("No setting change was recorded for these items in this window, so each shows one "
         "period. Settings changed through the Studio's Changes flow start new periods.")
 
@@ -266,16 +269,35 @@ def applies_boundaries(home: Path, surface: Surface, unit: str,
         for command in intent.get("config") or ():
             if not isinstance(command, dict) or command.get("key") != key:
                 continue
-            after = ("(unset)" if command.get("action") == "unset"
-                     else command.get("applied", command.get("value")))
-            before = None
-            if surface.config_value is not None and intent.get("prior_config"):
+            prior: Optional[Dict[str, Any]] = None
+            if intent.get("prior_config"):
                 try:
-                    prior = json.loads(base64.b64decode(intent["prior_config"]).decode("utf-8"))
-                    before = surface.config_value(prior, unit) if isinstance(prior, dict) else None
+                    decoded = json.loads(base64.b64decode(intent["prior_config"]).decode("utf-8"))
+                    prior = decoded if isinstance(decoded, dict) else None
                 except (ValueError, UnicodeError):
-                    before = None
+                    prior = None
+            before = None
+            if surface.config_value is not None and prior is not None:
+                before = surface.config_value(prior, unit)
+            if command.get("action") == "unset":
+                # The effective value once the key is gone, read as config-git reads a version.
+                after = (surface.config_value(_without(prior or {}, key), unit)
+                         if surface.config_value is not None else None) or "(unset)"
+            else:
+                after = command.get("applied", command.get("value"))
             out.append(_boundary(row["_ts"], before, _text(after), "applies"))
+    return out
+
+
+def _without(config: Mapping[str, Any], dotted: str) -> Dict[str, Any]:
+    """A copy of `config` with the dotted key removed."""
+    out = copy.deepcopy(dict(config))
+    node: Any = out
+    parts = dotted.split(".")
+    for part in parts[:-1]:
+        node = node.get(part) if isinstance(node, dict) else None
+    if isinstance(node, dict):
+        node.pop(parts[-1], None)
     return out
 
 
@@ -307,8 +329,14 @@ def config_versions(home: Path) -> List[Tuple[dt.datetime, Dict[str, Any]]]:
     if git_stamp is None or not path.is_file():
         return []
 
+    # A moved ref can leave the index and the file untouched, so the resolved revision is part
+    # of the key, and the history is read at that same revision.
+    head = (_git(path.parent, "rev-parse", "--verify", "-q", "HEAD") or "").strip()
+    if not head:
+        return []
+
     def read() -> List[Tuple[dt.datetime, Dict[str, Any]]]:
-        log = _git(path.parent, "log", "--format=%H %cI", "--", path.name)
+        log = _git(path.parent, "log", "--format=%H %cI", head, "--", path.name)
         prefix = _git(path.parent, "rev-parse", "--show-prefix")
         if not log or prefix is None:
             return []
@@ -326,7 +354,7 @@ def config_versions(home: Path) -> List[Tuple[dt.datetime, Dict[str, Any]]]:
             if isinstance(value, dict):
                 versions.append((ts, value))
         return versions
-    return _cached(("config-git", str(path), git_stamp, _stamp(path)), read)
+    return _cached(("config-git", str(path), git_stamp, _stamp(path), head), read)
 
 
 def config_git_boundaries(home: Path, surface: Surface, unit: str,
@@ -357,10 +385,13 @@ def baseline_boundaries(home: Path, surface: Surface, unit: str, cutoff: dt.date
         if surface.config_value is not None and isinstance(config, dict):
             value = surface.config_value(config, unit)
         if value is None:
-            before = [o[1] for o in observations if o[0] <= row["_ts"]]
-            value = before[-1] if before else current
+            at_or_before = [o[1] for o in observations if o[0] <= row["_ts"]]
+            value = at_or_before[-1] if at_or_before else current
+        seen = [o[1] for o in observations if o[0] < row["_ts"]]
         text = _text(value)
-        out.append(_boundary(row["_ts"], text, text, "baseline"))
+        # The period before a baseline keeps the value observed in it; only the new one starts
+        # at the snapshot's value.
+        out.append(_boundary(row["_ts"], seen[-1] if seen else text, text, "baseline"))
     return out
 
 
@@ -375,9 +406,18 @@ def merge_boundaries(named: Sequence[Dict[str, Any]],
     """Named boundaries win; a usage boundary is kept only when no named one explains it. A
     baseline explains nothing and is always kept: it starts a period without changing a value."""
     kept = list(named)
+    every = list(named) + list(observed)
+
+    def explains(n: Mapping[str, Any], item: Mapping[str, Any]) -> bool:
+        if (n["source"] == "baseline" or n["to"] != item["to"]
+                or abs(n["at"] - item["at"]) > SAME_CHANGE):
+            return False
+        # A change to another value between them means the item is a return, not the same change.
+        low, high = min(n["at"], item["at"]), max(n["at"], item["at"])
+        return not any(low < o["at"] < high and o["to"] != item["to"]
+                       and o["source"] != "baseline" for o in every)
     for item in observed:
-        if not any(n["to"] == item["to"] and abs(n["at"] - item["at"]) <= SAME_CHANGE
-                   and n["source"] != "baseline" for n in named):
+        if not any(explains(n, item) for n in named):
             kept.append(item)
     kept.sort(key=lambda b: b["at"])
     merged: List[Dict[str, Any]] = []

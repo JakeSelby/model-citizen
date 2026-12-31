@@ -1037,7 +1037,7 @@ drafts, runs, run store, periods, transcript index, routines, Home and the surfa
   a browser and not a person (#1271, #1284). Where presence cannot be checked the action is refused.
 - **AD-28 (committed React, TypeScript, Vite and Mantine bundle):** adopted as built. The shipped
   lockfile pins Vite 7.3.7 against the Stack table's 7.3.6, and adds CodeMirror 6 packages,
-  `@tanstack/react-query` 5.104.0 and `react-router-dom` 7.18.4 (`studio/package.json`).
+  `@tanstack/react-query` 5.104.0 and `react-router-dom` 7.18.7 (`studio/package.json`).
 - **AD-29 (drafts are managed worktrees):** adopted as built: managed worktrees on `draft/<name>`
   branches, checkpoint commits, base revision and idempotency key on every save, recovery of an
   interrupted save, structured forms checkpointing 750 ms after the last change, text editors only on

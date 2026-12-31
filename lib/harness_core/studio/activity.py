@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shlex
+import sys
 import urllib.parse
 from pathlib import Path
 from typing import Dict, Iterator, List, Optional, Tuple
@@ -357,6 +358,9 @@ def query(state_root: Path, request: Dict[str, object]) -> Dict[str, object]:
     except OSError:
         confirmations_size = 0
     decision_offsets = {}  # type: Dict[int, int]
+    # The confirmation offset is read apart from the decision ledger's size, so a decision
+    # ledger that rotates between `exists()` and `stat()` never loses the confirmation page.
+    _unbounded, confirmations_end = _cursor(cursor_text, sys.maxsize, confirmations_size)
     if decisions.exists():
         try:
             size = decisions.stat().st_size

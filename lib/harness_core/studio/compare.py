@@ -49,11 +49,21 @@ UNAVAILABLE = "studio_unavailable"
 RETRYABLE = frozenset((UNREADABLE, UNAVAILABLE))
 
 
-def unknown_run(exc: BaseException) -> bool:
+def unknown_run(exc: BaseException, supervisor: Any = None, run_id: Optional[str] = None) -> bool:
     """True only when the supervisor says the run is not there: its state directory is missing or
-    the id is not a run id. An index, lock or I/O failure is a read that failed, not a missing run."""
-    return (isinstance(exc, FileNotFoundError) or isinstance(exc.__cause__, FileNotFoundError)
-            or str(exc) == "invalid run id")
+    the id is not a run id. An index, lock or I/O failure is a read that failed, not a missing run.
+    Given the `supervisor` and `run_id`, a missing file is a missing run only when the requested
+    run's own directory is absent: `show` reconciles every run first, so the file may be another's."""
+    if str(exc) == "invalid run id":
+        return True
+    if not (isinstance(exc, FileNotFoundError) or isinstance(exc.__cause__, FileNotFoundError)):
+        return False
+    if supervisor is None or run_id is None:
+        return True
+    try:
+        return not supervisor._run_path(run_id).parent.is_dir()
+    except (runs.RunError, OSError):
+        return True
 
 
 class CompareError(ValueError):
@@ -92,6 +102,14 @@ def _engine():
     return _ENGINE_MODULE
 
 
+def _trial_ids(rows: List[Mapping[str, Any]]) -> Dict[str, List[Any]]:
+    """Each task's harness trial ids, repeats kept, so a duplicate cannot pass as a whole run."""
+    out: Dict[str, List[Any]] = {}
+    for row in rows:
+        out.setdefault(row["task"], []).append(row.get("rep", row.get("trial")))
+    return out
+
+
 def _finished(rows: List[Mapping[str, Any]]) -> Dict[str, int]:
     """Finished harness trials per task: the matrix the two sides must share to be paired."""
     out: Dict[str, int] = {}
@@ -108,7 +126,7 @@ def load_side(supervisor: runs.RunSupervisor, repository: Path, run_id: str,
     try:
         run = supervisor.show(run_id)
     except (runs.RunError, OSError) as exc:
-        if unknown_run(exc):
+        if unknown_run(exc, supervisor, run_id):
             raise CompareError("run %s is not known" % run_id, "compare_not_found") from exc
         raise CompareError("run %s could not be read now (%s); try again" % (run_id, exc),
                            UNREADABLE) from exc
@@ -153,7 +171,7 @@ def load_side(supervisor: runs.RunSupervisor, repository: Path, run_id: str,
             "key": replay.comparison_key(request),
             "evidence": replay.target_evidence(request, target),
             "finished": _finished(rows), "stamps": _stamps(rows), "stale": stale, "stale_reason": reason,
-            "analysis": recorded, "_rows": rows}
+            "analysis": recorded, "_rows": rows, "_trials": _trial_ids(rows)}
 
 
 def _stamps(rows: List[Mapping[str, Any]]) -> Dict[str, List[Any]]:
@@ -182,6 +200,14 @@ def _incomplete(name: str, side: Mapping[str, Any]) -> List[str]:
         out.append("the %s run stopped at its spend cap" % name)
     short = ["%s (%d of %d)" % (task, side["finished"].get(task, 0), side["trials"])
              for task in side["tasks"] if side["finished"].get(task, 0) != side["trials"]]
+    # A task with the right count can still repeat one trial and miss another.
+    trials = side.get("_trials") or {}
+    expected = list(range(1, side["trials"] + 1))
+    short += ["%s (trials %s, not %s)" % (task, _listed([str(item) for item in trials[task]]),
+                                          _listed([str(item) for item in expected]))
+              for task in side["tasks"] if side["finished"].get(task, 0) == side["trials"]
+              and len(trials.get(task, ())) == side["trials"]
+              and sorted(map(repr, trials[task])) != sorted(map(repr, expected))]
     extra = sorted(set(side["finished"]) - set(side["tasks"]))
     if short or extra:
         out.append("the %s did not finish the trials it requested: %s"

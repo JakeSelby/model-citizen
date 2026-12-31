@@ -178,10 +178,15 @@ def _candidate(root: Path, config: Dict[str, Any], changes: Any) -> Tuple[Dict[s
         while pending:
             refusals: List[str] = []
             for index, (key, value) in enumerate(pending):
-                run = subprocess.run(
-                    [sys.executable, str(root / "bin" / "harness"), "config", "set", key, value],
-                    cwd=str(root), env=environment, capture_output=True, text=True, timeout=120,
-                )
+                try:
+                    run = subprocess.run(
+                        [sys.executable, str(root / "bin" / "harness"), "config", "set", key,
+                         value],
+                        cwd=str(root), env=environment, capture_output=True, text=True,
+                        timeout=120,
+                    )
+                except (OSError, subprocess.SubprocessError) as exc:
+                    raise SelectionEditError("citizen config set did not finish") from exc
                 if not run.returncode:
                     applied.append(key)
                     pending.pop(index)

@@ -93,8 +93,20 @@ def untrack(pid, directory=None):
             pass
 
 
+def scope(directory=None):
+    """A child's own tracking directory, inside `directory` when a supervisor tracks this one.
+
+    A child kills only its own scope, so it never reaches the supervisor's entries (or itself,
+    named there by its supervisor); the supervisor's `kill_tracked` still reaches every scope
+    below its own.
+    """
+    parent = directory if directory and Path(directory).is_dir() else None
+    return tempfile.mkdtemp(prefix="studio-processes-", dir=parent)
+
+
 def kill_tracked(directory):
-    """Kill every tracked process with its group, and forget them all.
+    """Kill every tracked process with its group, in this directory and every scope below it,
+    and forget them all.
 
     A tracked process that leads a group is killed with the group, which outlives its leader; one
     that leads none has no group of its own number and is killed alone.
@@ -102,17 +114,28 @@ def kill_tracked(directory):
     if not directory or not Path(directory).is_dir():
         return
     for entry in Path(directory).iterdir():
+        if entry.is_dir() and not entry.is_symlink():
+            kill_tracked(entry)
+            try:
+                entry.rmdir()
+            except OSError:
+                pass
+            continue
         if not entry.name.isdigit():
             continue
         pid = int(entry.name)
-        try:
-            os.killpg(pid, signal.SIGKILL)
-        except OSError:
-            try:
-                os.kill(pid, signal.SIGKILL)
-            except OSError:
-                pass
+        _kill_group(pid)
         untrack(pid, directory)
+
+
+def _kill_group(pid):
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except OSError:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
 
 
 def command(*args, env=None, expected=0, timeout=30):
@@ -204,6 +227,12 @@ def run_suite(python, pattern, env, timeout=None):
         kill_tracked(directory)
         process.communicate()
         raise AssertionError("Studio browser suite {} exceeded {} seconds".format(pattern, timeout))
+    except BaseException:
+        # Interrupted (a SIGTERM's SystemExit): the suite is a separate group, so stop and reap
+        # it before its entry is forgotten, or it outlives this qualification.
+        _kill_group(process.pid)
+        process.wait()
+        raise
     finally:
         untrack(process.pid, directory)
     if process.returncode != 0:
@@ -385,14 +414,20 @@ def run(root=ROOT, python=sys.executable, browser_runner=browser_flow):
     installer = installer_sha256()
     inherited = os.environ.get(TRACK_ENV)
     with tempfile.TemporaryDirectory(prefix="studio-processes-") as own:
-        directory = inherited or own
+        # Under a supervisor, this run's own scope sits inside the supervisor's directory, which
+        # also names this process and the supervisor: cleanup kills only what this run started.
+        directory = scope(inherited) if inherited else own
         os.environ[TRACK_ENV] = directory
         try:
             return _run(root, python, browser_runner, image, installer)
         finally:
             kill_tracked(directory)
+            if directory != own:
+                shutil.rmtree(directory, ignore_errors=True)
             if inherited is None:
                 os.environ.pop(TRACK_ENV, None)
+            else:
+                os.environ[TRACK_ENV] = inherited
 
 
 def _run(root, python, browser_runner, image, installer):

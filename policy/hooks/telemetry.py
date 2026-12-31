@@ -19,6 +19,7 @@ Nothing here ever logs, prints or records a header value. See docs/telemetry.md.
 import calendar
 import importlib.util
 import json
+import math
 import os
 import stat
 import time
@@ -310,7 +311,12 @@ def row_prices(rows, table):
         spend = row.get("spend_usd")
         if (row.get("kind") == "studio_run" and isinstance(spend, (int, float))
                 and not isinstance(spend, bool) and spend >= 0):
-            values[index] = (float(spend), str(row.get("ended") or "")[:10])
+            try:
+                amount = float(spend)
+            except OverflowError:  # an integer too large for a float stays unpriced
+                continue
+            if math.isfinite(amount):
+                values[index] = (amount, str(row.get("ended") or "")[:10])
     return values
 
 

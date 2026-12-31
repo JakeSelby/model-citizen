@@ -93,7 +93,8 @@ def _items(intent: Mapping[str, Any], field: str) -> List[Dict[str, Any]]:
 def _touched(entry: Mapping[str, Any], target: bool = False) -> List[str]:
     """What an entry wrote: its keys and files, and the personal root it registered or wrote in.
 
-    The root counts for the rolled-back entry only when it registered the root, and for a later
+    The root counts for the rolled-back entry only when it registered the root and rolling it back
+    would un-register it (`_keeps_root`), and for a later
     entry when it wrote a file there too: un-registering a root would orphan that later file.
     """
     intent = entry["intent"]
@@ -102,9 +103,26 @@ def _touched(entry: Mapping[str, Any], target: bool = False) -> List[str]:
     destination = str(intent.get("destination") or "")
     touched = ["configuration key " + key for key in keys]
     touched += [str(Path(destination) / path) for path in files]
-    if destination and ("primitive_roots" in keys or (files and not target)):
+    registers = "primitive_roots" in keys and not (target and _keeps_root(intent))
+    if destination and (registers or (files and not target)):
         touched.append("personal root " + destination)
     return touched
+
+
+def _keeps_root(intent: Mapping[str, Any]) -> bool:
+    """Whether rolling `intent` back leaves its personal root registered: the `primitive_roots`
+    it restores already held the destination. Anything unreadable counts as not kept."""
+    destination = str(intent.get("destination") or "")
+    try:
+        prior = draft_apply._read_json_bytes(draft_apply._decoded(intent.get("prior_config")))
+    except (draft_apply.ApplyError, ValueError, TypeError, AttributeError):
+        return False
+    roots = prior.get("primitive_roots")
+    if not destination or not isinstance(roots, list):
+        return False
+    wanted = os.path.abspath(os.path.expanduser(destination))
+    return any(isinstance(value, str) and os.path.abspath(os.path.expanduser(value)) == wanted
+               for value in roots)
 
 
 def _in_effect(entries: List[Dict[str, Any]]) -> List[str]:
@@ -171,7 +189,8 @@ def _abandoned_holds(home: Path, target: Mapping[str, Any], entry: Mapping[str, 
                 else draft_apply._value_text(wanted.get("applied"))))
     dest = Path(str(entry["intent"].get("destination") or draft_apply.destination(home)))
     registered = "primitive_roots" in target_keys and \
-        str(target["intent"].get("destination") or "") == str(dest)
+        str(target["intent"].get("destination") or "") == str(dest) and \
+        not _keeps_root(target["intent"])
     for item in _items(entry["intent"], "files"):
         path = str(item.get("path"))
         if path not in target_files and not registered:
@@ -322,11 +341,10 @@ def _restore_plan(home: Path, target: Mapping[str, Any]) -> Dict[str, Any]:
             "them back yourself, or leave the apply in place. Nothing was changed" % (
                 "these" if len(conflicts) > 1 else "this", _label(target), "; ".join(conflicts))))
     written = {row["key"] for row in keys if row["action"] in ("set", "unset")}
-    untouched = {key: value for key, value in current.items() if key not in written}
-    if prior_config is not None and untouched == {
-            key: value for key, value in prior.items() if key not in written}:
+    untouched = draft_apply._untouched(current_document, written)
+    if prior_config is not None and untouched == draft_apply._untouched(prior_document, written):
         restored_bytes: Optional[bytes] = prior_config  # nothing else moved: byte for byte
-    elif prior_config is None and not untouched:
+    elif prior_config is None and untouched == draft_apply._canonical({}):
         restored_bytes = None
     else:
         document = copy.deepcopy(current_document)
@@ -567,6 +585,7 @@ def _execute(home: Path, target: Mapping[str, Any], plan: Dict[str, Any], public
         return _outcome("failed", "rollback-conflict", message + note, public, apply_id=rollback_id,
                         restored=True)
     synced = wrote_config = False
+    wrote: List[Dict[str, Any]] = []
     try:
         if plan["restored_bytes"] is None:
             if live_path.exists():
@@ -575,16 +594,27 @@ def _execute(home: Path, target: Mapping[str, Any], plan: Dict[str, Any], public
         elif plan["restored_bytes"] != plan["current_bytes"]:
             draft_apply.drafts._atomic_bytes(live_path, plan["restored_bytes"], plan["restored_mode"])
             wrote_config = True
-        draft_apply._restore_root(dest, [{"path": row["path"], "prior": row["prior"],
-                                          "prior_mode": row["prior_mode"]} for row in files],
-                                  plan["created"])
+        for row in files:
+            # Each file is read again right before its write: an edit saved since the plan, or
+            # while an earlier file was written, is kept and stops the rollback, which then
+            # undoes only the files it already wrote.
+            path = draft_apply._contained(dest, row["path"])
+            live, mode = draft_apply._live_file(path, row["path"])
+            if live != row["current"] or (live is not None and mode != row["current_mode"]):
+                raise draft_apply.ApplyError("rollback-conflict", (
+                    "%s changed while the rollback was writing; rollback never overwrites a "
+                    "later edit" % path))
+            wrote.append(row)
+            draft_apply._restore_root(dest, [{"path": row["path"], "prior": row["prior"],
+                                              "prior_mode": row["prior_mode"]}], [])
+        draft_apply._restore_root(dest, [], plan["created"])
         synced = True
         settled, new = draft_apply._sync_settled(operations.sync(False), attention)
         if not settled:
             raise draft_apply.ApplyError("sync-refused", "citizen sync did not complete the restored "
                                          "configuration" + (": " + "; ".join(new) if new else ""))
     except BaseException as exc:  # noqa: B036 - an interrupt must restore too, then propagate
-        restored = _undo(plan, files, wrote_config, created, operations, synced, attention)
+        restored = _undo(plan, wrote, wrote_config, created, operations, synced, attention)
         message = str(exc) or exc.__class__.__name__
         note = draft_apply._journal_outcome(home, dict(identity, ts=draft_apply._now(), phase="failed",
                                                        reason=message, restored=restored))
