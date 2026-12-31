@@ -10128,6 +10128,19 @@
       "provenance": "authored"
     },
     {
+      "bmad_id": "AH-B200",
+      "github_number": 1391,
+      "github_url": "https://github.com/JakeSelby/model-citizen/issues/1391",
+      "title": "Rollback and recovery restore over a changed file mode",
+      "type": "bug",
+      "native_type": "Bug",
+      "artifact_path": "_bmad-output/implementation-artifacts/AH-B200.md",
+      "parent_bmad_id": "AH-E023",
+      "parent_github_number": 956,
+      "lifecycle": "active",
+      "provenance": "authored"
+    },
+    {
       "bmad_id": "AH-C122",
       "github_number": 1394,
       "github_url": "https://github.com/JakeSelby/model-citizen/issues/1394",
