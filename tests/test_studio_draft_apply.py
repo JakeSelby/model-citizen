@@ -101,6 +101,7 @@ class Home:
 
 class DraftApplyTests(unittest.TestCase):
     def setUp(self):
+        draft_support.lend_identity(self)
         config = json.loads((ROOT / "config.example.json").read_text(encoding="utf-8"))
         config["primitive_roots"] = []
         self.initial = config

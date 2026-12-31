@@ -175,8 +175,9 @@ def default_jobs() -> int:
 
 
 def default_heavy_jobs(jobs: int) -> int:
-    """Four sevenths of the pool: a heavy file is several processes at once."""
-    return max(1, jobs * 4 // 7)
+    """Four sevenths of the pool, to the nearest: a heavy file is several processes at once. Two
+    of a hosted runner's three, since one at a time leaves the rest of that pool idle."""
+    return max(1, (jobs * 4 + 3) // 7)
 
 
 def discover(tests_dir: Path) -> List[str]:

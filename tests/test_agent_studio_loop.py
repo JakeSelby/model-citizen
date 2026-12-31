@@ -443,6 +443,7 @@ class HeadlessLoopTests(StudioSecurityFixture):
     """AC3: the same choices through `citizen` and through a running Studio over HTTP."""
 
     def setUp(self):
+        draft_support.lend_identity(self)
         super().setUp()
         presence_support.serve_as_present(self)
 

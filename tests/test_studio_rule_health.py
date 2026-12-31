@@ -557,6 +557,8 @@ class TryWithout(unittest.TestCase):
         self.assertEqual(caught.exception.code, "create-timeout")
 
     def test_the_draft_has_the_rule_off_and_nothing_live_changes(self):
+        # Switching the rule off is a draft checkpoint: a commit, which needs an identity.
+        draft_support.lend_identity(self)
         # A cleanup, not a `with`: the draft's worktree lives in this home until it is discarded.
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

@@ -96,6 +96,11 @@ class StudioSecurityFixture(unittest.TestCase):
 
 
 class HttpBoundaryTests(StudioSecurityFixture):
+    def setUp(self):
+        # Draft checkpoints are commits, and a hosted runner has no Git identity of its own.
+        draft_support.lend_identity(self)
+        super().setUp()
+
     def test_server_uses_a_unique_localhost_origin_while_binding_loopback(self):
         self.assertRegex(self.record["host"], r"^[0-9a-f]{32}\.localhost:\d+$")
         self.assertEqual(self.record["url"], "http://" + self.record["host"] + "/")

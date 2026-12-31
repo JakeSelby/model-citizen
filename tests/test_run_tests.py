@@ -629,6 +629,10 @@ class T(unittest.TestCase):
 
 
 class LoadTests(unittest.TestCase):
+    def test_the_heavy_share_is_four_sevenths_of_the_pool_to_the_nearest(self):
+        self.assertEqual([runner.default_heavy_jobs(jobs) for jobs in (1, 2, 3, 4, 11, 14)],
+                         [1, 1, 2, 2, 6, 8])
+
     def test_a_look_at_the_machine_counts_work_and_not_itself(self):
         looked = runner.busy_cores()
         if looked is not None:

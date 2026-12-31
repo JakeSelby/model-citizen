@@ -77,6 +77,16 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.x"
+      # A Studio run target syncs inside a network namespace held through a user namespace
+      # (`unshare --map-current-user --net`), and the suite starts real targets. Ubuntu 24.04
+      # confines unprivileged user namespaces with AppArmor; lift that on this throwaway runner,
+      # as the studio-e2e workflow does and as a developer's Linux host allows.
+      - name: Allow unprivileged user namespaces
+        run: |
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          unshare --map-current-user --net -- true
       - name: Unit tests
         run: python3 scripts/run_tests.py
       - name: Static context figure has not grown unexplained
@@ -104,5 +114,15 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.9"
+      # A Studio run target syncs inside a network namespace held through a user namespace
+      # (`unshare --map-current-user --net`), and the suite starts real targets. Ubuntu 24.04
+      # confines unprivileged user namespaces with AppArmor; lift that on this throwaway runner,
+      # as the studio-e2e workflow does and as a developer's Linux host allows.
+      - name: Allow unprivileged user namespaces
+        run: |
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          unshare --map-current-user --net -- true
       - name: Unit tests under Python 3.9
         run: python scripts/run_tests.py

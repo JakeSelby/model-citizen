@@ -34,6 +34,10 @@ MALFORMED = {
 
 
 class DraftApplyRouteTests(StudioSecurityFixture):
+    def setUp(self):
+        draft_support.lend_identity(self)
+        super().setUp()
+
     def _session(self):
         _issued, status, bootstrap_headers, _body = self.bootstrap(origin="null")
         self.assertEqual(status, 200)

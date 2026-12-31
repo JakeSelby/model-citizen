@@ -264,6 +264,10 @@ class UpstreamDiffTests(unittest.TestCase):
 
 
 class DraftAuthoringTests(unittest.TestCase):
+    def setUp(self):
+        # Draft checkpoints are commits, and a hosted runner has no Git identity of its own.
+        draft_support.lend_identity(self)
+
     @contextmanager
     def real_draft(self, prefix):
         name = draft_support.draft_name(prefix + "-")

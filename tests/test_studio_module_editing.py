@@ -192,6 +192,11 @@ class ModuleEditingCase(unittest.TestCase):
 
 
 class ModuleEditingTests(ModuleEditingCase):
+    def setUp(self):
+        # Draft checkpoints are commits, and a hosted runner has no Git identity of its own.
+        draft_support.lend_identity(self)
+        super().setUp()
+
     def test_the_workers_omitted_findings_count_survives_the_parent_cap(self):
         found = [{"message": "finding %d" % index, "line": index, "severity": "error"}
                  for index in range(module_evaluator.MAX_DIAGNOSTICS + 5)]

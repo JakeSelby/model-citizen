@@ -166,6 +166,8 @@ class FirstRunDraftTests(unittest.TestCase):
     """A real first-run draft in an isolated home."""
 
     def setUp(self):
+        # The guide's steps are draft checkpoints: commits, which need an identity.
+        draft_support.lend_identity(self)
         config = json.loads((ROOT / "config.example.json").read_text(encoding="utf-8"))
         config["primitive_roots"] = []
         self.initial = config

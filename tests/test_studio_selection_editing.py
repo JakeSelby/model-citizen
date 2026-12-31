@@ -32,6 +32,8 @@ loader.exec_module(harness)
 
 class SelectionEditingTests(unittest.TestCase):
     def setUp(self):
+        # Draft checkpoints are commits, and a hosted runner has no Git identity of its own.
+        draft_support.lend_identity(self)
         self.config = json.loads((ROOT / "config.example.json").read_text(encoding="utf-8"))
         self.draft = {"draft": {"name": "test", "revision": "a" * 40},
                       "config": self.config}
