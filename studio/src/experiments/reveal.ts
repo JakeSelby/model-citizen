@@ -1,6 +1,6 @@
 /** The parts of an element `reveal` uses, so a test can pass a stand-in. */
 export type Revealable = Pick<HTMLElement, "focus">
-  & Partial<Pick<HTMLElement, "scrollIntoView" | "getBoundingClientRect">>;
+  & Partial<Pick<HTMLElement, "scrollIntoView" | "getBoundingClientRect" | "isConnected">>;
 
 /** The parts of the window `reveal` uses to check where the page landed. */
 export interface RevealView {
@@ -52,7 +52,8 @@ function windowView(): RevealView | null {
  * or shrinks while it runs (the render the same action triggers, slower on a loaded machine)
  * leaves the heading short of its place or under the pinned header. Once the scroll ends the
  * landing is therefore checked and corrected with one instant jump, unless the person has
- * scrolled, touched or typed in the meantime.
+ * scrolled, touched or typed in the meantime, a later reveal has started, or the section has
+ * left the page (a detached heading measures as the top of the viewport).
  */
 export function reveal(section: Revealable | null, heading: Revealable | null,
   reducedMotion: boolean = prefersReducedMotion(), view: RevealView | null = windowView()): void {
@@ -62,9 +63,14 @@ export function reveal(section: Revealable | null, heading: Revealable | null,
   if (view) settleAfterScroll(section, heading, view);
 }
 
+/** Drops the correction still waiting from the reveal before this one. */
+let dropPending: (() => void) | null = null;
+
 function settleAfterScroll(section: Revealable, heading: Revealable, view: RevealView): void {
+  dropPending?.();
   let timer: unknown = null;
   const stop = () => {
+    if (dropPending === stop) dropPending = null;
     view.removeEventListener("scrollend", settle);
     for (const type of TAKEOVER) view.removeEventListener(type, stop);
     if (timer !== null) view.clearTimeout(timer);
@@ -72,6 +78,7 @@ function settleAfterScroll(section: Revealable, heading: Revealable, view: Revea
   };
   function settle() {
     stop();
+    if (section.isConnected === false || heading.isConnected === false) return;
     section.scrollIntoView?.({ block: "start", behavior: "auto" });
     const top = heading.getBoundingClientRect?.().top;
     if (top === undefined) return;
@@ -81,4 +88,5 @@ function settleAfterScroll(section: Revealable, heading: Revealable, view: Revea
   view.addEventListener("scrollend", settle, { once: true });
   for (const type of TAKEOVER) view.addEventListener(type, stop, { once: true, passive: true });
   timer = view.setTimeout(() => { timer = null; settle(); }, SETTLE_MS);
+  dropPending = stop;
 }
