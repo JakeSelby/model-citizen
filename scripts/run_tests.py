@@ -308,8 +308,14 @@ def _without(names: Sequence[str]) -> Dict[str, str]:
     return {key: value for key, value in os.environ.items() if key not in names}
 
 
-def compile_once(root: Path) -> None:
-    """Compile every Python file under `root`, before any test starts.
+# The folders whose modules a test run imports: the library, the hooks and the scripts. Only
+# these and the test files themselves are compiled, since folders that are shipped as they stand,
+# the primitives among them, are checked for files that do not belong.
+COMPILED = ("lib", "policy/hooks", "scripts")
+
+
+def compile_once(tests_dir: Path) -> None:
+    """Compile what a test run imports, before any test starts.
 
     A test starts the command line and the hooks thousands of times, and each start compiles
     what it imports unless bytecode is there to read: about half of a start's time. Test
@@ -320,10 +326,14 @@ def compile_once(root: Path) -> None:
     for the test that imports it to report.
     """
     env = _without(("PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX"))
-    subprocess.run([sys.executable, "-m", "compileall", "-q", "-j", "0",
-                    "-x", r"[\\/](\.git|node_modules)[\\/]", str(root)],
-                   env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                   stderr=subprocess.DEVNULL)
+    folders = [str(tests_dir.parent / name) for name in COMPILED
+               if (tests_dir.parent / name).is_dir()]
+    # The test files and their helpers, not the fixtures in the folders below them.
+    for arguments in (["-l", str(tests_dir)], ["-j", "0"] + folders if folders else None):
+        if arguments:
+            subprocess.run([sys.executable, "-m", "compileall", "-q"] + arguments, env=env,
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL)
 
 
 def _environment() -> Dict[str, str]:
@@ -880,7 +890,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             clone = clone_head(root)
             run_dir = clone / tests_dir.relative_to(root)
             shown = (str(clone), str(root))
-        compile_once(run_dir.parent)
+        compile_once(run_dir)
         outcomes = run(run_dir, names, args.jobs, args.timeout, serial_jobs=args.serial_jobs,
                        heavy_jobs=heavy_jobs, shard=not args.whole_files, shown=shown)
     except CloneError as error:

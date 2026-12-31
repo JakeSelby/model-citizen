@@ -889,10 +889,22 @@ class BytecodeTests(unittest.TestCase):
             tests = self._suite(directory)
             with mock.patch.dict(os.environ, {"PYTHONPYCACHEPREFIX": elsewhere,
                                               "PYTHONDONTWRITEBYTECODE": "1"}):
-                runner.compile_once(Path(directory))
+                runner.compile_once(tests)
             self.assertEqual(os.listdir(elsewhere), [])
             self.assertEqual(sorted(path.name.split(".")[0] for path in tests.rglob("*.pyc")),
                              ["helper", "test_probe"])
+
+    def test_only_what_a_run_imports_is_compiled(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tests = self._suite(directory)
+            for folder in ("lib/package", "policy/hooks", "scripts", "primitives/skills/one/scripts",
+                           "tests/fixtures"):
+                (Path(directory) / folder).mkdir(parents=True)
+                (Path(directory) / folder / "module.py").write_text("VALUE = 1\n")
+            runner.compile_once(tests)
+            compiled = sorted(str(path.parent.parent.relative_to(directory))
+                              for path in Path(directory).rglob("*.pyc"))
+            self.assertEqual(compiled, ["lib/package", "policy/hooks", "scripts", "tests", "tests"])
 
     def test_a_clone_run_compiles_the_clone_and_leaves_the_checkout_as_it_was(self):
         with tempfile.TemporaryDirectory() as directory:
