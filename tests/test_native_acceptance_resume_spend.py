@@ -285,6 +285,35 @@ class ResumeSpendTests(unittest.TestCase):
                                   "new progress log", err)
                     self.assertEqual(self.settled()["spend_usd"], 0)
 
+    def test_a_log_that_did_not_log_its_turns_refuses_a_budgeted_resume(self):
+        with self.assertRaises(Killed):
+            self.main("0.4", "0.6", [Killed()])
+        declared = json.loads(self.progress.read_text().splitlines()[0])
+        mark = declared.pop("turns_logged", None)
+        self.progress.write_text(json.dumps(declared) + "\n")
+        code, err = self.main("0.4", "0.6", [reply(0.1)] * 2)
+        self.assertEqual((code, self.limits), (2, []))
+        self.assertIn("the progress log was written before turns were logged, or by a run without "
+                      "a spend cap, so its spend cannot be bounded; start a new progress log", err)
+        self.assertEqual(self.settled()["spend_usd"], 0)
+
+        self.progress.write_text(json.dumps(declared) + "\n")
+
+        def runner(_client, name, *_args):
+            return {"case": name, "result": "passed", "observation": "ok", "sessions": 1}
+
+        def git(*args):
+            return "" if args[0] == "status" else COMMIT
+
+        with mock.patch.object(MODULE, "client_version", return_value="9.9.9"), \
+                mock.patch.object(MODULE, "git", side_effect=git):
+            data = MODULE.record(CLIENT, CASES, MODEL, False, runner=runner, confirmed=(CLIENT,),
+                                 progress=self.progress, tier_routing=declared["tier_routing"])
+        self.assertEqual(data["cases"], {name: "passed" for name in CASES})
+        # That run logged no turns either, so its own declaration carries no mark.
+        self.assertEqual(json.loads(self.progress.read_text().splitlines()[1]), declared)
+        self.assertIs(mark, True)
+
     def test_a_row_cut_short_before_its_newline_still_counts(self):
         self.logged_row(result="unverified", sessions=1, spend_usd=0.35)
         self.progress.write_text(self.progress.read_text().rstrip("\n"))

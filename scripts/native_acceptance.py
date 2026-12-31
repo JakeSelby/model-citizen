@@ -3838,14 +3838,18 @@ def append_case(descriptor, header, item):
     append_line(descriptor, dict(header, **item))
 
 
-def append_routing(descriptor, header):
+def append_routing(descriptor, header, turns_logged=False):
     """Declare the round's class routing before the first case runs.
 
     A line with no case is not a result and `progress_lines` ignores it; what it does is put the
     executing and assessing classes on disk before anything they could bias has run, so a round
     killed in its first case still says who ran it.
+
+    `turns_logged` marks a budgeted round, which logs each turn before launching it. Without the
+    mark, a killed case may have spent money that nothing in the log shows.
     """
-    append_line(descriptor, dict(header, declared="tier_routing"))
+    mark = {"turns_logged": True} if turns_logged else {}
+    append_line(descriptor, dict(header, declared="tier_routing", **mark))
 
 
 def append_turn(descriptor, header, case, attempt, limit):
@@ -4083,7 +4087,7 @@ def record(client, names, model, keep, runner=probe, progress=None, confirmed=()
     }
     descriptor = reserve_progress(progress, studio_owned=budget is not None)
     try:
-        append_routing(descriptor, header)
+        append_routing(descriptor, header, turns_logged=budget is not None)
         # A verdict is kept only when this round could reach one itself: on a surface it has not
         # confirmed, `probe` reads every case as unverified, so a pass an earlier round recorded
         # under --home-confirmed runs again rather than surviving an unconfirmed resume.
@@ -4092,6 +4096,11 @@ def record(client, names, model, keep, runner=probe, progress=None, confirmed=()
         prior = ({} if unobserved_note(client, confirmed) else settled_items(attempts))
         kept = {name: item["result"] for name, item in prior.items()}
         if budget is not None:
+            if any(item.get("declared") == "tier_routing" and item.get("turns_logged") is not True
+                   for item in lines):
+                raise ResumeRefused(
+                    "the progress log was written before turns were logged, or by a run without a "
+                    "spend cap, so its spend cannot be bounded; start a new progress log")
             for name in names:
                 if name in prior:
                     budget.reuse_case(name, prior[name])

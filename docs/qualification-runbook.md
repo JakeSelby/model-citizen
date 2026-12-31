@@ -241,7 +241,8 @@ unreadable result's row says so with `spend_basis: "cap"`. If that leaves less t
 `--max-budget-usd` under `--spend-cap`, the resume is refused and names the assumed amount. A log
 holding an attempt of unknown cost with no recorded limit, such as one run without a spend cap,
 cannot be resumed under a cap: the refusal names the case, and the round needs a new `--progress`
-log.
+log. The same holds for any log an older version or a run without a cap has written to, since
+neither logs its turns and a killed one leaves no trace of what it spent.
 
 The saving this buys is the issue's estimate, not a measurement: workers ran 0.7×–1.8× their 82K
 output budget, so four targets cost 230K–590K output tokens per round, most of it authoring
