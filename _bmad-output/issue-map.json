@@ -4,7 +4,7 @@
   "native_type_projection": "labels-only",
   "generated_at": "2026-09-22",
   "next_ids": {
-    "bug": 196,
+    "bug": 198,
     "chore": 124,
     "decision": 15,
     "epic": 30,
@@ -10070,6 +10070,19 @@
       "type": "bug",
       "native_type": "Bug",
       "artifact_path": "_bmad-output/implementation-artifacts/AH-B195.md",
+      "parent_bmad_id": "AH-E023",
+      "parent_github_number": 956,
+      "lifecycle": "active",
+      "provenance": "authored"
+    },
+    {
+      "bmad_id": "AH-B197",
+      "github_number": 1380,
+      "github_url": "https://github.com/JakeSelby/model-citizen/issues/1380",
+      "title": "Discard and worktree remove can delete ignored files that appear after the check",
+      "type": "bug",
+      "native_type": "Bug",
+      "artifact_path": "_bmad-output/implementation-artifacts/AH-B197.md",
       "parent_bmad_id": "AH-E023",
       "parent_github_number": 956,
       "lifecycle": "active",
