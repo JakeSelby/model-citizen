@@ -595,6 +595,62 @@ class ClearPartialTests(unittest.TestCase):
                          first_run.NOTHING)
 
 
+class ClearPartialWorktreeListTests(unittest.TestCase):
+    """The leftover's worktree is found in git's NUL-terminated list, or the newline list when
+    git refuses `-z`, in a repository of its own."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.repo = self.root / "repo"
+        self.repo.mkdir()
+        self._git("init", "-q", "-b", "main")
+        self._git("-c", "user.name=t", "-c", "user.email=t" + "@" + "example.invalid",
+                  "commit", "-q", "--allow-empty", "-m", "base")
+
+    def _git(self, *args):
+        done = subprocess.run(["git", "-C", str(self.repo), *args], capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done
+
+    def _leftover(self, folder, lock=False):
+        name = "first-run-" + uuid.uuid4().hex[:10]
+        path = self.root / folder
+        self._git("worktree", "add", "-q", "-b", "draft/" + name, str(path), "HEAD")
+        if lock:
+            self._git("worktree", "lock", "--reason", "initializing", str(path))
+        return name, path
+
+    def _branch_exists(self, name):
+        return subprocess.run(["git", "-C", str(self.repo), "show-ref", "--verify", "--quiet",
+                               "refs/heads/draft/" + name]).returncode == 0
+
+    def test_a_leftover_whose_path_contains_a_newline_is_removed(self):
+        name, path = self._leftover("draft\nleftover")
+        self.assertEqual(first_run.clear_partial(self.repo, name), first_run.CLEARED)
+        self.assertFalse(path.exists())
+        self.assertFalse(self._branch_exists(name))
+
+    def test_a_git_refusing_z_falls_back_to_the_newline_list(self):
+        name, path = self._leftover("draft-leftover", lock=True)
+        real = drafts._git
+        refused = []
+
+        def git_without_z(repo, *args, check=True):
+            if args[:2] == ("worktree", "list") and "-z" in args:
+                refused.append(args)
+                return subprocess.CompletedProcess(
+                    args, 129, "", "error: unknown switch `z'\nusage: git worktree list\n")
+            return real(repo, *args, check=check)
+
+        with mock.patch.object(drafts, "_git", side_effect=git_without_z):
+            self.assertEqual(first_run.clear_partial(self.repo, name), first_run.CLEARED)
+        self.assertEqual(len(refused), 1)
+        self.assertFalse(path.exists())
+        self.assertFalse(self._branch_exists(name))
+
+
 class PointersTests(unittest.TestCase):
     def test_interactive_init_points_at_the_studio(self):
         harness = _load_cli()

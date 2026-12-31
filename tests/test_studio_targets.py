@@ -17,7 +17,7 @@ from pathlib import Path
 from unittest import mock
 
 from test_harness import REPO  # noqa: F401  loads the repository library path
-from harness_core.studio import runs, targets
+from harness_core.studio import drafts, runs, targets
 from studio_target_support import FixtureTargetService
 
 
@@ -496,6 +496,50 @@ except OSError:
         self.assertEqual(len({record["run_id"] for record in records}), 2)
         self.assertEqual(len(observer.list()), 2)
         self.assertEqual(list((state / "preparations").iterdir()), [])
+
+
+class RegisteredWorktreeTests(unittest.TestCase):
+    """A worktree target is matched against git's NUL-terminated list of worktrees."""
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name).resolve()
+        self.repo = self.root / "repo"
+        self.repo.mkdir()
+        git(self.repo, "init", "--quiet", "-b", "main")
+        git(self.repo, "-c", "user.name=Target Test", "-c", "user.email=target.invalid",
+            "commit", "--quiet", "--allow-empty", "-m", "base")
+
+    def _linked(self, name):
+        path = self.root / name
+        git(self.repo, "worktree", "add", "--quiet", "--detach", str(path), "HEAD")
+        return path
+
+    def test_a_worktree_path_containing_a_newline_is_registered_whole(self):
+        path = self._linked("linked\nworktree")
+        self.assertEqual(targets._registered_worktree(self.repo, str(path)), path)
+        # The text before the newline names a folder git never registered.
+        (self.root / "linked").mkdir()
+        with self.assertRaisesRegex(targets.TargetError, "not registered"):
+            targets._registered_worktree(self.repo, str(self.root / "linked"))
+
+    def test_a_git_refusing_z_falls_back_to_the_newline_list(self):
+        path = self._linked("plain")
+        real = drafts._git
+        refused = []
+
+        def git_without_z(repo, *args, check=True):
+            if args[:2] == ("worktree", "list") and "-z" in args:
+                refused.append(args)
+                return subprocess.CompletedProcess(
+                    args, 129, "", "error: unknown switch `z'\nusage: git worktree list\n")
+            return real(repo, *args, check=check)
+
+        with mock.patch.object(drafts, "_git", side_effect=git_without_z):
+            self.assertEqual(targets._registered_worktree(self.repo, str(path)), path)
+            self.assertEqual(targets._registered_worktree(self.repo, str(self.repo)), self.repo)
+        self.assertEqual(len(refused), 2)
 
 
 if __name__ == "__main__":

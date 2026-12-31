@@ -1122,5 +1122,34 @@ class ReplayReviewRoundTests(unittest.TestCase):
         self.assertFalse(transaction_exists)
 
 
+class ReplayRequestSizeTests(unittest.TestCase):
+    """A selection too large for the catalog's `request_json` parameter is refused when parsed."""
+
+    @staticmethod
+    def _selection(first_ref, second_ref="main"):
+        return request(targets=[target("branch", first_ref, "a" * 40),
+                                target("branch", second_ref, "b" * 40)])
+
+    @staticmethod
+    def _serialized_length(selection):
+        parsed = replay.ReplayRequest.parse(selection)
+        return len(json.dumps(parsed.as_dict(), sort_keys=True, separators=(",", ":")))
+
+    def test_two_refs_near_the_ref_bound_are_refused_by_parse(self):
+        selection = self._selection("x" * 4090, "y" * 4090)
+        with self.assertRaisesRegex(replay.ReplayError, "too large for the catalog boundary"):
+            replay.ReplayRequest.parse(selection)
+
+    def test_the_bound_is_exact_and_a_selection_at_it_still_parses_and_launches(self):
+        spare = 4096 - self._serialized_length(self._selection("x"))
+        at_bound = self._selection("x" * (1 + spare))
+        parsed = replay.ReplayRequest.parse(at_bound)
+        launch = replay.launch_payload(parsed, "one-use-token")
+        self.assertEqual(len(launch["parameters"]["request_json"]), 4096)
+        self.assertEqual(json.loads(launch["parameters"]["request_json"]), parsed.as_dict())
+        with self.assertRaisesRegex(replay.ReplayError, "too large for the catalog boundary"):
+            replay.ReplayRequest.parse(self._selection("x" * (2 + spare)))
+
+
 if __name__ == "__main__":
     unittest.main()
