@@ -76,7 +76,8 @@ command, the command its evidence comes from, so every page can be repeated in a
   ![Sessions: spend, cost per turn and context per call against the 160k and 400k lines, with each compaction and reseed](images/studio/sessions.png)
 - **Harness**: seven pages, one per part of the harness. Each opens on **Efficacy**, its rows
   stamped with the setting in effect at the time (see [Setting periods](#setting-periods)), and
-  has a **Settings** tab whose edits go into a draft, never live.
+  has a **Settings** tab whose edits go into a draft, never live. Edits not yet sent stay while you
+  open other pages, until the browser tab reloads.
   - **Rules** (`/#/harness/rules`, `citizen usage --rules`): guidance the model reads every
     session, measured against the setting that was in effect, with [rule health](#rule-health).
 
@@ -125,8 +126,8 @@ command, the command its evidence comes from, so every page can be repeated in a
 
   ![Routines: the hook liveness check and the rule adherence audit, their schedules, last runs and run history](images/studio/routines.png)
 - **Changes** (`/#/changes`, `citizen draft list`): every draft, waiting or applied, with the
-  history of applies and rollbacks, the draft editor, review, apply and roll back. Nothing applies
-  until you approve it. See [Drafts](#drafts).
+  history of applies and rollbacks, the draft editor, review, apply, roll back and discard. Nothing
+  applies until you approve it, and a draft applied without a test says so. See [Drafts](#drafts).
 
   ![Changes: a draft waiting for a test, the history of applies and rollbacks, and the draft editor](images/studio/changes.png)
 - **Evals** (`/#/evals`, `citizen runs history`): three tabs. **Experiments** runs suites and keeps
@@ -175,7 +176,11 @@ it. A file that appears anywhere else in the checkout after the check is left in
 the result, while the draft is still discarded. A checkout holding an initialised submodule is
 refused, as `git worktree remove` refuses it.
 
-On Changes, pick a draft with **Drafts** in the header, then change it in the draft editor:
+In the Studio, **Discard** on a draft's card in Changes asks first, then runs the same command and
+shows its reason when it refuses.
+
+On Changes, open a draft from its card or the picker, then change it in the draft editor, which
+loads the draft you opened:
 
 - **Mode, stance variants and switches.** Each change is previewed by running `citizen config set`
   in a throwaway home, with the before and after selection, stance text and context budget. A

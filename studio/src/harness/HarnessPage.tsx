@@ -1,18 +1,20 @@
 import { Anchor, Code, Stack, Tabs, Text, Title } from "@mantine/core";
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 
 import { DraftPicker } from "../changes/DraftPicker";
+import { restoreFocus } from "../components/focus";
 import { EvidenceState } from "../components/StudioKit";
 import { usePeriods } from "./api";
 import { EfficacyTable } from "./EfficacyTable";
 import {
-  efficacySummary, metricColumns, parseTab, settingsSummary, tabSearch, withEdit, withoutSent,
+  draftChanges, efficacySummary, metricColumns, parseTab, settingsSummary, tabSearch, withEdit, withoutSent,
   type DraftChange, type HarnessTab, type Loadable, type MetricColumn, type PeriodRow,
   type SettingEdits, type SettingField, type SettingRow,
 } from "./model";
 import { changesHref, selectedDraft, withDraft } from "./selectedDraft";
-import { SettingsTable } from "./SettingsTable";
+import { pendingLabel, SettingsTable } from "./SettingsTable";
+import { heldEdits, holdEdits } from "./unsentEdits";
 
 export type PeriodsState = Loadable<{ rows: PeriodRow[]; note?: string }>;
 export type SettingsState = Loadable<{ rows: SettingRow[] }>;
@@ -76,7 +78,7 @@ function DraftStatus({ draft }: { draft: DraftSelection }) {
 
 /** After a save: where the draft waits for review. */
 export function SavedDraft({ name }: { name: string }) {
-  return <Text size="sm" role="status">
+  return <Text data-save-result size="sm" role="status" tabIndex={-1}>
     Saved to draft <Code>{name}</Code>. Nothing is live until you apply it.{" "}
     <Anchor component={Link} to={changesHref(name)}>Review {name} in Changes</Anchor>
   </Text>;
@@ -101,6 +103,11 @@ export function HarnessFrame({ title, question, itemNoun = "Item", metrics, fiel
 }) {
   const noun = itemNoun.toLowerCase();
   const tab = requested === "log" && !logTab ? "efficacy" : requested;
+  const draftChosen = !draft || Boolean(draft.value);
+  const pending = settings.state === "ready" ? draftChanges(settings.rows, edits).length : 0;
+  const summary = [
+    settings.state === "ready" ? settingsSummary(settings.rows) : "", pending ? pendingLabel(pending, draftChosen) : "",
+  ].filter(Boolean).join(" · ");
   const draftControls = draft && <Stack gap="xs" component="section" aria-label={`${title}: draft to save into`}>
     <DraftPicker value={draft.value} onChange={draft.onChange} source={draft.source} label="Save into draft" />
     <DraftStatus draft={draft} />
@@ -116,7 +123,7 @@ export function HarnessFrame({ title, question, itemNoun = "Item", metrics, fiel
           <TabLabel name="Efficacy" summary={periods.state === "ready" ? efficacySummary(periods.rows) : undefined} />
         </Tabs.Tab>
         <Tabs.Tab value="settings">
-          <TabLabel name="Settings" summary={settings.state === "ready" ? settingsSummary(settings.rows) : undefined} />
+          <TabLabel name="Settings" summary={summary || undefined} />
         </Tabs.Tab>
         {logTab && <Tabs.Tab value="log"><TabLabel name={logTab.name} summary={logTab.summary} /></Tabs.Tab>}
       </Tabs.List>
@@ -156,7 +163,7 @@ export function HarnessFrame({ title, question, itemNoun = "Item", metrics, fiel
               : <SettingsTable caption={`${title}: settings`} rows={settings.rows} fields={fields} edits={edits}
                 onEdit={onEdit} onDiscard={onDiscard} onDraft={onDraft} saving={saving} saveError={saveError}
                 itemHeading={itemNoun} draftControls={draftControls} draftOnChange={Boolean(draft?.optional && !draft.value)}
-                draftChosen={!draft || Boolean(draft.value)}
+                draftChosen={draftChosen}
                 footerNote={settingsNote} />}
           {savedDraft && <SavedDraft name={savedDraft} />}
         </Stack>
@@ -196,11 +203,24 @@ export function HarnessPage({ surface, settings, onDraft, draftOptional = false,
 }) {
   const [searchParams, setSearchParams] = useSearchParams();
   const query = usePeriods(surface);
-  const [edits, setEdits] = useState<SettingEdits>({});
+  const restored = useRef(heldEdits(surface)).current;
+  const [edits, setEdits] = useState<SettingEdits>(restored.edits);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [savedDraft, setSavedDraft] = useState<string | null>(null);
+  const [settled, setSettled] = useState(0);
   const draft = selectedDraft(searchParams);
+
+  // The nav link back carries no `?draft=`: put back the draft the unsent edits were for.
+  useEffect(() => {
+    if (!draft && restored.draft) setSearchParams(withDraft(searchParams, restored.draft), { replace: true });
+  }, []);
+  useEffect(() => { holdEdits(surface, edits, draft); }, [surface, edits, draft]);
+  useEffect(() => {
+    // A finished save takes away the button that sent it, so its outcome takes the keyboard focus.
+    if (settled) restoreFocus("[data-save-result]");
+  }, [settled]);
+
   const periods: PeriodsState = query.isPending
     ? { state: "loading" }
     : query.isError
@@ -216,10 +236,13 @@ export function HarnessPage({ surface, settings, onDraft, draftOptional = false,
       setSavedDraft(await saveToDraft(changes, draft, onDraft, draftOptional) || null);
       // The controls stay live while saving: keep any edit made since these changes were sent.
       setEdits((current) => withoutSent(current, changes));
+      // The page may be gone by now, so what is held for its return is settled here too.
+      holdEdits(surface, withoutSent(heldEdits(surface).edits, changes), draft);
     } catch (error) {
       setSaveError(error instanceof Error ? error.message : String(error));
     } finally {
       setSaving(false);
+      setSettled((count) => count + 1);
     }
   }
 

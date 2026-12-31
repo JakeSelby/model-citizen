@@ -17,3 +17,10 @@ export async function loadSelection(repository: string, projectFile: string): Pr
     body: JSON.stringify({ repository: repository.trim(), project_file: projectFile.trim() }),
   }));
 }
+
+/** The selection in force, read from the directory the Studio was started in. */
+export const selectionQuery = {
+  queryKey: ["selection", "", ""] as const,
+  queryFn: () => loadSelection("", ""),
+  staleTime: 30_000,
+};

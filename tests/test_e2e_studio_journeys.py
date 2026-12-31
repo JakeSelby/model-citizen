@@ -154,7 +154,7 @@ class StudioJourneys(support.StudioE2E):
         self.wait("%s.dataset.draft === 'true'" % _row("Rules: settings", RULE),
                   "the edited row was not marked as drafted")
         self.assertFalse(self.rule_switch_on(RULE))
-        self.assertIn("Draft, not applied", self.js(_row("Rules: settings", RULE) + ".textContent"))
+        self.assertIn("Not sent yet", self.js(_row("Rules: settings", RULE) + ".textContent"))
         self.assertTrue(self.js("__has('1 unsent change')"), "the footer did not count the edit")
         self.wait("__has('Pick a draft, or send with none and each change becomes its own draft.')",
                   "the footer did not offer a draft to save into")
@@ -411,7 +411,7 @@ class StudioJourneys(support.StudioE2E):
         self.wait("%s.dataset.draft === 'true'" % _row("Rules: settings", RULE),
                   "the edited row was not marked as drafted")
         self.assertFalse(self.rule_switch_on(RULE))
-        self.assertIn("Draft, not applied", self.js(_row("Rules: settings", RULE) + ".textContent"))
+        self.assertIn("Not sent yet", self.js(_row("Rules: settings", RULE) + ".textContent"))
         self.assertTrue(self.js("__has('1 unsent change')"), "the footer did not count the edit")
         self.click("Send to Changes")
 
