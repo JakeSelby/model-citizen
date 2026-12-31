@@ -508,7 +508,8 @@ def preflight(home: Path, name: Any) -> None:
 def remove(home: Path, name: str, *, launchctl: Optional[Launchctl] = None,
            now: Optional[dt.datetime] = None,
            label_suffix: Optional[str] = None) -> Dict[str, Any]:
-    """Unload the routine's agent and delete its file; removing one not installed is a no-op."""
+    """Unload the routine's agent and delete its file; removing one not installed is a no-op.
+    A refused unload keeps the file, so `installed` never hides an agent launchd still holds."""
     definition(name)
     _overrides(launchctl, label_suffix, None)
     if launchctl is None:
@@ -516,11 +517,23 @@ def remove(home: Path, name: str, *, launchctl: Optional[Launchctl] = None,
     launchctl = launchctl or run_launchctl
     path = plist_path(home, name)
     try:
-        launchctl(["bootout", "%s/%s" % (domain(), label(name, label_suffix))])
-    except (OSError, subprocess.SubprocessError):
-        pass  # nothing loaded, or no launchctl: the file is still removed
+        unloaded = launchctl(["bootout", "%s/%s" % (domain(), label(name, label_suffix))])
+    except FileNotFoundError:
+        unloaded = None  # no launchctl binary, so nothing can be loaded: the file is still removed
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RoutineError("launchd_refused", "launchctl could not run: %s" % type(exc).__name__)
+    if unloaded is not None and unloaded.returncode != 0 and not _already_absent(unloaded):
+        raise RoutineError("launchd_refused", (unloaded.stderr or "").strip()[:300]
+                           or "launchctl bootout exited %d" % unloaded.returncode)
     _unlink(path)
     return status_of(home, name, now=now)
+
+
+def _already_absent(result: "subprocess.CompletedProcess[str]") -> bool:
+    # launchctl reports a service it does not hold as ESRCH (3) or, on newer macOS, 113.
+    text = (result.stderr or "").lower()
+    return (result.returncode in (3, 113) or "no such process" in text
+            or "could not find" in text)
 
 
 def _unlink(path: Path) -> None:
