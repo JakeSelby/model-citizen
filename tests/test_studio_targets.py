@@ -507,6 +507,13 @@ except OSError:
         self.assertEqual(len({record["run_id"] for record in records}), 2)
         self.assertEqual(len(observer.list()), 2)
         self.assertEqual(list((state / "preparations").iterdir()), [])
+        # Listing outside the patch admits both runs, and their workers write under `state`:
+        # they finish before the folder is removed.
+        deadline = time.monotonic() + 30
+        while (time.monotonic() < deadline
+               and any(row["status"] not in runs.TERMINAL for row in observer.list())):
+            time.sleep(0.03)
+        self.assertEqual([row["status"] for row in observer.list()], ["succeeded"] * 2)
 
 
 class RegisteredWorktreeTests(unittest.TestCase):
