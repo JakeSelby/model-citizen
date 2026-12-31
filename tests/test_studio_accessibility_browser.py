@@ -356,18 +356,16 @@ FOCUS_STATE = r"""
 """
 
 
-class StudioAccessibilityBrowserTests(unittest.TestCase):
-    _bootstrap = browser_support.StudioBrowserTests._bootstrap
-    _wait_for_shell = browser_support.StudioBrowserTests._wait_for_shell
-    _close_devtools = browser_support.StudioBrowserTests._close_devtools
-    _stop_browser = browser_support.StudioBrowserTests._stop_browser
-    _stop_studio = browser_support.StudioBrowserTests._stop_studio
+class OwnCheckout:
+    """Serve a clone of this checkout's commit, as the end-to-end flows do.
+
+    The accessibility `setUp` reads what `setUpClass` makes here, so a class that borrows that
+    `setUp` takes this base too.
+    """
 
     @classmethod
     def setUpClass(cls):
-        """Serve a clone of this checkout's commit, as the end-to-end flows do.
-
-        Every page that lists drafts (the Changes inbox, the draft picker) reads the repository
+        """Every page that lists drafts (the Changes inbox, the draft picker) reads the repository
         the Studio is served from. In the shared one, other test processes make and discard
         drafts, so a row could leave the page under a keyboard walk and take the focus with it.
         The clone's refs hold only the drafts these tests make. Uncommitted edits are not in it.
@@ -380,6 +378,14 @@ class StudioAccessibilityBrowserTests(unittest.TestCase):
         cls.checkout = e2e_support.clone_checkout(
             Path(os.path.realpath(temporary.name)) / "checkout")
         cls.studio_cli = cls.checkout / "bin" / "harness"
+
+
+class StudioAccessibilityBrowserTests(OwnCheckout, unittest.TestCase):
+    _bootstrap = browser_support.StudioBrowserTests._bootstrap
+    _wait_for_shell = browser_support.StudioBrowserTests._wait_for_shell
+    _close_devtools = browser_support.StudioBrowserTests._close_devtools
+    _stop_browser = browser_support.StudioBrowserTests._stop_browser
+    _stop_studio = browser_support.StudioBrowserTests._stop_studio
 
     def setUp(self):
         # The studio-e2e job opts in: there a missing Chrome fails instead of skipping.

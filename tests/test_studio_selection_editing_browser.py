@@ -14,6 +14,9 @@ import test_studio_browser as browser_support
 from harness_core.studio import drafts
 
 CLI = browser_support.CLI
+# A save plans the change again, lints the whole draft checkout and commits before it answers: 4 s on
+# an idle machine, 14 s with three busy processes a core. A hang guard for the waits on one.
+SAVE_ATTEMPTS = 2400
 
 
 class SelectionEditingBrowserTests(unittest.TestCase):
@@ -46,6 +49,19 @@ class SelectionEditingBrowserTests(unittest.TestCase):
             time.sleep(0.05)
         body = self.devtools.evaluate("document.body.textContent")
         self.fail(message + ": " + str(body)[-2000:])
+
+    def _wait_for_checkpoint(self, message: str):
+        """Wait for the page's own answer to a save, and fail at once with the reason it refused."""
+        answer = self._wait("""
+            (() => {
+              const editor = document.querySelector('.selection-editor');
+              if (!editor) return '';
+              if (editor.textContent.includes('Draft checkpoint saved')) return 'saved';
+              const refused = editor.querySelector('[role=alert]');
+              return refused ? refused.textContent : '';
+            })()
+        """, message, attempts=SAVE_ATTEMPTS)
+        self.assertEqual(answer, "saved", message)
 
     def _read_saved(self):
         """The draft's configuration, read past the page's own reads: each holds the draft's lock
@@ -197,13 +213,7 @@ class SelectionEditingBrowserTests(unittest.TestCase):
             "document.body.textContent.includes('Projected selection preview')",
             "before and after projection preview was not rendered",
         )
-        for _ in range(200):
-            worktree, _ = drafts.find(browser_support.REPO, self.draft)
-            if drafts._read_state(worktree)["revision"] != self.created["revision"]:
-                break
-            time.sleep(0.05)
-        else:
-            self.fail("acknowledged selection was not checkpointed")
+        self._wait_for_checkpoint("acknowledged selection was not checkpointed")
         saved = self._read_saved()
         self.assertIsNotNone(saved)
         assert saved is not None
@@ -314,6 +324,7 @@ class SelectionEditingBrowserTests(unittest.TestCase):
         self._wait(
             "__selectionCalls.filter(call => call.kind === 'save').length === 2",
             "queued selection did not checkpoint after the first save",
+            attempts=SAVE_ATTEMPTS,
         )
         calls = json.loads(self.devtools.evaluate("JSON.stringify(__selectionCalls)"))
         saves = [call for call in calls if call["kind"] == "save"]
@@ -349,6 +360,7 @@ class SelectionEditingBrowserTests(unittest.TestCase):
         self._wait(
             "[...document.querySelectorAll('button')].some(button => button.textContent === 'Retry save')",
             "selection failure did not expose retry",
+            attempts=SAVE_ATTEMPTS,
         )
         self.assertIn("simulated lost committed response", self.devtools.evaluate("document.body.textContent"))
         self.devtools.evaluate(
@@ -369,10 +381,7 @@ class SelectionEditingBrowserTests(unittest.TestCase):
         self.assertEqual(saves[1]["body"]["changes"], {"rules.cache-hygiene": "off"})
         self.assertEqual(saves[0]["body"]["base_revision"], saves[1]["body"]["base_revision"])
         self.assertEqual(saves[0]["body"]["idempotency_key"], saves[1]["body"]["idempotency_key"])
-        self._wait(
-            "document.body.textContent.includes('Draft checkpoint saved')",
-            "successful retry did not clear the failure",
-        )
+        self._wait_for_checkpoint("successful retry did not clear the failure")
         worktree, _ = drafts.find(browser_support.REPO, self.draft)
         saved = self._read_saved()
         self.assertEqual(saved["config"]["rules"]["cache-hygiene"], "off")
@@ -502,10 +511,7 @@ class SelectionEditingBrowserTests(unittest.TestCase):
                             saves[1]["body"]["idempotency_key"])
         self.assertEqual(saves[0]["body"]["base_revision"],
                          saves[1]["body"]["base_revision"])
-        self._wait(
-            "document.body.textContent.includes('Draft checkpoint saved')",
-            "new-identity retry did not reach a checkpoint",
-        )
+        self._wait_for_checkpoint("new-identity retry did not reach a checkpoint")
 
     def test_reverted_edit_is_explicitly_unchanged_and_creates_no_checkpoint(self):
         self._open("""
@@ -592,7 +598,8 @@ class SelectionEditingBrowserTests(unittest.TestCase):
         )
         # The checkpoint is durable once its response arrives; only then does the
         # canonical selection replace the workflow switches.
-        self._wait("globalThis.__savedCheckpoints === 1", "mode checkpoint did not land")
+        self._wait("globalThis.__savedCheckpoints === 1", "mode checkpoint did not land",
+                   attempts=SAVE_ATTEMPTS)
         self._wait(
             "(() => { const group = [...document.querySelectorAll('.selection-switch-group')]"
             ".find(g => g.querySelector('summary').textContent.includes('workflows'));"
@@ -727,7 +734,8 @@ class SelectionEditingBrowserTests(unittest.TestCase):
             ".find(s => s.textContent.includes('rules')).click();"
             "__clickLabel('cache-hygiene')"
         )
-        self._wait("__oldSelectionSaveCommitted", "old draft save did not commit")
+        self._wait("__oldSelectionSaveCommitted", "old draft save did not commit",
+                   attempts=SAVE_ATTEMPTS)
         self.devtools.evaluate("__setLabelValue('Draft name', %s)" % json.dumps(other))
         self.devtools.evaluate(
             "[...document.querySelectorAll('button')]"

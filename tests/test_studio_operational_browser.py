@@ -41,7 +41,7 @@ BOXED = ("JSON.stringify([...document.querySelectorAll('main [data-with-border],
          ".map(node => node.className.toString()))")
 
 
-class OperationalLookBrowserTests(unittest.TestCase):
+class OperationalLookBrowserTests(a11y.OwnCheckout, unittest.TestCase):
     setUp = a11y.StudioAccessibilityBrowserTests.setUp
     _bootstrap = a11y.StudioAccessibilityBrowserTests._bootstrap
     _wait_for_shell = a11y.StudioAccessibilityBrowserTests._wait_for_shell

@@ -34,7 +34,11 @@ RUN_TOKEN_ENV = "DRAFT_SUPPORT_RUN_TOKEN"
 NAME_LOG_ENV = "DRAFT_SUPPORT_NAME_LOG"
 # Hang guards, not speed checks: on a loaded machine a correct stop or discard can take seconds.
 STUDIO_STOP_HANG_GUARD_SECONDS = 60
-DRAFT_DISCARD_HANG_GUARD_SECONDS = 60
+# As long as the product lets a create or a discard queue behind the others for the repository's
+# create lock (`drafts.CREATE_LOCK_TIMEOUT`). Every test process shares that lock, so the wait is the
+# suite's traffic and comes on top of the time the command's own work may take.
+CREATE_LOCK_WAIT_SECONDS = 60
+DRAFT_DISCARD_HANG_GUARD_SECONDS = 60 + CREATE_LOCK_WAIT_SECONDS
 REMOVE_ATTEMPTS = 20
 # Runs "$@" as the leader of its process group, and kills that group once the writer of the pipe on
 # standard input is gone. The runner stops a test file with SIGKILL, which no cleanup survives and
@@ -297,6 +301,7 @@ def create_draft(
 
     The cleanup is registered before the create starts. A create that finished is discarded with
     every check in :func:`discard_draft`; one that failed or was killed has its remains removed.
+    ``timeout`` bounds the create's own work; its wait for the create lock is allowed on top.
     Pass ``missing_ok`` when the test discards the draft itself, as it must where the draft's home
     is gone before cleanups run, and ``add_cleanup`` (``addClassCleanup``) for a class's draft.
     """
@@ -328,7 +333,7 @@ def create_draft(
             os.close(watched)
         with process:
             try:
-                stdout, stderr = process.communicate(timeout=timeout)
+                stdout, stderr = process.communicate(timeout=timeout + CREATE_LOCK_WAIT_SECONDS)
             except BaseException:
                 with contextlib.suppress(ProcessLookupError, PermissionError):
                     os.killpg(process.pid, signal.SIGKILL)
