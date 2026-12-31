@@ -10102,6 +10102,19 @@
       "provenance": "authored"
     },
     {
+      "bmad_id": "AH-B199",
+      "github_number": 1388,
+      "github_url": "https://github.com/JakeSelby/model-citizen/issues/1388",
+      "title": "Review and apply refuse a new personal rule when the checkout's personal root is already registered",
+      "type": "bug",
+      "native_type": "Bug",
+      "artifact_path": "_bmad-output/implementation-artifacts/AH-B199.md",
+      "parent_bmad_id": "AH-E023",
+      "parent_github_number": 956,
+      "lifecycle": "active",
+      "provenance": "authored"
+    },
+    {
       "bmad_id": "AH-C118",
       "github_number": 1389,
       "github_url": "https://github.com/JakeSelby/model-citizen/issues/1389",

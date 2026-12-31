@@ -635,6 +635,99 @@ class DraftApplyTests(unittest.TestCase):
             self.assertEqual(home.dest.joinpath("rules", "greeting.md").read_text(encoding="utf-8"), "mine\n")
             self.assertEqual(json.loads(home.config.read_text(encoding="utf-8")), live)
 
+    @contextmanager
+    def checkout_root_draft(self, prefix):
+        """A draft whose base, draft and live configurations all register the checkout's root."""
+        checkout_root = ROOT / draft_apply.OWN_ROOT
+        # The CLI under test runs from this checkout, so its root cannot point elsewhere; these
+        # tests only read it, and skip rather than fail where it really exists.
+        if os.path.lexists(str(checkout_root)):
+            self.skipTest("the checkout already holds " + str(checkout_root))
+        self.initial = dict(self.initial, primitive_roots=[str(checkout_root)])
+        with self.real_draft(prefix) as (name, initial, home, base):
+            yield name, initial, home, base, checkout_root
+
+    def _add_switched_rule(self, name, revision):
+        revision = self._add_rule(name, revision)
+        # The selection editor resolves units against the installed checkout, where the draft's
+        # personal rule does not exist yet, so the switch is checkpointed directly.
+        config = drafts.read_config(ROOT, name)["config"]
+        config.setdefault("rules", {})["greeting"] = "on"
+        switched = drafts.checkpoint_config(ROOT, name, revision, "switch-on", config,
+                                            check_command=PASS)
+        return switched["revision"]
+
+    def test_a_registered_checkout_root_moves_to_the_destination_and_rolls_back(self):
+        with self.checkout_root_draft("apply-registered") as (name, initial, home, _base, checkout_root):
+            revision = self._add_switched_rule(name, initial["revision"])
+            review = self._review(home, name)
+            self.assertTrue(review["can_apply"], review["refusals"])
+            rows = {row["key"]: row for row in review["config"]}
+            self.assertEqual({key: row["action"] for key, row in rows.items()},
+                             {"primitive_roots": "set", "rules.greeting": "set"})
+            self.assertEqual(rows["primitive_roots"]["live"], [str(checkout_root)])
+            self.assertEqual(rows["primitive_roots"]["after"], [str(home.dest)])
+            self.assertEqual([item["step"] for item in review["commands"]],
+                             ["root", "config", "config", "sync", "check"])
+            self.assertIn("primitive_roots", review["commands"][1]["command"])
+            self.assertNothingApplied(home)
+
+            code, result = self._apply(home, name, revision)
+            self.assertEqual((code, result["status"]), (0, "applied"), result["message"])
+            applied = json.loads(home.config.read_text(encoding="utf-8"))
+            self.assertEqual(applied["primitive_roots"], [str(home.dest)])
+            self.assertEqual(applied["rules"]["greeting"], "on")
+            self.assertIn("rules/greeting.md", _tree(home.dest))
+            self.assertFalse(os.path.lexists(str(checkout_root)))
+            intent = self._journal(home)[0]
+            self.assertEqual({item["key"]: item["applied"] for item in intent["config"]}["primitive_roots"],
+                             [str(home.dest)])
+            again = self._review(home, name)
+            self.assertEqual([item["code"] for item in again["refusals"]], ["nothing-to-apply"])
+
+            rolled = home.cli("draft", "rollback", result["apply_id"], "--draft", name, "--json")
+            outcome = json.loads(rolled.stdout)
+            self.assertEqual((rolled.returncode, outcome["status"]), (0, "rolled-back"), outcome["message"])
+            restored = json.loads(home.config.read_text(encoding="utf-8"))
+            self.assertEqual(restored["primitive_roots"], [str(checkout_root)])
+            self.assertNotIn("greeting", restored.get("rules", {}))
+            self.assertNotIn("rules/greeting.md", _tree(home.dest))
+
+    def test_a_registered_checkout_root_holding_files_is_refused(self):
+        with self.checkout_root_draft("apply-occupied") as (name, initial, home, _base, checkout_root):
+            revision = self._add_switched_rule(name, initial["revision"])
+            # The draft's own worktree spelling of the root already holds the new rule, so the
+            # occupied folder never has to be made inside the real checkout.
+            occupied = drafts.find(ROOT, name)[0] / draft_apply.OWN_ROOT
+            held = occupied / "rules" / "greeting.md"
+            self.assertTrue(held.is_file())
+            self.initial = dict(self.initial, primitive_roots=[str(occupied)])
+            home.config.write_text(json.dumps(self.initial, indent=2) + "\n", encoding="utf-8")
+            review = self._review(home, name)
+            self.assertFalse(review["can_apply"])
+            self.assertEqual([item["code"] for item in review["refusals"]], ["root-in-checkout"])
+            self.assertIn("move its files to the destination", review["refusals"][0]["message"])
+            code, result = self._apply(home, name, revision)
+            self.assertEqual((code, result["error_code"]), (1, "root-in-checkout"))
+            self.assertNothingApplied(home)
+            self.assertFalse(draft_apply.journal_path(home.path).exists())
+            self.assertTrue(held.is_file())
+            self.assertFalse(os.path.lexists(str(checkout_root)))
+
+    def test_a_draft_that_writes_no_personal_file_leaves_a_registered_root_alone(self):
+        with self.checkout_root_draft("apply-no-root") as (name, initial, home, _base, checkout_root):
+            switched = selection_editing.save(ROOT, name, initial["revision"], "switch-off",
+                                              {"rules." + SWITCHED: "off"})
+            self.assertTrue(switched["saved"], switched)
+            review = self._review(home, name)
+            self.assertTrue(review["can_apply"], review["refusals"])
+            self.assertEqual([row["key"] for row in review["config"]], ["rules." + SWITCHED])
+            code, result = self._apply(home, name, switched["result"]["revision"])
+            self.assertEqual((code, result["status"]), (0, "applied"), result["message"])
+            applied = json.loads(home.config.read_text(encoding="utf-8"))
+            self.assertEqual(applied["primitive_roots"], [str(checkout_root)])
+            self.assertFalse(home.dest.exists())
+
     def test_review_of_a_missing_draft_is_unavailable(self):
         with tempfile.TemporaryDirectory() as temporary:
             home = Home(temporary, "home", self.initial)
