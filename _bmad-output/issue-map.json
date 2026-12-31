@@ -5,7 +5,7 @@
   "generated_at": "2026-09-22",
   "next_ids": {
     "bug": 218,
-    "chore": 124,
+    "chore": 125,
     "decision": 16,
     "epic": 30,
     "spike": 22,
@@ -10447,6 +10447,19 @@
       "type": "bug",
       "native_type": "Bug",
       "artifact_path": "_bmad-output/implementation-artifacts/AH-B216.md",
+      "parent_bmad_id": null,
+      "parent_github_number": null,
+      "lifecycle": "active",
+      "provenance": "authored"
+    },
+    {
+      "bmad_id": "AH-C124",
+      "github_number": 1433,
+      "github_url": "https://github.com/JakeSelby/model-citizen/issues/1433",
+      "title": "Ship the session context reset off by default until its eval passes",
+      "type": "chore",
+      "native_type": "Task",
+      "artifact_path": "_bmad-output/implementation-artifacts/AH-C124.md",
       "parent_bmad_id": null,
       "parent_github_number": null,
       "lifecycle": "active",

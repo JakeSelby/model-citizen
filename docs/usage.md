@@ -454,7 +454,7 @@ never named a second time, and the session total is never below the sum of the f
 
 A prompt also carries one line about the session itself when its context has grown past a size
 the posture calls a full session: `usage-feed: session context 120,000 tokens, past the
-fresh-session threshold of 100,000 — finish the task, write the handoff, start a fresh session`.
+fresh-session threshold of 100,000; finish the task, write the handoff, start a fresh session`.
 The size is the newest response's input tokens plus the prefix it read from the cache and the
 prefix it wrote into it, which is what every further turn re-reads and what a long session mostly
 costs; the turn line shows none of that.
@@ -467,8 +467,8 @@ again, because crossing it a second time is a crossing nobody has been told abou
 the highest threshold newly crossed, never one already fed. A context no response has reported
 yet is no crossing, so nothing is said rather than a size of zero being invented. Where the
 variant's cost curve has a point at or under the size, the line also names the cost multiple:
-`…, past the fresh-session threshold of 160,000, where a call costs about 1.3× one under 160,000
-— finish the task, …`. Like every other line here it is soft: nothing is blocked.
+`…, past the fresh-session threshold of 160,000, where a call costs about 1.3× one under 160,000;
+finish the task, …`. Like every other line here it is soft: nothing is blocked.
 
 Past the variant's hard threshold the feed answers `Stop` too. The stop that ends the turn is
 blocked once, with a reason naming the size, the threshold and the multiple and asking for the
@@ -497,6 +497,11 @@ number of its own:
 - `session_handoff_at` — the hard threshold, one size in whole tokens past which a stop is
   blocked once. `balanced` ships 400,000, `frugal` 200,000; `null`, which `max` ships, means
   never, and `off` turns the block off with the rest of the feed.
+- `context_reset_at`: the opt-in for an automatic context reset, `null` in every shipped variant.
+  With a size set, the line and the block say where the context resets and ask for the task store
+  and `progress.md` to be saved, and their adherence rows are `context-reset-nudge` and
+  `context-reset-handoff`. How to set it is in
+  [preferences.md](preferences.md#when-a-session-should-hand-off).
 - `context_cost_curve` — `[size, multiple]` pairs, sizes ascending: from that size up, a call
   costs about that multiple of one under the first size. `balanced` ships 1.3 from 160,000, 1.7
   from 200,000 and 3.3 from 400,000, and the other variants inherit it.
