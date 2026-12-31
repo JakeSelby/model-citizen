@@ -238,11 +238,12 @@ under any client version or commit: the cap belongs to the log. A turn that left
 no readable spend, because its result was unreadable or the round was killed, counts at the limit
 it was launched with: `--max-budget-usd`, or what was left of the cap when that was less. An
 unreadable result's row says so with `spend_basis: "cap"`. If that leaves less than one more
-`--max-budget-usd` under `--spend-cap`, the resume is refused and names the assumed amount. A log
-holding an attempt of unknown cost with no recorded limit, such as one run without a spend cap,
-cannot be resumed under a cap: the refusal names the case, and the round needs a new `--progress`
-log. The same holds for any log an older version or a run without a cap has written to, since
-neither logs its turns and a killed one leaves no trace of what it spent.
+`--max-budget-usd` under `--spend-cap`, the resume is refused and names the assumed amount. A resume
+under a cap also needs a new `--progress` log in two cases: the log holds a routing declaration
+without the `turns_logged` mark, as every one from an older version or a run without a cap does, or
+it holds an attempt of unknown cost with no recorded limit, which the refusal names. A log with rows
+but no routing declaration at all still resumes when each row has a readable cost, has a recorded
+limit or launched nothing.
 
 The saving this buys is the issue's estimate, not a measurement: workers ran 0.7×–1.8× their 82K
 output budget, so four targets cost 230K–590K output tokens per round, most of it authoring

@@ -167,7 +167,8 @@ class SpendBudget:
         self.case_unread = Decimal("0")  # limits of this case's launched turns not yet read
         self.turn = Decimal("0")  # the limit of the turn now running
         self.log_turn = None  # records a turn and its limit durably before its client launches
-        self.error = ""
+        self.error = ""  # why the spend is unknown, so no result can be published
+        self.halted = ""  # why no further turn may launch, whether or not the spend is known
         self.cases = {}
 
     def begin_case(self):
@@ -176,8 +177,8 @@ class SpendBudget:
         self.turn = Decimal("0")
 
     def turn_limit(self):
-        if self.error:  # A case that swallowed the error must not launch again.
-            raise SpendAccountingError(self.error)
+        if self.error or self.halted:  # A case that swallowed the error must not launch again.
+            raise SpendAccountingError(self.error or self.halted)
         remaining = self.cap - self.total
         if remaining <= 0:
             raise SpendCapReached("spend cap reached before the next native turn")
@@ -204,6 +205,10 @@ class SpendBudget:
     def unknown(self, reason):
         self.error = reason
         raise SpendAccountingError(reason)
+
+    def halt(self, reason):
+        """Stop the set with its spend still known, unless a launched turn left it unread."""
+        self.halted = self.halted or reason
 
     def case_spend(self):
         return float(self.total - self.case_start)
@@ -287,7 +292,8 @@ class SpendBudget:
         accounted = round(sum(row["spend_usd"] for row in rows), 6)
         return {"schema_version": SPEND_RESULT_SCHEMA, "run_id": run_id,
                 "spend_usd": accounted, "cases": rows,
-                "stop_reason": "spend_cap" if stopped and self.capped() else None}
+                "stop_reason": ("runner_failure" if self.halted else
+                                "spend_cap" if stopped and self.capped() else None)}
 
 
 def secure_directory(path, studio_owned=False):
@@ -528,8 +534,9 @@ class Home:
                 try:
                     budget.log_turn(limit)
                 except OSError as error:
-                    budget.unknown("a native turn could not be logged, so it was not launched: %s"
-                                   % error)
+                    budget.halt("a native turn could not be logged, so it was not launched: %s"
+                                % error)
+                    raise SpendAccountingError(budget.halted) from error
             budget.start_turn(limit)
         self.launched += 1
         try:
@@ -3754,7 +3761,7 @@ def probe(client, name, model, keep, confirmed=(), login=None, budget=None):
         # A cap stop is known spend; any other accounting error ends the set.
         if (budget is not None and isinstance(error, SpendAccountingError)
                 and not isinstance(error, SpendCapReached)):
-            budget.error = budget.error or str(error)
+            budget.halt(str(error))
         return measured(item)
     finally:
         home.discard()
@@ -4138,7 +4145,7 @@ def record(client, names, model, keep, runner=probe, progress=None, confirmed=()
             results.append(item)
             if budget is not None:
                 budget.finish_case(name, item)
-                if budget.error:
+                if budget.error or budget.halted:
                     break
         return scoped(client, build_record(progress_lines(progress, header)
                                           or [dict(header, **item) for item in results]))
@@ -4256,6 +4263,9 @@ def main(argv=None):
                 result_path, budget.result(run_id, names, studio_case="native-acceptance"))
         except SpendAccountingError as error:
             sys.stderr.write("spend accounting refused: %s\n" % error)
+            return 2
+        if budget.halted:
+            sys.stderr.write("native acceptance stopped: %s\n" % budget.halted)
             return 2
     return 0 if all(value == "passed" for value in data["cases"].values()) else 1
 

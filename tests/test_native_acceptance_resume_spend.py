@@ -171,6 +171,34 @@ class ResumeSpendTests(unittest.TestCase):
         code, _err = self.main("0.4", "0.6", [reply(0.1)] * 2)
         self.assertEqual((code, self.limits), (0, ["0.4", "0.4"]))
 
+    def test_a_turn_that_could_not_be_logged_publishes_the_exact_spend(self):
+        for call in ("write", "fsync"):
+            for nth, spent in ((1, 0), (2, 0.1)):
+                with self.subTest(call=call, nth=nth):
+                    self.progress.unlink(missing_ok=True)
+                    with self.failing(call, nth):
+                        code, err = self.main("0.4", "0.6", [reply(0.1)] * 2, turns=2)
+                    self.assertEqual((code, self.limits), (2, ["0.4"] * (nth - 1)))
+                    self.assertIn("could not be logged, so it was not launched", err)
+                    self.assertTrue(self.result.exists(), "no spend result was published")
+                    settled = self.settled()
+                    self.assertEqual((settled["spend_usd"], settled["stop_reason"]),
+                                     (spent, "runner_failure"))
+                    rows = self.rows()
+                    self.assertEqual([row["case"] for row in rows], CASES[:1])
+                    self.assertEqual((rows[0]["spend_usd"], rows[0]["sessions"]), (spent, nth - 1))
+                    self.assertNotIn("spend_basis", rows[0])
+                    self.result.unlink()
+
+    def test_an_unread_turn_before_a_logging_failure_still_publishes_nothing(self):
+        budget = MODULE.SpendBudget("0.4", "1")
+        budget.begin_case()
+        budget.start_turn(budget.turn_limit())
+        budget.halt("a native turn could not be logged")
+        budget.finish_case(CASES[0], budget.measure({"observation": "seen"}))
+        with self.assertRaisesRegex(MODULE.SpendAccountingError, "without trustworthy spend"):
+            budget.result("run-id", CASES)
+
     def test_a_short_write_that_completes_is_logged_whole(self):
         real = os.write
         with mock.patch.object(MODULE.os, "write", side_effect=lambda descriptor, data:
