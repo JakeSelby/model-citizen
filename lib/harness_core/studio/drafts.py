@@ -407,12 +407,23 @@ def _draft_checkouts(repo: Path) -> Iterable[Tuple[Path, Path]]:
             yield worktree, admin
 
 
+def _no_longer_a_draft(worktree: Path, admin: Path) -> bool:
+    """Whether a draft the scan listed has since lost its checkout or its state file.
+
+    Other sessions create and discard drafts at any time, so one listed a moment ago can be
+    partway through its removal before it is read. It holds no draft then: it cannot be the one
+    asked for, and it must not fail a lookup or a listing of the others. A draft whose state is
+    still there and cannot be read is an error, as before.
+    """
+    return _vanished(worktree) or not _paths(worktree, admin)["state"].is_file()
+
+
 def find(repo: Path, name: str) -> Tuple[Path, Dict[str, Any]]:
     for worktree, admin in _draft_checkouts(repo):
         try:
             state = _read_state(worktree, admin)
         except DraftError:
-            if _vanished(worktree):
+            if _no_longer_a_draft(worktree, admin):
                 continue
             raise
         if state.get("name") == name or state.get("draft_id") == name:
@@ -465,7 +476,7 @@ def list_drafts(repo: Path) -> List[Dict[str, Any]]:
         try:
             drafts.append(describe(repo, worktree, admin=admin, installed=installed))
         except DraftError:
-            if not _vanished(worktree):
+            if not _no_longer_a_draft(worktree, admin):
                 raise
     return sorted(drafts, key=lambda item: (item["name"], item["draft_id"]))
 

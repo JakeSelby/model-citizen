@@ -106,6 +106,73 @@ class VanishingWorktreeTests(unittest.TestCase):
         self.assertEqual([(item["draft_id"], item["path"]) for item in listed],
                          [("kept-id", str(self.draft))])
 
+    def scanning_then_removing_the_state_of_other(self):
+        """Other is a draft when the scan lists it; its state file is gone before it is read,
+        as when another session is partway through discarding it. Its checkout is still there."""
+        state = Path(subprocess.run(
+            ["git", "-C", str(self.other), "rev-parse", "--absolute-git-dir"],
+            check=True, capture_output=True, text=True).stdout.strip()) / drafts.STATE_DIR / "state.json"
+        state.parent.mkdir()
+        real = drafts._draft_checkouts
+
+        def scan(repo):
+            # There for every scan, gone before every read.
+            state.write_text(json.dumps({
+                "schema_version": drafts.SCHEMA_VERSION, "name": "gone", "draft_id": "gone-id",
+            }), encoding="utf-8")
+            listed = list(real(repo))
+            self.assertIn(self.other, [worktree for worktree, _admin in listed])
+            state.unlink()
+            # The one being removed is read first, so a failure on it would hide the rest.
+            return iter(sorted(listed, key=lambda item: item[0] != self.other))
+
+        return mock.patch.object(drafts, "_draft_checkouts", scan)
+
+    def test_a_draft_whose_state_goes_after_the_scan_does_not_fail_the_others(self):
+        # A third worktree that never held a draft is registered throughout.
+        git(self.repo, "worktree", "add", "-q", "-b", "plain", str(self.root / "plain"))
+        with self.scanning_then_removing_the_state_of_other():
+            listed = drafts.list_drafts(self.repo)
+            self.assertEqual([(item["draft_id"], item["path"]) for item in listed],
+                             [("kept-id", str(self.draft))])
+            worktree, state = drafts.find(self.repo, "kept")
+            self.assertEqual((worktree, state["draft_id"]), (self.draft, "kept-id"))
+            self.assertEqual(drafts.read_config(self.repo, "kept")["draft"]["draft_id"], "kept-id")
+            # The one whose state went is not a draft any more: not found, not an error.
+            with self.assertRaises(drafts.DraftError) as caught:
+                drafts.find(self.repo, "gone")
+            self.assertEqual(caught.exception.code, "not-found")
+            removed = []
+            discarded = drafts.discard(
+                self.repo, "kept",
+                lambda repo, worktree, branch, revision: removed.append((worktree, branch)))
+        self.assertEqual(discarded["discarded"], "kept")
+        self.assertEqual(removed, [(self.draft, "draft")])
+        self.assertTrue(self.other.is_dir())
+
+    def test_a_listed_draft_whose_state_cannot_be_read_still_fails(self):
+        """Only a state file that is gone is skipped; one that is there and unreadable is not."""
+        state = drafts._paths(self.draft)["state"]
+        state.write_text("{not json", encoding="utf-8")
+        for lookup in (lambda: drafts.find(self.repo, "kept"), lambda: drafts.list_drafts(self.repo)):
+            with self.assertRaises(drafts.DraftError) as caught:
+                lookup()
+            self.assertEqual(caught.exception.code, "not-a-draft")
+
+    def test_the_named_draft_is_still_refused_once_found_if_its_state_then_goes(self):
+        """After the lookup names a draft, losing its state is that draft's own failure."""
+        real = drafts.find
+
+        def found_then_emptied(repo, name):
+            worktree, state = real(repo, name)
+            drafts._paths(worktree)["state"].unlink()
+            return worktree, state
+
+        with mock.patch.object(drafts, "find", found_then_emptied):
+            with self.assertRaises(drafts.DraftError) as caught:
+                drafts.read_config(self.repo, "kept")
+        self.assertEqual(caught.exception.code, "not-a-draft")
+
     def test_a_present_checkout_that_git_refuses_fails_only_when_it_holds_a_draft(self):
         (self.other / ".git").write_text("gitdir: " + str(self.root / "missing") + "\n",
                                          encoding="utf-8")
