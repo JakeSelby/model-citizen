@@ -1,0 +1,40 @@
+{
+  "browser": {
+    "family": "chrome",
+    "version": "Google Chrome 159.0.8154.112",
+    "version_policy": "stable-channel"
+  },
+  "candidate_commit": "05fcc5c88715cbda6b648248169b80122b0ebfe9",
+  "cases": [
+    {
+      "name": "loopback-only-bind",
+      "status": "passed"
+    },
+    {
+      "name": "host-refusal",
+      "status": "passed"
+    },
+    {
+      "name": "token-refusal",
+      "status": "passed"
+    },
+    {
+      "name": "authenticated-ui-load",
+      "status": "passed"
+    },
+    {
+      "name": "clean-stop",
+      "status": "passed"
+    },
+    {
+      "name": "chrome-browser-flow",
+      "status": "passed"
+    }
+  ],
+  "environment": {
+    "machine": "x86_64",
+    "platform": "linux",
+    "python": "3.14.4"
+  },
+  "schema_version": 1
+}
