@@ -20,7 +20,7 @@ import urllib.parse
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 
 REPO = Path(__file__).resolve().parent.parent
@@ -43,6 +43,23 @@ def _contrast_ratio(foreground: str, background: str) -> float:
 
     lighter, darker = sorted((luminance(foreground), luminance(background)), reverse=True)
     return (lighter + 0.05) / (darker + 0.05)
+
+
+# The current nav link's colours as painted over the canvas. Reduced motion gives every element a
+# 0.01ms transition, which shows its starting colours until a frame passes; `moving` counts those.
+LINK_COLOURS = (
+    "(() => {const link = document.querySelector('.nav-link[aria-current=page]');"
+    "const canvas = getComputedStyle(document.body).backgroundColor;"
+    "const {color, backgroundColor} = getComputedStyle(link);"
+    "return {canvas, foreground: color,"
+    "background: backgroundColor === 'rgba(0, 0, 0, 0)' ? canvas : backgroundColor,"
+    "moving: link.getAnimations().length + document.body.getAnimations().length};})()"
+)
+
+
+def _colours_settled(colours: dict, canvas: str) -> bool:
+    return (colours["moving"] == 0 and colours["canvas"] == canvas
+            and _contrast_ratio(colours["foreground"], colours["background"]) >= 4.5)
 
 
 def _chrome() -> Optional[str]:
@@ -319,6 +336,17 @@ class StudioBrowserTests(unittest.TestCase):
         )
         self.fail("Studio shell did not render: " + str(state))
 
+    def _read_until(self, expression: str, ready: Callable[[dict], bool]) -> dict:
+        """The first reading of `expression` that is `ready`, or the last one taken, so that a
+        state that never arrives fails the caller's own assertions."""
+        reading: dict = {}
+        for _ in range(100):
+            reading = json.loads(self.devtools.evaluate("JSON.stringify(%s)" % expression))
+            if ready(reading):
+                break
+            time.sleep(0.05)
+        return reading
+
     def test_shell_routes_focuses_and_styles_under_the_production_csp(self):
         name, value = self.cookie.split("=", 1)
         self.devtools.call("Network.enable")
@@ -340,23 +368,26 @@ class StudioBrowserTests(unittest.TestCase):
         })
         self.devtools.call("Page.navigate", {"url": self.started["url"] + "#/not-a-route"})
         self._wait_for_shell()
-        for _ in range(100):
-            if self.devtools.evaluate("location.hash === '#/home'"):
-                break
-            time.sleep(0.05)
+        # The hash changes before the redirected page renders. A skip link followed in between is
+        # carried on to the new page's heading, so the page has to be there first.
+        home = {"hash": "#/home", "title": "Home · Model Citizen Studio", "heading": "Home",
+                "active": "Home", "stack": True}
+        self.assertEqual(self._read_until("({"
+            "hash:location.hash,title:document.title,"
+            "heading:document.querySelector('h1')?.textContent,"
+            "active:document.querySelector('.nav-link[aria-current=page]')?.textContent,"
+            "stack:document.querySelector('#main-content > .mantine-Stack-root') !== null"
+            "})", lambda page: page == home), home)
 
-        before = self.devtools.evaluate("location.hash")
         self.devtools.evaluate("document.querySelector('.skip-link').click()")
-        result = self.devtools.evaluate("JSON.stringify({"
+        rendered = self._read_until("({"
             "hash:location.hash,title:document.title,"
             "heading:document.querySelector('h1')?.textContent,"
             "active:document.querySelector('.nav-link[aria-current=page]')?.textContent,"
             "navLabel:document.querySelector('nav')?.getAttribute('aria-label'),"
             "focused:document.activeElement?.id,"
             "scheme:document.documentElement.dataset.mantineColorScheme,"
-            "canvas:getComputedStyle(document.body).backgroundColor,"
-            "buttonForeground:getComputedStyle(document.querySelector('.nav-link[aria-current=page]')).color,"
-            "buttonBackground:((c) => c === 'rgba(0, 0, 0, 0)' ? getComputedStyle(document.body).backgroundColor : c)(getComputedStyle(document.querySelector('.nav-link[aria-current=page]')).backgroundColor),"
+            "colours:" + LINK_COLOURS + ","
             "direction:getComputedStyle(document.querySelector('.studio-shell')).flexDirection,"
             "navbarWidth:document.querySelector('.studio-navbar').getBoundingClientRect().width,"
             "stylePadding:getComputedStyle(document.querySelector('#main-content > .mantine-Stack-root')).rowGap,"
@@ -364,9 +395,8 @@ class StudioBrowserTests(unittest.TestCase):
             "nonce:document.querySelector('style[data-mantine-styles]')?.nonce,"
             "declaredNonce:document.querySelector('meta[name=studio-style-nonce]')?.content,"
             "violations:globalThis.__studioCspViolations ?? ['listener-missing']"
-            "})")
-        rendered = json.loads(result)
-        self.assertEqual(before, "#/home")
+            "})", lambda page: page["focused"] == "main-content"
+            and _colours_settled(page["colours"], "rgb(22, 24, 27)"))
         self.assertEqual(rendered["hash"], "#/home")
         self.assertEqual(rendered["title"], "Home · Model Citizen Studio")
         self.assertEqual(rendered["heading"], "Home")
@@ -374,9 +404,10 @@ class StudioBrowserTests(unittest.TestCase):
         self.assertEqual(rendered["navLabel"], "Studio")
         self.assertEqual(rendered["focused"], "main-content")
         self.assertEqual(rendered["scheme"], "dark")
-        self.assertEqual(rendered["canvas"], "rgb(22, 24, 27)")
-        self.assertGreaterEqual(
-            _contrast_ratio(rendered["buttonForeground"], rendered["buttonBackground"]), 4.5)
+        dark = rendered["colours"]
+        self.assertEqual(dark["moving"], 0)
+        self.assertEqual(dark["canvas"], "rgb(22, 24, 27)")
+        self.assertGreaterEqual(_contrast_ratio(dark["foreground"], dark["background"]), 4.5)
         # One column on a phone: the navbar stacks above the header at the full viewport width.
         self.assertEqual(rendered["direction"], "column")
         self.assertEqual(rendered["navbarWidth"], 390)
@@ -389,28 +420,12 @@ class StudioBrowserTests(unittest.TestCase):
         self.devtools.call("Emulation.setEmulatedMedia", {"features": [
             {"name": "prefers-color-scheme", "value": "light"},
         ]})
-        for _ in range(100):
-            scheme = self.devtools.evaluate(
-                "document.documentElement.dataset.mantineColorScheme"
-            )
-            if scheme == "light":
-                break
-            time.sleep(0.05)
-        # The scheme attribute flips first and the colours follow it, in a later render or through
-        # a transition, so the reading waits for the canvas to leave its dark value and hold still.
-        seen = None
-        for _ in range(100):
-            canvas = self.devtools.evaluate("getComputedStyle(document.body).backgroundColor")
-            if canvas != rendered["canvas"] and canvas == seen:
-                break
-            seen = canvas
-            time.sleep(0.05)
-        light = json.loads(self.devtools.evaluate("JSON.stringify({"
-            "canvas:getComputedStyle(document.body).backgroundColor,"
-            "foreground:getComputedStyle(document.querySelector('.nav-link[aria-current=page]')).color,"
-            "background:((c) => c === 'rgba(0, 0, 0, 0)' ? getComputedStyle(document.body).backgroundColor : c)(getComputedStyle(document.querySelector('.nav-link[aria-current=page]')).backgroundColor)"
-            "})"))
-        self.assertEqual(scheme, "light")
+        light = self._read_until(
+            "({scheme:document.documentElement.dataset.mantineColorScheme,..." + LINK_COLOURS + "})",
+            lambda page: page["scheme"] == "light"
+            and _colours_settled(page, "rgb(248, 249, 250)"))
+        self.assertEqual(light["scheme"], "light")
+        self.assertEqual(light["moving"], 0)
         self.assertEqual(light["canvas"], "rgb(248, 249, 250)")
         self.assertGreaterEqual(_contrast_ratio(light["foreground"], light["background"]), 4.5)
 
