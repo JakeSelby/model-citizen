@@ -255,12 +255,12 @@ class LintRuleTests(unittest.TestCase):
             git(repo, "branch", "-D", branch)
 
         created = drafts.create(self.root, name, "installed", self.root / "no-config.json", add, remove)
-        identity = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
-                    "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
-        with mock.patch.dict(os.environ, identity):
-            saved = drafts.checkpoint(self.root, name, created["revision"], "edit",
-                                      files={"docs/a.md": b"edited in the draft\n"},
-                                      check_command=[sys.executable, "-c", "raise SystemExit(0)"])
+        # The checkpoint commits with whatever identity the repository has; a runner may have none.
+        git(self.root, "config", "user.name", "t")
+        git(self.root, "config", "user.email", "t")
+        saved = drafts.checkpoint(self.root, name, created["revision"], "edit",
+                                  files={"docs/a.md": b"edited in the draft\n"},
+                                  check_command=[sys.executable, "-c", "raise SystemExit(0)"])
         return Path(created["path"]), saved
 
     def test_a_studio_draft_is_never_asked_for_a_fragment(self):
