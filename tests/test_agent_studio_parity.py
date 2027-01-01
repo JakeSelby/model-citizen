@@ -102,6 +102,9 @@ def cases(draft, revision, files):
         ("POST", "/api/changes/drafts/create"): (
             ["draft", "create", d + "-cli", "--source", "stances"],
             {"draft": d + "-route", "source": "stances"}, "same"),
+        # Each side discards the draft the create entry above made for it (the table runs sorted).
+        ("POST", "/api/changes/drafts/discard"): (
+            ["draft", "discard", d + "-cli"], {"draft": d + "-route"}, "same"),
         ("GET", "/api/changes/history"): (["draft", "history"], None, "same"),
         # A GET route's query string is the request; its values arrive as text.
         ("GET", "/api/harness/periods"): (

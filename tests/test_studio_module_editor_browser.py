@@ -1153,6 +1153,84 @@ class ModuleEditorBrowserTests(unittest.TestCase):
             "document.querySelector('.cm-content').getAttribute('aria-label')"
         ))
 
+    def test_an_earlier_loads_late_selection_cannot_replace_the_draft_asked_for_since(self):
+        other = draft_support.draft_name("module-browser-since-")
+        created = draft_support.create_draft(self, other, self.env, timeout=20,
+                                             stop=self._stop_studio)
+        self.assertEqual(created.returncode, 0, created.stderr or created.stdout)
+        drafts.checkpoint(
+            browser_support.REPO, other, json.loads(created.stdout)["revision"], "since-module",
+            files={"developer-primitives/rules/owner-one.md": b"# Owner one\n\nFirst.\n"},
+            check_command=[sys.executable, "-c", "raise SystemExit(0)"],
+        )
+        # The first load waits on the draft list before Changes selects its draft; the second
+        # draft is asked for, and its read held, while that list is still on its way.
+        self._open("""
+            globalThis.__listGate = new Promise(resolve => { globalThis.__releaseList = resolve; });
+            globalThis.__readGate = new Promise(resolve => { globalThis.__releaseRead = resolve; });
+            const originalFetch = globalThis.fetch.bind(globalThis);
+            globalThis.fetch = async (input, init = {}) => {
+              const url = typeof input === 'string' ? input : input.url;
+              const response = await originalFetch(input, init);
+              if (url.endsWith('/api/changes/drafts')) await globalThis.__listGate;
+              if (url.endsWith('/api/configure/read') && JSON.parse(init.body).draft === %s) {
+                globalThis.__readHeld = true;
+                await globalThis.__readGate;
+              }
+              return response;
+            };
+        """ % json.dumps(other))
+        self.devtools.evaluate("__setDraft(%s)" % json.dumps(other))
+        self._click_load_draft()
+        self._wait("globalThis.__readHeld === true", "the second draft's read was not held")
+        self.devtools.evaluate("__releaseList()")
+        self._wait("document.querySelector('[data-draft=%s]') !== null" % json.dumps(self.draft),
+                   "the draft list did not load")
+        time.sleep(0.5)
+        self.assertEqual(self.devtools.evaluate("location.hash"), "#/changes",
+                         "the earlier load selected its draft over the one asked for since")
+        self.devtools.evaluate("__releaseRead()")
+        self._wait("location.hash === %s" % json.dumps("#/changes?draft=" + other),
+                   "the draft asked for last was not selected")
+        self._choose("owner-one")
+
+    def test_picking_the_open_draft_overtakes_a_load_by_name(self):
+        other = draft_support.draft_name("module-browser-pick-")
+        created = draft_support.create_draft(self, other, self.env, timeout=20,
+                                             stop=self._stop_studio)
+        self.assertEqual(created.returncode, 0, created.stderr or created.stdout)
+        self._open("""
+            globalThis.__readGate = new Promise(resolve => { globalThis.__releaseRead = resolve; });
+            const originalFetch = globalThis.fetch.bind(globalThis);
+            globalThis.fetch = async (input, init = {}) => {
+              const url = typeof input === 'string' ? input : input.url;
+              const response = await originalFetch(input, init);
+              if (url.endsWith('/api/configure/read') && JSON.parse(init.body).draft === %s) {
+                globalThis.__readHeld = true;
+                await globalThis.__readGate;
+                return __handled('read', response);
+              }
+              return response;
+            };
+        """ % json.dumps(other))
+        opened = "location.hash === %s" % json.dumps("#/changes?draft=" + self.draft)
+        self._wait(opened, "the loaded draft was not opened")
+        self.devtools.evaluate("__setDraft(%s)" % json.dumps(other))
+        self._click_load_draft()
+        self._wait("globalThis.__readHeld === true", "the second draft's read was not held")
+        self.devtools.evaluate(
+            "[...document.querySelectorAll('button')].find(b => b.textContent === %s).click()"
+            % json.dumps("Showing " + self.draft))
+        self.devtools.evaluate("__releaseRead()")
+        self._wait("__handledFlags.read === true", "the overtaken read was not handled")
+        self._wait("document.body.textContent.includes('Choose a draft-owned rule')",
+                   "the draft picked last did not load")
+        self._choose("browser-rule")
+        self.assertTrue(self.devtools.evaluate(opened), "the overtaken load opened its draft")
+        self.assertEqual(self.devtools.evaluate(
+            "document.getElementById([...document.querySelectorAll('label')]"
+            ".find(item => item.textContent.trim().startsWith('Draft name')).htmlFor).value"), self.draft)
+
     def test_late_preview_cannot_update_a_switched_draft(self):
         other = draft_support.draft_name("module-browser-other-")
         created = draft_support.create_draft(self, other, self.env, timeout=20,

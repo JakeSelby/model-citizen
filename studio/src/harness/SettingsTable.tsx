@@ -121,7 +121,7 @@ export function SettingsTable({ caption, rows, fields, edits, onEdit, onDiscard,
                 })}
                 <Table.Td>
                   {drafted
-                    ? <Text size="sm" fw={600} c="yellow">Draft, not applied</Text>
+                    ? <Text size="sm" fw={600} c="yellow">{draftChosen ? "Draft, not applied" : "Not sent yet"}</Text>
                     : row.last_changed
                       ? <Text size="sm" className="harness-nowrap">{shortDate(row.last_changed)}</Text>
                       : <Text size="sm" c="dimmed"><span aria-hidden="true">–</span><span className="visually-hidden">not recorded</span></Text>}
@@ -133,7 +133,7 @@ export function SettingsTable({ caption, rows, fields, edits, onEdit, onDiscard,
           </Table.Tbody>
         </Table>
       </Table.ScrollContainer>
-      {(picker || footerNote || changes.length > 0) && <div className="harness-footer">
+      {(picker || footerNote || changes.length > 0) && <div className="harness-footer" data-pending={changes.length > 0 || undefined}>
         <Group justify="space-between" align="flex-end" wrap="wrap" gap="sm">
           <Stack gap="xs">
             {picker}
@@ -149,6 +149,8 @@ export function SettingsTable({ caption, rows, fields, edits, onEdit, onDiscard,
         </Group>
       </div>}
     </div>
-    {saveError && <EvidenceState kind="error" title="The draft was not saved">{saveError}</EvidenceState>}
+    {saveError && <div data-save-result tabIndex={-1}>
+      <EvidenceState kind="error" title="The draft was not saved">{saveError}</EvidenceState>
+    </div>}
   </Stack>;
 }

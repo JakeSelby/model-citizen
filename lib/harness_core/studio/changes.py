@@ -7,6 +7,8 @@ draft-test records (`draft_tests.read_records`) and the record of each run they 
 rollback still in effect reverses it, `rolled back` when one does, `tested` when a test record
 names its current revision and that record's run reached `succeeded`, and `open` otherwise: a run
 still queued or running, one that ended any other way, and one that cannot be read leave it open.
+`tested` says the same of the current revision whatever the status, so an applied draft that no run
+ever tested does not read as tested.
 Applying, testing and rolling back stay on their own governed paths; this module never writes.
 """
 from __future__ import annotations
@@ -23,6 +25,7 @@ STATUSES = ("open", "tested", "applied", "rolled back")
 CLI_COMMANDS = {
     "list": ("citizen", "draft", "list", "--json"),
     "create": ("citizen", "draft", "create", "{draft}", "--source", "{source}", "--json"),
+    "discard": ("citizen", "draft", "discard", "{draft}", "--json"),
     "history": ("citizen", "draft", "history", "--json"),
 }
 
@@ -78,7 +81,8 @@ def _status(draft: Mapping[str, Any], entries: List[Mapping[str, Any]],
         status = "rolled back" if reversal is not None else "applied"
     else:
         status = "tested" if tested else "open"
-    return {"status": status, "tests": len(tests), "applied": dict(latest) if latest else None,
+    return {"status": status, "tested": tested, "tests": len(tests),
+            "applied": dict(latest) if latest else None,
             "rolled_back": dict(reversal) if reversal else None}
 
 

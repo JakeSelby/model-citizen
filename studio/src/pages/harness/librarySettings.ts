@@ -23,7 +23,7 @@ export function useLibrarySettings(derive: (library: LibraryPayload) => SettingR
  */
 export async function saveLibrarySwitches(
   kind: "roles" | "workflows", changes: DraftChange[], draft: string,
-  save: (draft: string, changes: Record<string, string>) => Promise<void> = saveSelectionToDraft,
-): Promise<void> {
-  await save(draft, selectionChanges(kind, changes));
+  save: (draft: string, changes: Record<string, string>) => Promise<string | void> = saveSelectionToDraft,
+): Promise<string | void> {
+  return save(draft, selectionChanges(kind, changes));
 }

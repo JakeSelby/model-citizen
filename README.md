@@ -192,22 +192,24 @@ trust if prompted. [Start with the full guide](docs/getting-started.md).
 
 ## Release status
 
-**Release status:** `0.15.0` is the current stable release. Its shared engine, adapters,
-configuration and hook decisions are qualified from complete scripted records on the two required
-Claude Code CLI targets, macOS and Linux, listed below. The independent hand comparisons tracked by
-#741 were explicitly deferred to v0.16.0 and remain a stated limitation until its round records
-them. The Codex CLI is outside the 0.15.0 contract until a scripted qualification round agrees
-with a hand-driven one; `0.11.1` remains the last release qualified on the Codex CLI for macOS and
-Linux, so if you need a qualified Codex floor, install that tag.
+**Release status:** `0.16.0` is the current stable release. The native qualification round is
+suspended as a release requirement (#1439), so `0.16.0` is tested but not natively qualified on the
+two required Claude Code CLI targets, macOS and Linux, listed below: it passed the repository's
+Gate, the hosted checks and the browser suites, and no native round ran for it. `0.15.0` is the
+last natively qualified release; its shared engine, adapters, configuration and hook decisions are
+qualified from complete scripted records on those same two targets, so if you need a natively
+qualified Claude Code floor, install that tag. The independent hand comparisons tracked by #741 were
+explicitly deferred, now to v0.17.0, and remain a stated limitation. The Codex CLI is outside the 0.15.0
+contract and 0.16.0's until a scripted qualification round agrees with a hand-driven
+one; `0.11.1` remains the last release qualified on the Codex CLI for macOS and Linux, so if you
+need a qualified Codex floor, install that tag.
 
 Since 2026-12-31 the native qualification round is suspended as a release requirement, pending a
 reassessment (#1439). Releases gate on the repository's Gate, the hosted checks and the browser
 suites meanwhile, and one made under the suspension is tested but not natively qualified.
 
 <!-- harness:compatibility:start -->
-**Qualified:** `claude-code-cli-macos`, `claude-code-cli-linux`.
-
-**Unqualified:** `claude-code-vscode-macos`, `claude-code-plugin-marketplace`, `codex-cli-macos`, `codex-vscode-macos`, `codex-desktop-macos`, `codex-cli-linux`.
+**Unqualified:** `claude-code-cli-macos`, `claude-code-vscode-macos`, `claude-code-cli-linux`, `claude-code-plugin-marketplace`, `codex-cli-macos`, `codex-vscode-macos`, `codex-desktop-macos`, `codex-cli-linux`.
 
 **Planned:** `cursor`, `grok`.
 

@@ -32,7 +32,7 @@ function draft(name: string, status: ChangesDraft["status"], created: string, ex
   return {
     draft_id: `id-${name}`, name, path: `/worktrees/draft-${name}`, branch: `draft/${name}`, base: "installed",
     revision: `rev-${name}`, behind_by: 0, behind_installed: false, created_at: created, source: "",
-    status, tests: 0, applied: null, rolled_back: null, ...extra,
+    status, tested: status === "tested", tests: 0, applied: null, rolled_back: null, ...extra,
   };
 }
 const DRAFTS: ChangesDraft[] = [
@@ -40,7 +40,7 @@ const DRAFTS: ChangesDraft[] = [
   draft("read-narrowly", "tested", "2026-10-10T09:00:00+00:00", { tests: 2 }),
   draft("warn-earlier", "applied", "2026-10-01T09:00:00+00:00", { applied: APPLY }),
   draft("drop-stance", "rolled back", "2026-09-30T09:00:00+00:00",
-    { applied: { ...APPLY, apply_id: "a".repeat(32), draft: "drop-stance" }, rolled_back: ROLLBACK }),
+    { tested: true, applied: { ...APPLY, apply_id: "a".repeat(32), draft: "drop-stance" }, rolled_back: ROLLBACK }),
 ];
 
 function elements(node: ReactNode): ReactElement<Record<string, unknown>>[] {
@@ -58,7 +58,7 @@ test("the inbox puts open and tested drafts first and shows each status", () => 
   const groups = inboxGroups(DRAFTS);
   assert.deepEqual(groups.waiting.map((item) => item.name), ["try-hooks", "read-narrowly"]);
   assert.deepEqual(groups.settled.map((item) => item.name), ["warn-earlier", "drop-stance"]);
-  const html = markup(h(ChangesInbox, { drafts: DRAFTS, status: "ready", error: "", selected: "read-narrowly", onSelect: () => undefined }));
+  const html = markup(h(ChangesInbox, { drafts: DRAFTS, status: "ready", error: "", selected: "read-narrowly", onSelect: () => undefined, onDiscarded: () => undefined }));
   assert.ok(html.includes("Waiting for you (2)") && html.includes("Applied or rolled back (2)"));
   for (const [name, status] of [["try-hooks", "open"], ["read-narrowly", "tested"], ["warn-earlier", "applied"], ["drop-stance", "rolled back"]]) {
     assert.ok(html.includes(`data-draft="${name}" data-status="${status}"`), name);
@@ -71,7 +71,7 @@ test("the inbox puts open and tested drafts first and shows each status", () => 
 });
 
 test("the inbox reads loading, error and empty", () => {
-  const props = { drafts: [], error: "boom", selected: "", onSelect: () => undefined };
+  const props = { drafts: [], error: "boom", selected: "", onSelect: () => undefined, onDiscarded: () => undefined };
   assert.ok(markup(h(ChangesInbox, { ...props, status: "loading" })).includes("Reading drafts"));
   assert.ok(markup(h(ChangesInbox, { ...props, status: "error" })).includes("boom"));
   const empty = markup(h(ChangesInbox, { ...props, status: "ready" }));

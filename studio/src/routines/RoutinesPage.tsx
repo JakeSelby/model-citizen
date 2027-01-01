@@ -3,7 +3,7 @@
 // launchd agent is typed and then confirmed at the Mac, as an apply is.
 import { Alert, Anchor, Badge, Button, Group, Stack, Table, Text, TextInput, Title } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useRef, useState, type Ref } from "react";
 import { useSearchParams } from "react-router-dom";
 
 import "../harness/harness.css";
@@ -166,12 +166,13 @@ export function RoutineDetail({ routine, runs, typed, busy, onType, onChange }: 
 }
 
 /** The page body for a loaded listing. Kept free of hooks so tests render it directly. */
-export function RoutinesView({ listing, selected, typed = "", busy = "", message = null, refreshError = "", onRetry = () => {}, onSelect = () => {}, onRun = () => {}, onType = () => {}, onChange = () => {} }: {
+export function RoutinesView({ listing, selected, typed = "", busy = "", message = null, resultRef, refreshError = "", onRetry = () => {}, onSelect = () => {}, onRun = () => {}, onType = () => {}, onChange = () => {} }: {
   listing: RoutinesListing;
   selected: string;
   typed?: string;
   busy?: string;
   message?: { tone: "error" | "info"; text: string } | null;
+  resultRef?: Ref<HTMLDivElement>;
   /** Why the latest re-read failed while an earlier listing is still shown; empty when it did not. */
   refreshError?: string;
   onRetry?: () => void;
@@ -191,7 +192,7 @@ export function RoutinesView({ listing, selected, typed = "", busy = "", message
       {refreshError} The list below is from the last read.{" "}
       <Button size="compact-sm" variant="default" onClick={onRetry}>Try again</Button>
     </Alert>}
-    {message && <Alert color={message.tone === "error" ? "red" : "teal"} variant="light" role={message.tone === "error" ? "alert" : "status"}>{message.text}</Alert>}
+    {message && <Alert ref={resultRef} tabIndex={-1} color={message.tone === "error" ? "red" : "teal"} variant="light" role={message.tone === "error" ? "alert" : "status"}>{message.text}</Alert>}
     <RoutinesTable routines={listing.routines} selected={routine?.name ?? ""} onSelect={onSelect} onRun={onRun} busy={busy} />
     {routine && <RoutineDetail routine={routine} runs={listing.history[routine.name] ?? []} typed={typed}
       busy={busy} onType={onType} onChange={onChange} />}
@@ -205,6 +206,12 @@ export function RoutinesPage() {
   const [confirmation, setConfirmation] = useState<Confirmation>({ routine: "", value: "" });
   const [busy, setBusy] = useState("");
   const [message, setMessage] = useState<{ tone: "error" | "info"; text: string } | null>(null);
+  const result = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    // The control that ran is disabled while it works, which drops its focus to the page body.
+    const active = document.activeElement;
+    if (message && (!active || active === document.body)) result.current?.focus();
+  }, [message]);
   if (query.isPending) return <EvidenceState kind="loading" title="Reading routines">Run history is kept on this Mac.</EvidenceState>;
   // A failed re-read keeps the listing already shown; the full-page error is for a first read only.
   if (query.isError && !query.data) return <EvidenceState kind="error" title="Routines could not be read">{query.error.message}</EvidenceState>;
@@ -244,7 +251,7 @@ export function RoutinesPage() {
     next.set(ROUTINE_PARAM, name);
     setSearch(next, { replace: true });
   };
-  return <RoutinesView listing={listing} selected={selected} typed={typed} busy={busy} message={message}
+  return <RoutinesView listing={listing} selected={selected} typed={typed} busy={busy} message={message} resultRef={result}
     refreshError={query.isError ? query.error.message : ""} onRetry={() => { void query.refetch(); }}
     onSelect={select} onRun={(name) => { void run(name); }}
     onType={(value) => setConfirmation({ routine: routine?.name ?? "", value })} onChange={() => { void change(); }} />;

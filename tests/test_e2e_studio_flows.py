@@ -323,6 +323,7 @@ class StudioEndToEndFlows(support.StudioE2E):
                   ".some(label => label.textContent.trim().startsWith('Name'))",
                   "the identity fields did not load")
         self.js("__setLabelValue('Name', 'Casey Example')")
+        self.js("__setLabelValue('Role', 'Runs the demo')")
         self.click("Save and continue")
         self.wait("__has('Each pick previews its operative text')", "preferences did not render")
         self.assertEqual(self.config_path.read_bytes(), live_before, "a draft step changed live")
@@ -538,6 +539,8 @@ class StudioEndToEndFlows(support.StudioE2E):
         self.assertEqual(applied.get("rules", {}).get(SWITCHED_RULE), "off", applied.get("rules"))
 
         self.js("location.hash = '#/harness/hooks?tab=log'")
+        # Changes offers the same button for the applied draft until the route switches.
+        self.wait("%s === 'Safety log'" % _selected_tab("Hooks"), "the Hooks log did not open")
         self.click("Preview rollback", seconds=60)
         self.wait("__has('Preview ready. Nothing has changed.')", "rollback preview failed",
                   seconds=60)

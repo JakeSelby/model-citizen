@@ -77,7 +77,11 @@ def _diagnostics(harness: Any, root: Path, relative: str,
         findings += harness.collisions.findings(root, config)
     notes: List[str] = []
     if (root / "primitives" / "roles").is_dir():
-        findings += harness.changelog_fragments.findings(root, notes)
+        try:
+            # A copy of a draft holds none of its state, so the rule is told it is one.
+            findings += harness.changelog_fragments.findings(root, notes, draft=True)
+        except TypeError:
+            findings += harness.changelog_fragments.findings(root, notes)
         findings += ["projection drift: " + name + "; run `citizen generate`"
                      for name in harness.primitive_catalog.projection_drift(root)]
     result = []

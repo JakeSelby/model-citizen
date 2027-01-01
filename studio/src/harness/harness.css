@@ -1,7 +1,8 @@
 /* The Harness pages' tables: a hairline section, as every Studio section is, never a card; a
    shaded header band, figures right-aligned, and a divider under every item's row group. */
 .harness-panel {
-  overflow: hidden;
+  /* clip, not hidden: a scroll container here would keep the pending footer from sticking. */
+  overflow: clip;
   border-top: var(--studio-border-width) solid var(--studio-border-default);
   border-bottom: var(--studio-border-width) solid var(--studio-border-default);
   background: var(--studio-surface-raised);
@@ -84,6 +85,11 @@
   padding: var(--studio-space-3) var(--studio-space-4);
   border-top: var(--studio-border-width) solid var(--studio-border-default);
   background: var(--studio-surface-subtle);
+}
+/* Unsent edits keep their footer in view under a long table; on a phone it is too tall to pin. */
+@media (min-width: 48em) {
+  html:has(.harness-footer[data-pending]) { scroll-padding-bottom: 10rem; }
+  .harness-footer[data-pending] { position: sticky; z-index: 3; bottom: 0; }
 }
 .harness-footer .draft-picker > .mantine-Text-root,
 .harness-footer .draft-picker .mantine-InputWrapper-description { display: none; }

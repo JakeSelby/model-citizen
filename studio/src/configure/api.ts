@@ -6,8 +6,10 @@ import type { ApplyResult, ApplyReview, RecoverRequest } from "./applyModel";
 export type DraftRead = {
   status: "ready" | "error" | "unavailable";
   message: string;
-  draft: { name?: string; revision?: string };
+  draft: { name?: string; draft_id?: string; revision?: string };
   values: Record<string, unknown>;
+  /** Identity paths still at the example value, by the rule `citizen doctor` reports. */
+  example_identity: string[];
   warnings: string[];
 };
 
@@ -44,7 +46,7 @@ export type SelectionControls = {
 export type DraftSelectionRead = {
   status: "ready" | "unavailable";
   message: string;
-  draft: { name?: string; revision?: string };
+  draft: { name?: string; draft_id?: string; revision?: string };
   controls: SelectionControls;
   current: SelectionSnapshot;
 };
@@ -64,7 +66,7 @@ export type DraftSelectionPreview = {
 
 export type DraftSelectionSave = DraftSelectionPreview & {
   saved: boolean;
-  result: { revision?: string; replayed?: boolean } | null;
+  result: { draft_id?: string; revision?: string; replayed?: boolean } | null;
 };
 
 export type EditableModule = {
@@ -93,7 +95,7 @@ export type ModuleRead = {
   status: "ready" | "unavailable";
   message: string;
   error_code: string;
-  draft: { name?: string; revision?: string };
+  draft: { name?: string; draft_id?: string; revision?: string };
   modules: EditableModule[];
   module: EditableModule | null;
   content: string;

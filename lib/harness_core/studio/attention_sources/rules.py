@@ -14,7 +14,13 @@ from ..surfaces import rules as rule_surface
 NAME = "rules"
 HREF = "/harness/rules"
 
-studio_home.register_read(NAME, lambda _home: rule_surface.load_report())
+
+def _report(_home: Path) -> Mapping[str, Any]:
+    rule_surface.clear_cache()  # Its own short cache may predate the switch this read is for.
+    return rule_surface.load_report()
+
+
+studio_home.register_read(NAME, _report, studio_home.applied_files)
 
 
 def items(document: Mapping[str, Any]) -> List[Dict[str, Any]]:

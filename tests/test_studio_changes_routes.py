@@ -27,6 +27,7 @@ _loader.exec_module(harness)
 
 DRAFTS = "/api/changes/drafts"
 CREATE = "/api/changes/drafts/create"
+DISCARD = "/api/changes/drafts/discard"
 HISTORY = "/api/changes/history"
 APPLY_A, APPLY_B, ROLLBACK_A = "a" * 32, "b" * 32, "c" * 32
 
@@ -98,9 +99,10 @@ class ChangesRouteTests(studio_security.StudioSecurityFixture):
         for path in (DRAFTS, HISTORY):
             status, _headers, document = self.get(path, cookie=False)
             self.assertEqual((status, document), (401, {"error": "unauthorized"}), path)
-        status, _headers, body = self.request("POST", CREATE, {"Content-Type": "application/json"},
-                                              b"{}")
-        self.assertEqual((status, json.loads(body)), (401, {"error": "unauthorized"}))
+        for path in (CREATE, DISCARD):
+            status, _headers, body = self.request("POST", path, {"Content-Type": "application/json"},
+                                                  b"{}")
+            self.assertEqual((status, json.loads(body)), (401, {"error": "unauthorized"}), path)
 
     def test_create_without_the_csrf_token_is_refused(self):
         status, document = self.post(CREATE, {"draft": "never-made", "source": "stances"}, csrf=False)
@@ -112,6 +114,38 @@ class ChangesRouteTests(studio_security.StudioSecurityFixture):
                         {"draft": 3, "source": ""}):
             status, document = self.post(CREATE, payload)
             self.assertEqual((status, document), (400, {"error": "invalid_request"}), payload)
+
+    def test_discard_needs_the_csrf_token_and_a_draft_name(self):
+        status, document = self.post(DISCARD, {"draft": "never-made"}, csrf=False)
+        self.assertEqual((status, document), (403, {"error": "request_refused"}))
+        for payload in ({"draft": "Not A Name"}, {"draft": "--help"}, {"draft": 3}, {},
+                        {"draft": "ok", "extra": 1}):
+            status, document = self.post(DISCARD, payload)
+            self.assertEqual((status, document), (400, {"error": "invalid_request"}), payload)
+
+    def test_discard_refuses_as_the_cli_does_then_removes_the_draft(self):
+        name = draft_support.draft_name("discard-")
+        self.addCleanup(draft_support.discard_draft, self, name, self.env, missing_ok=True)
+        status, created = self.post(CREATE, {"draft": name, "source": ""})
+        self.assertEqual(status, 200, created)
+        stray = Path(created["path"]) / "unsaved-note.txt"
+        stray.write_text("keep me\n", encoding="utf-8")
+        status, refused = self.post(DISCARD, {"draft": name})
+        self.assertEqual((status, refused["error"]), (409, "discard-failed"))
+        self.assertIn("refusing to discard draft with modified, untracked, or ignored files",
+                      refused["reason"])
+        self.assertIn("unsaved-note.txt", refused["reason"])
+        self.assertTrue(stray.exists(), "a refused discard deleted the file it refused over")
+
+        stray.unlink()
+        status, discarded = self.post(DISCARD, {"draft": name})
+        self.assertEqual((status, discarded), (200, {
+            "discarded": name, "draft_id": created["draft_id"], "branch": created["branch"],
+            "kept": []}))
+        self.assertFalse(Path(created["path"]).exists())
+        status, again = self.post(DISCARD, {"draft": name})
+        self.assertEqual((status, again["error"]), (409, "not-found"))
+        self.assertIn(name, again["reason"])
 
     def test_an_unknown_draft_path_is_404(self):
         status, _headers, document = self.get(DRAFTS + "/nonesuch")
@@ -145,7 +179,9 @@ class ChangesRouteTests(studio_security.StudioSecurityFixture):
         self.assertEqual(routes[("GET", DRAFTS)].cli_command, ("citizen", "draft", "list", "--json"))
         self.assertEqual(routes[("GET", HISTORY)].cli_command, ("citizen", "draft", "history", "--json"))
         self.assertEqual(routes[("POST", CREATE)].request_media_type, "application/json")
-        for key in (("GET", DRAFTS), ("GET", HISTORY), ("POST", CREATE)):
+        self.assertEqual(routes[("POST", DISCARD)].cli_command,
+                         ("citizen", "draft", "discard", "{draft}", "--json"))
+        for key in (("GET", DRAFTS), ("GET", HISTORY), ("POST", CREATE), ("POST", DISCARD)):
             self.assertIsNone(routes[key].parity_exemption)
 
 
@@ -279,6 +315,20 @@ class InboxRouteTests(unittest.TestCase):
         self.assertEqual([(item["name"], item["status"]) for item in document["drafts"]],
                          [("unreadable-run", "open")])
 
+    def test_discard_asks_again_while_the_draft_is_busy_then_says_so(self):
+        busy = ({}, "busy", "this draft is being changed")
+        done = ({"discarded": "ok", "draft_id": "1", "branch": "draft/ok", "kept": []}, "", "")
+        with mock.patch.object(server, "_run_draft_cli", side_effect=[busy, done]) as run:
+            status, document = headless.call_route(self.repo, self.state, "POST", DISCARD,
+                                                    {"draft": "ok"})
+        self.assertEqual((status, document, run.call_count), (200, done[0], 2))
+        with mock.patch.object(server, "_run_draft_cli", return_value=busy), \
+                mock.patch.object(server, "DISCARD_BUSY_WAIT", 0):
+            status, document = headless.call_route(self.repo, self.state, "POST", DISCARD,
+                                                    {"draft": "ok"})
+        self.assertEqual((status, document),
+                         (429, {"error": "busy", "reason": "this draft is being changed"}))
+
     def test_an_empty_repository_lists_nothing(self):
         status, document = headless.call_route(self.repo, self.state, "GET", DRAFTS)
         self.assertEqual((status, document), (200, {"schema_version": 1, "drafts": []}))
@@ -326,6 +376,16 @@ class DraftStatusTests(unittest.TestCase):
         self.assertEqual((applied["status"], applied["applied"]["apply_id"]), ("applied", APPLY_B))
         rolled = self.status({"draft_id": "id-one", "revision": "r1"}, journal_rows())
         self.assertEqual((rolled["status"], rolled["rolled_back"]["apply_id"]), ("rolled back", ROLLBACK_A))
+
+    def test_an_applied_draft_is_tested_only_when_a_run_of_its_revision_succeeded(self):
+        draft = {"draft_id": "id-two", "revision": "r2"}
+        record = {"draft_id": "id-two", "revision": "r2"}
+        for records, run, tested in (((), "succeeded", False), ((record,), "failed", False),
+                                     ((dict(record, revision="r1"),), "succeeded", False),
+                                     ((record,), "succeeded", True)):
+            with self.subTest(records=records, run=run):
+                answer = self.status(draft, journal_rows(), records, lambda run_id, run=run: run)
+                self.assertEqual((answer["status"], answer["tested"]), ("applied", tested))
 
     def test_a_rolled_back_rollback_leaves_the_apply_in_effect(self):
         rows = journal_rows() + [

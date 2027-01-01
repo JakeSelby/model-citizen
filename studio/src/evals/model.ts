@@ -24,6 +24,8 @@ export type ObservationalLabel = { label: "observational"; standard_label: "expl
 export type Side = {
   setting: string; period: { start: string; end: string | null }; status: "measured" | "measuring";
   metrics: Record<string, number | string>; measuring_day?: number;
+  /** Set when no session ran in the period, so its zeroes measure nothing. */
+  no_sessions?: true;
 };
 export type MetricChange = { key: string; before: number | string | null; after: number | string | null; delta: number | null };
 export type Boundary = {
@@ -92,6 +94,14 @@ export function changeText(change: MetricChange): string {
   if (change.delta === null) return "–";
   const sign = change.delta > 0 ? "+" : "";
   return /_(share|rate)$/.test(change.key) ? `${sign}${(change.delta * 100).toFixed(1)} pts` : `${sign}${change.delta.toLocaleString("en-US")}`;
+}
+
+/** What a boundary says when a side has no session to compare; empty when both have one. */
+export function emptyPeriodText({ before, after }: Pick<Boundary, "before" | "after">): string {
+  const parts = [];
+  if (before.no_sessions) parts.push("No sessions in the period before.");
+  if (after.no_sessions) parts.push(after.period.end === null ? "No sessions yet since the change." : "No sessions in the period after.");
+  return parts.join(" ");
 }
 
 export function statusTone(status: string): "teal" | "gray" | "orange" {

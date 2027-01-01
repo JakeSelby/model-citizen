@@ -1,10 +1,19 @@
-import { loadDraft, previewDraft, saveDraft } from "../configure/api";
+import { loadDraft, previewDraft, saveDraft, type DraftRead } from "../configure/api";
 import { loadFirstRun, startFirstRun } from "./api";
 import { errorMessage, resumeStep, SetupError, type FirstRunStatus, type StepId } from "./model";
 
 export type IdentityOutcome =
   | { saved: true; revision: string; message: string }
   | { saved: false; revision: string; message: string; errors: Record<string, string> };
+
+/**
+ * What the identity step starts from: a field still at the example value is empty and counts as an
+ * edit, so saving it untouched is checked, and refused where the field is required.
+ */
+export function identityStart(read: Pick<DraftRead, "values" | "example_identity">) {
+  const unset = Object.fromEntries(read.example_identity.map((path) => [path, ""]));
+  return { values: { ...read.values, ...unset } as Record<string, unknown>, changes: unset as Record<string, unknown> };
+}
 
 const BUSY_RETRIES = 3;
 const BUSY_DELAY_MS = 1500;

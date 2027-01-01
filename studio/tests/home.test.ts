@@ -40,6 +40,7 @@ const REPORT: HomeReport = {
     total: 7,
     sources: { context: "ok", drafts: "ok", drift: "ok", hooks: "ok", rules: "ok" },
   },
+  refreshing: [],
 };
 
 function wrap(node: ReturnType<typeof h>, path = "/home", client = new QueryClient()): string {
