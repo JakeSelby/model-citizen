@@ -5,7 +5,7 @@
 # depth check. backlog: any other open item. An open epic is in-progress when any child
 # is done, ready or in progress, and backlog otherwise.
 
-generated: "2026-12-31"
+generated: "2027-01-01"
 project: agent-harness
 project_key: AH
 tracking_system: github-issues
@@ -633,6 +633,7 @@ development_status:
   ah-b218-studio-shows-wrong-data-and-dead-ends-found-by: ready-for-dev
   ah-b219-a-studio-draft-that-edited-a-core-module-is: ready-for-dev
   ah-b220-the-draft-fragment-exemption-misses-the-module: ready-for-dev
+  ah-b221-shell-browser-test-reads-focus-and-colours: ready-for-dev
   ah-c001-refactor-rules-cap-always-loaded-context-at-200: done
   ah-c002-docs-positioning-line-comparison-rows-and: done
   ah-c003-docs-no-prerequisites-no-platform-statement-and: done
