@@ -201,6 +201,10 @@ contract and the 0.16.0 candidate's until a scripted qualification round agrees 
 one; `0.11.1` remains the last release qualified on the Codex CLI for macOS and Linux, so if you
 need a qualified Codex floor, install that tag.
 
+Since 2026-12-31 the native qualification round is suspended as a release requirement, pending a
+reassessment (#1439). Releases gate on the repository's Gate, the hosted checks and the browser
+suites meanwhile, and one made under the suspension is tested but not natively qualified.
+
 <!-- harness:compatibility:start -->
 **Unqualified:** `claude-code-cli-macos`, `claude-code-vscode-macos`, `claude-code-cli-linux`, `claude-code-plugin-marketplace`, `codex-cli-macos`, `codex-vscode-macos`, `codex-desktop-macos`, `codex-cli-linux`.
 

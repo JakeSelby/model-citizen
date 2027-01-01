@@ -23,6 +23,13 @@ Codex projection and the hooks come from `bin/citizen install`, and
 [runtime installation](runtime-installation.md) states the difference. Do not read successful source generation or deterministic tests as native
 client qualification.
 
+Since 2026-12-31 the native qualification round is suspended as a release requirement, pending a
+reassessment ([#1439](https://github.com/JakeSelby/model-citizen/issues/1439)). Releases gate on the
+repository's Gate, the hosted checks and the browser suites meanwhile. A release made under the
+suspension is tested but not natively qualified: its clients read `unqualified` and its limitations
+say why. The procedure below is unchanged, and what a release must carry under the suspension is in
+[releasing](releasing.md#while-the-native-round-is-suspended).
+
 ## What qualified means at each level
 
 Client qualification and capability qualification are separate claims, and this is the default
@@ -208,8 +215,8 @@ preserving the historical evidence file. Unknown cases and result values are rej
 The runner appends each finished case to a durable log as the case completes, so a killed round
 costs the case it was running rather than the round; rebuild the surviving cases into a record
 with `--from-progress`, and link that partial record as the partial record it is.
-The CLI verifies these records and `bin/citizen compatibility --release-check` fails until all
-required clients are qualified. A reviewer must assess the observations; a JSON label alone is
+The CLI verifies these records and, unless the round is suspended,
+`bin/citizen compatibility --release-check` fails until all required clients are qualified. A reviewer must assess the observations; a JSON label alone is
 not empirical evidence.
 
 ### Where each target runs, and what it needs

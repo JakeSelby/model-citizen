@@ -629,6 +629,7 @@ development_status:
   ah-b214-an-orphaned-run-loses-its-capacity-reservation: ready-for-dev
   ah-b215-a-start-error-raised-after-the-run-is-persisted: ready-for-dev
   ah-b216-the-fan-out-cap-counts-a-subagent-that-handed: ready-for-dev
+  ah-b217-a-resumed-budgeted-acceptance-run-counts-an: ready-for-dev
   ah-c001-refactor-rules-cap-always-loaded-context-at-200: done
   ah-c002-docs-positioning-line-comparison-rows-and: done
   ah-c003-docs-no-prerequisites-no-platform-statement-and: done
@@ -713,6 +714,7 @@ development_status:
   ah-c123-run-the-gate-s-test-files-in-parallel-with-a: ready-for-dev
   ah-c124-ship-the-session-context-reset-off-by-default: ready-for-dev
   ah-c125-chore-release-release-v0-16-0: ready-for-dev
+  ah-c126-suspend-the-native-qualification-round-as-a: ready-for-dev
   ah-d001-docs-bmad-decide-the-builder-routing-follow-up: done
   ah-d003-decide-whether-the-credential-probe-names-the: done
   ah-d004-decide-whether-repeated-agent-pairs-get-an: done

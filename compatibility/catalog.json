@@ -61,6 +61,13 @@
       }
     }
   },
+  "native_round_suspension": {
+    "schema_version": 1,
+    "since": "2026-12-31",
+    "issue": 1439,
+    "last_qualified_release": "0.15.0",
+    "reason": "The maintainer suspended the native qualification round, for every release, until the qualification flow has been reassessed."
+  },
   "clients": [
     {
       "id": "claude-code-cli-macos",
