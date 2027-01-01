@@ -112,14 +112,16 @@ def compatibility_evidence(repo: Path, reader: Optional[Callable[[Path], Dict[st
     """The catalog's clients and the records each links, as `compatibility.catalog` validated
     them. A catalog the reader refuses is `unavailable` with its reason, never a partial read.
     `qualification_source` is `drifted` when the runtime source has changed since the released
-    qualification, as `citizen compatibility` warns."""
+    qualification, as `citizen compatibility` warns, and None for a version that has none because
+    it relies on the native round suspension."""
     from harness_core import compatibility
     read = reader or compatibility.catalog
     root = Path(repo)
     try:
         data = read(root)
         drift = bool(compatibility.source_drift(root, data)) if reader is None else False
-        source = "drifted" if drift else "current"
+        source = (None if compatibility.under_suspension(data) else
+                  "drifted" if drift else "current")
     except (OSError, ValueError, KeyError) as exc:
         return {"schema_version": SCHEMA_VERSION, "state": "unavailable", "reason": str(exc),
                 "harness_version": None, "qualification_source": None, "required_cases": [],

@@ -200,6 +200,10 @@ them. The Codex CLI is outside the 0.15.0 contract until a scripted qualificatio
 with a hand-driven one; `0.11.1` remains the last release qualified on the Codex CLI for macOS and
 Linux, so if you need a qualified Codex floor, install that tag.
 
+Since 2026-12-31 the native qualification round is suspended as a release requirement, pending a
+reassessment (#1439). Releases gate on the repository's Gate, the hosted checks and the browser
+suites meanwhile, and one made under the suspension is tested but not natively qualified.
+
 <!-- harness:compatibility:start -->
 **Qualified:** `claude-code-cli-macos`, `claude-code-cli-linux`.
 
