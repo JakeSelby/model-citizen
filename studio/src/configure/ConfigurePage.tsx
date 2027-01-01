@@ -129,8 +129,11 @@ function Field({ field, value, error, disabled, onChange }: FieldProps) {
 type ConfigureProps = {
   /** The draft open on Changes, which the editor loads; "" closes the one it holds. */
   selected?: string;
-  /** Another draft was loaded by name here, for Changes to open. */
-  onLoaded?: (name: string) => void;
+  /**
+   * Another draft was loaded by name here, for Changes to open. `claim` is called just before it
+   * does, and is false once a different draft has been asked for since.
+   */
+  onLoaded?: (name: string, claim: () => boolean) => void;
   /** A checkpoint was saved into the loaded draft. */
   onSaved?: (name: string, revision: string) => void;
 };
@@ -152,6 +155,8 @@ export function ConfigurePage({ selected = "", onLoaded, onSaved }: ConfigurePro
   const draftLoadGeneration = useRef(0);
   // The draft last asked for, so the selection it leads to does not load it twice.
   const requested = useRef("");
+  // The selection this editor's own load is about to make, which asks for nothing new.
+  const claimed = useRef("");
   const [retryAvailable, setRetryAvailable] = useState(false);
   const [retryNonce, setRetryNonce] = useState(0);
   const [status, setStatus] = useState<"idle" | "loading" | "ready" | "unavailable" | "error">("loading");
@@ -271,7 +276,12 @@ export function ConfigurePage({ selected = "", onLoaded, onSaved }: ConfigurePro
 
   async function loadNamed() {
     const name = draft.trim();
-    if (await openDraft(name) && name !== selected) onLoaded?.(name);
+    if (!await openDraft(name) || name === selected) return;
+    onLoaded?.(name, () => {
+      if (requested.current !== name) return false;
+      claimed.current = name;
+      return true;
+    });
   }
 
   // Stable, since ModuleEditor reads its module again when this changes. Each editor drops a save
@@ -285,7 +295,10 @@ export function ConfigurePage({ selected = "", onLoaded, onSaved }: ConfigurePro
   }, []);
 
   useEffect(() => {
-    if (!schema || selected === requested.current) return;
+    if (!schema) return;
+    const own = selected !== "" && selected === claimed.current;
+    claimed.current = "";
+    if (own || selected === requested.current) return;
     setDraft(selected);
     if (selected) {
       void openDraft(selected);

@@ -209,9 +209,9 @@ export function ChangesPage() {
     changed();
   }
 
-  async function editorLoaded(name: string) {
+  async function editorLoaded(name: string, claim: () => boolean) {
     if (!drafts.drafts.some((draft) => draft.name === name)) await drafts.refresh();
-    select(name);
+    if (claim()) select(name);
   }
 
   function editorSaved(name: string, revision: string) {
@@ -275,7 +275,7 @@ export function ChangesPage() {
       </section>
 
       <section aria-labelledby="configure-embedded-title" id="drafts">
-        <ConfigurePage onLoaded={(name) => void editorLoaded(name)}
+        <ConfigurePage onLoaded={(name, claim) => void editorLoaded(name, claim)}
           onSaved={editorSaved} selected={current?.name ?? ""} />
       </section>
     </Stack>
