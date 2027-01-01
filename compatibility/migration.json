@@ -8,7 +8,8 @@
     "If you installed the Claude Code plugin, run `citizen upgrade --dry-run`, inspect it, then `citizen upgrade`; the marketplace and plugin manifests now report v0.16.1.",
     "Your configuration keeps working unchanged. The Studio needs no setup: start it with `citizen studio` when you want it and stop it with `citizen studio stop`; see docs/studio.md. Its scheduled routines are off until you install one with `citizen studio routine install NAME`, on macOS only.",
     "To have the context reset by itself, set `context_reset_at` in a cost variant of your own and run `citizen sync`, which then writes Claude Code's auto-compaction settings and keeps any value you set yourself; see docs/preferences.md. Leave it unset to keep the v0.15.0 handoff at the same token counts.",
-    "If you already run a checkout of the v0.16.0 tag, this upgrade changes only the version number in the runtime source; the same dry run, sync and doctor steps apply.",
+    "Expect a new `worktree-guard` hook, on by default in every git repository: a Claude Code session's first edit in a repository's primary checkout warns, and every later edit there in that session is denied. Linked worktrees are never affected, so work in one: `citizen worktree create` makes it. To opt out everywhere, run `citizen config set hooks.worktree-guard off`; to opt out one repository, or keep some of its paths editable, add the block described under \"Worktree guard\" in docs/runtime-controls.md to its agent instructions.",
+    "If you already run a checkout of the v0.16.0 tag, the change to plan for is that `worktree-guard` hook, which v0.16.0 does not have; the same dry run, sync and doctor steps apply.",
     "If you work on this repository, commit before you run its Gate: the test step is now `python3 scripts/run_tests.py --clone`, which tests a clone of `HEAD` and refuses to start while tracked files differ from it."
   ],
   "recovery": [

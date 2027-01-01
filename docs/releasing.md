@@ -108,7 +108,10 @@ untouched; do not move or replace either tag.
    overwriting other contributors' history. Preserve personal configuration and the live checkout.
 4. Set `VERSION`, `compatibility/catalog.json`, `compatibility/migration.json` and the `version`
    in `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json` and
-   `.codex-plugin/plugin.json` to the same release. Record exact migration actions and recovery
+   `.codex-plugin/plugin.json` to the same release, and the version in `studio/package.json` and at
+   the top of `studio/package-lock.json`, which the Studio shows. That changes the bundle, so rebuild
+   and commit `studio/dist/` under the Node and npm pins the
+   [`studio` workflow](../.github/workflows/studio-bundle-repro.yml) checks it with. Record exact migration actions and recovery
    even when the only action is reviewing a dry run. Regenerate projections and release notes.
    Fold the changelog into the version section: with
    `python3 scripts/release_notes.py --changelog <version>`, which assembles the `changelog.d/`
