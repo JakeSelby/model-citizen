@@ -76,6 +76,9 @@ commands and the rollback are in `docs/releasing.md`; this list exists so none i
 
 1. **Source and evidence** — every fix merged; native qualification and lifecycle records for the
    frozen commit in `compatibility/evidence/`, the catalog `qualified` with digests and limitations.
+   While `native_round_suspension` is set in `compatibility/catalog.json` no native round runs: the
+   required clients stay `unqualified` and the entry carries the suspension limitation, as
+   `docs/releasing.md` describes.
 2. **Release metadata** — catalog `released` and pinned, the changelog's Unreleased entries folded
    into the version section, status prose in `README.md`, `docs/compatibility.md` and
    `docs/releasing.md`.

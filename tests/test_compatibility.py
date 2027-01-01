@@ -20,16 +20,25 @@ class CompatibilityTests(unittest.TestCase):
         # admits it only once a scripted round agrees with a hand-driven one (#700), and no such
         # round has run. codex-cli-linux ships as a stated limitation for the same reason.
         self.assertEqual(required, ["claude-code-cli-macos", "claude-code-cli-linux"])
-        # Released: exactly the required clients are qualified. Candidate: none is yet.
+        # Released: exactly the required clients are qualified. Candidate, or a version released
+        # while the native round is suspended: none is.
         qualified = [row["id"] for row in data["clients"] if row["status"] == "qualified"]
-        self.assertEqual(qualified, required if data.get("release_state") == "released" else [])
+        suspended = compatibility.under_suspension(data)
+        self.assertEqual(qualified, required if data.get("release_state") == "released"
+                         and not suspended else [])
         self.assertTrue(all(row["status"] in compatibility.STATES for row in data["clients"]))
         # The expectation follows the catalog's state so it survives a release without an edit.
         # Released: changed runtime source must block publication and nothing else, leaving the
-        # released evidence intact. Candidate: exactly the required clients still unqualified.
+        # released evidence intact. Candidate: exactly the required clients still unqualified, or
+        # under the suspension nothing but a disclosure it does not carry yet.
         if data.get("release_state") == "released":
             drift = ["current runtime source differs from the released qualification source"]
             expected = drift if compatibility.source_drift(REPO, data) else []
+        elif suspended:
+            limitation = compatibility.suspension_limitation(data)
+            expected = [] if limitation in data["limitations"] else [
+                "a version that relies on the native round suspension must carry the limitation: "
+                + limitation]
         else:
             expected = [row["id"] + " is unqualified" for row in data["clients"]
                         if row.get("required_for_release") and row["status"] != "qualified"]

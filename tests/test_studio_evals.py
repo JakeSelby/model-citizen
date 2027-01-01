@@ -100,9 +100,15 @@ class CompatibilityTests(unittest.TestCase):
             answer = evals.compatibility_evidence(REPO)
         reader.assert_called_once_with(REPO)
         self.assertEqual(answer["state"], "ready")
-        self.assertIn(answer["qualification_source"], ("current", "drifted"))
         qualified = [c for c in answer["clients"] if c["status"] == "qualified"]
-        self.assertTrue(qualified)
+        data = compatibility.catalog(REPO)
+        # A candidate, or a release made while the native round is suspended, qualifies no client.
+        expected = data["release_state"] == "released" and not compatibility.under_suspension(data)
+        self.assertEqual(bool(qualified), expected)
+        if compatibility.under_suspension(data):
+            self.assertIsNone(answer["qualification_source"])
+        else:
+            self.assertIn(answer["qualification_source"], ("current", "drifted"))
         self.assertTrue(all(r["path"].startswith("compatibility/evidence/")
                             for c in qualified for r in c["records"]))
 
