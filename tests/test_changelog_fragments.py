@@ -280,6 +280,16 @@ class LintRuleTests(unittest.TestCase):
         hits = changelog.findings(plain)
         self.assertEqual(len(hits), 1)
         self.assertIn("adds no fragment", hits[0])
+        # A copy of the draft, which the Studio's editor lints, holds none of the draft's state:
+        # the rule cannot tell by itself, so the caller says so.
+        copy = Path(self.tmp.name + "-drafts") / "copy"
+        git(self.root, "clone", "-q", "--no-hardlinks", str(worktree), str(copy))
+        git(copy, "update-ref", "refs/remotes/origin/main",
+            git_out(self.root, "rev-parse", "origin/main"))
+        self.assertFalse(changelog.is_studio_draft(copy))
+        self.assertIn("adds no fragment", changelog.findings(copy)[0])
+        self.assertEqual(changelog.findings(copy, draft=True), [])
+        self.assertEqual(len(changelog.findings(worktree, draft=False)), 1)
         # Only the fragment requirement is lifted: a misnamed fragment in a draft is still refused.
         write(worktree, "notes.md", "Not a fragment name.")
         hits = changelog.findings(worktree)
