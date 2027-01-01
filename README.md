@@ -194,7 +194,7 @@ trust if prompted. [Start with the full guide](docs/getting-started.md).
 
 **Release status:** `0.16.1` is a release candidate for the first published release of its line.
 `0.16.0` was tagged on 2027-01-01 and never published, because the release workflow failed on its
-own runner setup (#1459); `0.16.1` carries the same runtime source plus the version number. The
+own runner setup (#1459); `0.16.1` carries 0.16.0's runtime source plus the worktree-guard hook (#1405). The
 native qualification round is suspended as a release requirement (#1439), so `0.16.1` will be
 released tested but not natively qualified on the two required Claude Code CLI targets, macOS and
 Linux, listed below. `0.15.0` is the current stable release and the last natively qualified release;

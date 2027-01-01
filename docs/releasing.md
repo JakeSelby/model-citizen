@@ -274,7 +274,7 @@ again.
 ## Release status
 
 v0.16.0 was tagged on 2027-01-01 and never published, because the release workflow failed on its own
-runner setup (#1459). 0.16.1 carries the same runtime source plus the version number and is the
+runner setup (#1459). 0.16.1 carries 0.16.0's runtime source plus the worktree-guard hook (#1405) and is the
 candidate for the first published release of the line. It is to be released under the suspension
 above: no native round runs for it, and Claude Code CLI on macOS and Linux read unqualified. 0.15.0,
 the current stable release and the last natively qualified release, qualifies those two targets from complete scripted records; #741's independent

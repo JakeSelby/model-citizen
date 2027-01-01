@@ -11,8 +11,8 @@ and **unsupported** means a combination explicitly outside the integration contr
 
 Claude Code and Codex are this release's integration targets. The v0.16.1 candidate is
 for the first published release of its line: v0.16.0 was tagged on 2027-01-01 and never published,
-because the release workflow failed on its own runner setup (#1459), and v0.16.1 carries the same
-runtime source plus the version number. It is to be released under the native round's suspension
+because the release workflow failed on its own runner setup (#1459), and v0.16.1 carries 0.16.0's
+runtime source plus the worktree-guard hook (#1405). It is to be released under the native round's suspension
 (#1439), tested by the Gate, the hosted checks and the browser suites and not natively qualified,
 so neither Claude Code CLI target reads qualified for it. The v0.15.0 stable floor, the last natively qualified release, qualifies those
 two targets from complete scripted records. The first-live hand comparisons tracked by #741 were explicitly deferred,
