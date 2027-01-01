@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "harness_version": "0.15.0",
+  "harness_version": "0.16.0",
   "chars_per_token": 4.0,
   "scopes": {
     "always_loaded": "claude/CLAUDE.md, claude/rules/, claude/output-styles/ and the stance variant config.example.json selects, for the default selection",
@@ -11,23 +11,23 @@
   },
   "always_loaded": {
     "files": 21,
-    "lines": 267,
-    "chars": 18571,
-    "est_tokens": 4643
+    "lines": 268,
+    "chars": 18622,
+    "est_tokens": 4656
   },
   "listings": {
-    "files": 33,
-    "lines": 33,
-    "chars": 8313,
-    "est_tokens": 2078
+    "files": 34,
+    "lines": 34,
+    "chars": 8689,
+    "est_tokens": 2172
   },
   "total": {
-    "files": 54,
-    "lines": 300,
-    "chars": 26884,
-    "est_tokens": 6721
+    "files": 55,
+    "lines": 302,
+    "chars": 27311,
+    "est_tokens": 6828
   },
-  "worst_case_est_tokens": 7204,
+  "worst_case_est_tokens": 7311,
   "largest": [
     {
       "path": "claude/output-styles/scannable.md",
@@ -57,40 +57,40 @@
   ],
   "usd": {
     "claude-fable-5": {
-      "session_start": 0.084013,
-      "later_turn": 0.006721
+      "session_start": 0.08535,
+      "later_turn": 0.006828
     },
     "claude-fable-5-1": {
-      "session_start": 0.084013,
-      "later_turn": 0.00168
+      "session_start": 0.08535,
+      "later_turn": 0.001707
     },
     "claude-haiku-4-5": {
-      "session_start": 0.008401,
-      "later_turn": 0.000672
+      "session_start": 0.008535,
+      "later_turn": 0.000683
     },
     "claude-opus-4-6": {
-      "session_start": 0.042006,
-      "later_turn": 0.003361
+      "session_start": 0.042675,
+      "later_turn": 0.003414
     },
     "claude-opus-4-8": {
-      "session_start": 0.042006,
-      "later_turn": 0.003361
+      "session_start": 0.042675,
+      "later_turn": 0.003414
     },
     "claude-opus-5": {
-      "session_start": 0.042006,
-      "later_turn": 0.003361
+      "session_start": 0.042675,
+      "later_turn": 0.003414
     },
     "claude-opus-5-5": {
-      "session_start": 0.033605,
-      "later_turn": 0.001344
+      "session_start": 0.03414,
+      "later_turn": 0.001366
     },
     "claude-sonnet-5": {
-      "session_start": 0.016803,
-      "later_turn": 0.001344
+      "session_start": 0.01707,
+      "later_turn": 0.001366
     },
     "claude-sonnet-5-5": {
-      "session_start": 0.016803,
-      "later_turn": 0.000672
+      "session_start": 0.01707,
+      "later_turn": 0.000683
     }
   },
   "files": {
@@ -741,44 +741,44 @@
     },
     "claude/stances/cost/balanced.md": {
       "group": "always_loaded",
-      "chars": 593,
-      "est_tokens": 148,
+      "chars": 644,
+      "est_tokens": 161,
       "usd": {
         "claude-fable-5": {
-          "session_start": 0.001853,
-          "later_turn": 0.000148
+          "session_start": 0.002012,
+          "later_turn": 0.000161
         },
         "claude-fable-5-1": {
-          "session_start": 0.001853,
-          "later_turn": 3.7e-05
+          "session_start": 0.002012,
+          "later_turn": 4e-05
         },
         "claude-haiku-4-5": {
-          "session_start": 0.000185,
-          "later_turn": 1.5e-05
+          "session_start": 0.000201,
+          "later_turn": 1.6e-05
         },
         "claude-opus-4-6": {
-          "session_start": 0.000927,
-          "later_turn": 7.4e-05
+          "session_start": 0.001006,
+          "later_turn": 8.1e-05
         },
         "claude-opus-4-8": {
-          "session_start": 0.000927,
-          "later_turn": 7.4e-05
+          "session_start": 0.001006,
+          "later_turn": 8.1e-05
         },
         "claude-opus-5": {
-          "session_start": 0.000927,
-          "later_turn": 7.4e-05
+          "session_start": 0.001006,
+          "later_turn": 8.1e-05
         },
         "claude-opus-5-5": {
-          "session_start": 0.000741,
-          "later_turn": 3e-05
+          "session_start": 0.000805,
+          "later_turn": 3.2e-05
         },
         "claude-sonnet-5": {
-          "session_start": 0.000371,
-          "later_turn": 3e-05
+          "session_start": 0.000403,
+          "later_turn": 3.2e-05
         },
         "claude-sonnet-5-5": {
-          "session_start": 0.000371,
-          "later_turn": 1.5e-05
+          "session_start": 0.000403,
+          "later_turn": 1.6e-05
         }
       }
     },
@@ -1940,6 +1940,49 @@
         "claude-sonnet-5-5": {
           "session_start": 0.000196,
           "later_turn": 8e-06
+        }
+      }
+    },
+    "claude/skills/studio-loop/SKILL.md": {
+      "group": "listings",
+      "chars": 376,
+      "est_tokens": 94,
+      "usd": {
+        "claude-fable-5": {
+          "session_start": 0.001175,
+          "later_turn": 9.4e-05
+        },
+        "claude-fable-5-1": {
+          "session_start": 0.001175,
+          "later_turn": 2.3e-05
+        },
+        "claude-haiku-4-5": {
+          "session_start": 0.000117,
+          "later_turn": 9e-06
+        },
+        "claude-opus-4-6": {
+          "session_start": 0.000588,
+          "later_turn": 4.7e-05
+        },
+        "claude-opus-4-8": {
+          "session_start": 0.000588,
+          "later_turn": 4.7e-05
+        },
+        "claude-opus-5": {
+          "session_start": 0.000588,
+          "later_turn": 4.7e-05
+        },
+        "claude-opus-5-5": {
+          "session_start": 0.00047,
+          "later_turn": 1.9e-05
+        },
+        "claude-sonnet-5": {
+          "session_start": 0.000235,
+          "later_turn": 1.9e-05
+        },
+        "claude-sonnet-5-5": {
+          "session_start": 0.000235,
+          "later_turn": 9e-06
         }
       }
     },

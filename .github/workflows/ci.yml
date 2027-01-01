@@ -50,11 +50,49 @@ jobs:
       - name: Detector precision and recall over both labelled corpora
         run: python3 scripts/detector_corpus.py --floor 0.9
 
+  # The suite is dealt across several runners, each running one level share of the test files
+  # (`scripts/run_tests.py --slice`), so a push hears back in minutes. `test` below is the one
+  # check a ruleset names: it passes only when every share did.
+  test-slices:
+    name: test (${{ matrix.slice }} of 5)
+    # Pinned, not `ubuntu-latest`: setup-python has no 3.9 build for Ubuntu 26.04, so the floor
+    # interpreter in `test` fails to install there. Move these jobs together, and only to an
+    # image that still has a 3.9 build, or once the floor itself is raised.
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        slice: [1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      # The pinned image's own Python is 3.12. The suite runs on the newest stable release
+      # instead, so it keeps its run on a current Python beside the 3.9 floor.
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.x"
+      # A Studio run target syncs inside a network namespace held through a user namespace
+      # (`unshare --map-current-user --net`), and the suite starts real targets. Ubuntu 24.04
+      # confines unprivileged user namespaces with AppArmor; lift that on this throwaway runner,
+      # as the studio-e2e workflow does and as a developer's Linux host allows.
+      - name: Allow unprivileged user namespaces
+        run: |
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          unshare --map-current-user --net -- true
+      - name: Unit tests, share ${{ matrix.slice }} of 5
+        env:
+          STUDIO_NETNS: "1"
+        run: python3 scripts/run_tests.py --slice ${{ matrix.slice }}/5
+
   test:
     name: test
-    # Pinned, not `ubuntu-latest`: setup-python has no 3.9 build for Ubuntu 26.04, so the floor
-    # interpreter below fails to install there. Move this and `test-py39` together, and only to
-    # an image that still has a 3.9 build, or once the floor itself is raised.
+    needs: test-slices
+    # Runs whatever the shares did: a job skipped because one it needs failed would read as a
+    # pass to a ruleset, so the last step fails this one by hand instead.
+    if: ${{ always() }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -72,13 +110,9 @@ jobs:
         env:
           FLOOR_PYTHON: ${{ steps.floor.outputs.python-path }}
         run: '"$FLOOR_PYTHON" -m unittest tests.test_python_floor -v'
-      # The pinned image's own Python is 3.12. The rest of the job runs on the newest stable
-      # release instead, so the suite keeps its run on a current Python beside the 3.9 floor.
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.x"
-      - name: Unit tests
-        run: python3 -m unittest discover -s tests -v
       - name: Static context figure has not grown unexplained
         run: python3 scripts/cost_bench.py static --check
       - name: Audit BMad issue mapping
@@ -88,11 +122,19 @@ jobs:
           mkdir -p ~/.config/agent-harness
           cp config.example.json ~/.config/agent-harness/config.json
           python3 bin/harness sync --dry-run
+      - name: Every share of the suite passed
+        env:
+          SHARES: ${{ needs.test-slices.result }}
+        run: test "$SHARES" = success
 
-  test-py39:
-    name: test-py39
+  test-py39-slices:
+    name: test-py39 (${{ matrix.slice }} of 7)
     # Pinned for the same reason as `test`: no Python 3.9 build exists for Ubuntu 26.04.
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        slice: [1, 2, 3, 4, 5, 6, 7]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -100,9 +142,31 @@ jobs:
       # The suite under the 3.9 floor, beside `test` rather than inside it, so a 3.9-only failure
       # reads as a floor break. `test` already fails on 3.9-incompatible syntax through
       # tests/test_python_floor.py; this job adds the stdlib and runtime behaviour a parse cannot
-      # see. Whether it blocks a merge is the branch ruleset's call, not this file's.
+      # see. Whether it blocks a merge is the branch ruleset's call, not this file's. It takes
+      # more shares than `test` because the suite runs about half as long again under 3.9.
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.9"
-      - name: Unit tests under Python 3.9
-        run: python -m unittest discover -s tests -v
+      # A Studio run target syncs inside a network namespace held through a user namespace
+      # (`unshare --map-current-user --net`), and the suite starts real targets. Ubuntu 24.04
+      # confines unprivileged user namespaces with AppArmor; lift that on this throwaway runner,
+      # as the studio-e2e workflow does and as a developer's Linux host allows.
+      - name: Allow unprivileged user namespaces
+        run: |
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          unshare --map-current-user --net -- true
+      - name: Unit tests under Python 3.9, share ${{ matrix.slice }} of 7
+        run: python scripts/run_tests.py --slice ${{ matrix.slice }}/7
+
+  test-py39:
+    name: test-py39
+    needs: test-py39-slices
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Every share of the suite passed under Python 3.9
+        env:
+          SHARES: ${{ needs.test-py39-slices.result }}
+        run: test "$SHARES" = success

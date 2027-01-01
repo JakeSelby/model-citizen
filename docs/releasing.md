@@ -2,7 +2,8 @@
 
 A release is a verified source tag and the GitHub release published from it. A successful build is
 not native qualification. `scripts/release_preflight.py` refuses publication until every required
-client in the compatibility catalog carries native evidence. Every release follows the
+client in the compatibility catalog carries native evidence, a requirement that is
+[suspended for now](#while-the-native-round-is-suspended). Every release follows the
 [compatibility policy](compatibility-policy.md); generated notes link it and state the migration
 review or exact versioned migration action. The reference site at
 [model-citizen.dev](https://model-citizen.dev) follows releases from its own
@@ -21,6 +22,27 @@ patch. Added or changed user-visible behaviour is a minor. A major is decided by
 change. What the release must carry before it can be tagged is the next section.
 
 ## Source and qualification
+
+### While the native round is suspended
+
+Since 2026-12-31 the native qualification round is suspended as a release requirement, pending a
+reassessment ([#1439](https://github.com/JakeSelby/model-citizen/issues/1439)). Run no round for any
+release meanwhile. Releases gate on the repository's Gate, the hosted checks and the browser suites,
+and one made under the suspension is tested but not natively qualified.
+
+The switch is `native_round_suspension` in `compatibility/catalog.json`. While it is set, step 1
+below is skipped and the release check and the preflight do not ask for native evidence. A released
+catalog must then mark every client that is not `planned` or `unsupported` as `unqualified`, with no
+client `qualified`, and carry the exact limitation the validator prints, which names the suspension
+and the last natively qualified release; the release notes repeat it. Clear each required client's
+`evidence` array to `[]` for the new version: the links to the earlier release's records do not carry
+over. Leave that release's own entry, which its tag keeps, and the files under
+`compatibility/evidence/` untouched. Nothing else is lifted: the
+catalog still pins the frozen commit as `qualification_source_commit`, the Studio records and
+lifecycle runs of step 4 are still owed at that commit, and runtime source changed after it still
+blocks. A release made this way has no native evidence, so no later patch can carry any forward from it.
+
+Removing the field restores the requirement in full.
 
 ### Carrying native evidence through a presentation-only patch
 
@@ -117,6 +139,29 @@ untouched; do not move or replace either tag.
    verifies the immutable v0.9.0 archive pin, and covers clean install, repeated sync, upgrade,
    rollback, conflicts and uninstall. Store its JSON output with the candidate evidence. This is a
    filesystem/configuration lifecycle check; it does not qualify a native client.
+
+   Qualify Studio on macOS and Linux at the frozen source commit, after the freeze and never
+   before it. Both release records come from the `studio-qualification` workflow run on the commit
+   being frozen: commit the record its macOS job prints as
+   `compatibility/evidence/studio-macos-<version>.json` and the one its Linux job prints as
+   `compatibility/evidence/studio-linux-<version>.json`. Each job runs
+   `python3 scripts/studio_lifecycle_acceptance.py` and must pass every lifecycle, security and
+   browser-flow case. The macOS job installs Google's current stable Chrome over the runner image's,
+   so only its record carries `browser.image_version` (the image's own Chrome) and
+   `browser.installer_sha256`; the Linux job uses the image's Chrome. The qualification round's
+   smoke tier runs the same command on the operator's host and stops the round before any paid
+   target when it fails; that host run is a gate, not a release record. Release preflight also
+   rebuilds `studio/` from the exact lockfile and refuses any path, size or digest that differs
+   from `studio/dist/`.
+
+   Preflight reads `studio-<platform>-<VERSION>.json` and refuses a record whose `candidate_commit`
+   is not the catalog's frozen qualification source, so a record from any other commit is never
+   committed. Each job also checks the frozen commit's `stable_major` against the Chrome it is
+   about to drive, and queries no release channel: when that Chrome's major is past the pin, the job
+   fails with "Studio Chrome pin is behind". On macOS that Chrome is Google's current stable; on
+   Linux it is the runner image's, which can trail stable by a major without failing the check.
+   When the pin is behind, no valid record can name that frozen commit: update the platform's
+   `stable_major` in `compatibility/studio.json`, freeze the new commit as the candidate, and qualify it again.
 
 5. Tag the verified commit with the matching immutable `v<version>` tag and push that tag.
    The release workflow repeats qualification and source gates before publishing. Never move an
@@ -228,11 +273,12 @@ again.
 
 ## Release status
 
-The 0.15.0 release qualifies Claude Code CLI on macOS and Linux from complete scripted
-records; #741's independent hand comparisons were explicitly deferred to v0.16.0 and remain a catalog limitation until its
-round records them. Codex CLI is not in its
+The 0.16.0 release was made under the suspension above: no native round ran for it, and
+Claude Code CLI on macOS and Linux read unqualified with the stated limitation. 0.15.0, the last
+natively qualified release, qualifies those two targets from complete scripted records; #741's independent
+hand comparisons were explicitly deferred, now to v0.17.0, and remain a catalog limitation. Codex CLI is not in its
 contract: it is admitted once a scripted qualification round agrees with a hand-driven one, so
 0.11.1 remains the last release qualifying it. The VS Code surfaces and Codex Desktop are unqualified previews. The architecture-viewer
 integration is also a preview for a separately installed implementation, with no bundled viewer
 or distribution-clearance claim. The release is identified by the exact commit carrying the
-immutable `v0.15.0` tag. Never bypass the release preflight.
+immutable `v0.16.0` tag. Never bypass the release preflight.

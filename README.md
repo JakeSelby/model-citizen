@@ -44,7 +44,7 @@ Sync keeps a journal of what it changed and refuses to overwrite what it does no
 - [Same policy on both](docs/runtime-controls.md): A Claude Code spawn and a Codex spawn resolve to the same delegation policy.
 - [Declared integrations](docs/bmad.md): A planning framework declares itself in one descriptor. bin/citizen integration check|apply installs its overrides, and the spawn hook confines its review layers.
 - [Honest compatibility](docs/compatibility.md): The catalog says which clients are qualified and where the gaps are: two runtimes today, and the headline does not claim more.
-- [Worktrees and workspaces](docs/workspaces.md): Each agent works in its own worktree and claims the paths it writes. Your .code-workspace files decide which repositories a session sees, instructions included.
+- [Drafts, worktrees and workspaces](docs/workspaces.md): Drafts isolate harness changes and private configuration; agent worktrees claim their paths, and workspaces decide which repositories a session sees.
 
 ### See and steer what your agents spend
 
@@ -92,6 +92,17 @@ Reasonable developers disagree about testing, autonomy and how much to delegate.
 - [See one switch end to end](docs/stance-demo.md): The demo flips delegation and shows what changes in both runtimes.
 - [Autonomy stances](primitives/stances/autonomy): Execute, confirm-writes or ask. The choice sets which shell-command grade stops and asks; it is enforced, not advised.
 - [Judgment stays local by default](docs/runtime-controls.md): An external judgment provider is off at every decision point until you turn it on, sends only the fields you list, and one file switches every call off.
+
+### A Studio for editing and measuring the harness
+
+A local browser view over the same commands the CLI runs. Edits stay in a draft until you apply them, and every run keeps the native result files as its record.
+
+- [Pages by the question they answer](docs/studio.md): `citizen studio` opens a loopback-only view: Home, Sessions, seven Harness pages with efficacy per setting, Routines, Changes, Evals and Baseline.
+- [Experiments down to one test](docs/studio.md): Run a suite or one test against the installed version, a release, a branch or a draft, each in its own profile, with history, reruns and flaky marks.
+- [Hand-edit in a draft](lib/harness_core/studio/module_editing.py): Edit a rule, skill or stance in a draft with live lint, context budget and runtime projection, then save an explicit checkpoint.
+- [Templates and forks](lib/harness_core/studio/module_authoring.py): Add your own module from a template, or fork a core one into your root; the draft switches the original off and shows its upstream diff.
+- [Live replay against two targets](lib/harness_core/studio/replay.py): Run the replay benchmark against two explicit targets, each built into its own profile, under one spend cap, with a per-task table per arm.
+- [Plugin eval import](lib/harness_core/studio/plugin_evals.py): Imports `claude plugin eval` results into the run history, with a link to the HTML report.
 
 ### On the way
 
@@ -181,18 +192,24 @@ trust if prompted. [Start with the full guide](docs/getting-started.md).
 
 ## Release status
 
-**Release status:** `0.15.0` is the current stable release. Its shared engine, adapters,
-configuration and hook decisions are qualified from complete scripted records on the two required
-Claude Code CLI targets, macOS and Linux, listed below. The independent hand comparisons tracked by
-#741 were explicitly deferred to v0.16.0 and remain a stated limitation until its round records
-them. The Codex CLI is outside the 0.15.0 contract until a scripted qualification round agrees
-with a hand-driven one; `0.11.1` remains the last release qualified on the Codex CLI for macOS and
-Linux, so if you need a qualified Codex floor, install that tag.
+**Release status:** `0.16.0` is the current stable release. The native qualification round is
+suspended as a release requirement (#1439), so `0.16.0` is tested but not natively qualified on the
+two required Claude Code CLI targets, macOS and Linux, listed below: it passed the repository's
+Gate, the hosted checks and the browser suites, and no native round ran for it. `0.15.0` is the
+last natively qualified release; its shared engine, adapters, configuration and hook decisions are
+qualified from complete scripted records on those same two targets, so if you need a natively
+qualified Claude Code floor, install that tag. The independent hand comparisons tracked by #741 were
+explicitly deferred, now to v0.17.0, and remain a stated limitation. The Codex CLI is outside the 0.15.0
+contract and 0.16.0's until a scripted qualification round agrees with a hand-driven
+one; `0.11.1` remains the last release qualified on the Codex CLI for macOS and Linux, so if you
+need a qualified Codex floor, install that tag.
+
+Since 2026-12-31 the native qualification round is suspended as a release requirement, pending a
+reassessment (#1439). Releases gate on the repository's Gate, the hosted checks and the browser
+suites meanwhile, and one made under the suspension is tested but not natively qualified.
 
 <!-- harness:compatibility:start -->
-**Qualified:** `claude-code-cli-macos`, `claude-code-cli-linux`.
-
-**Unqualified:** `claude-code-vscode-macos`, `claude-code-plugin-marketplace`, `codex-cli-macos`, `codex-vscode-macos`, `codex-desktop-macos`, `codex-cli-linux`.
+**Unqualified:** `claude-code-cli-macos`, `claude-code-vscode-macos`, `claude-code-cli-linux`, `claude-code-plugin-marketplace`, `codex-cli-macos`, `codex-vscode-macos`, `codex-desktop-macos`, `codex-cli-linux`.
 
 **Planned:** `cursor`, `grok`.
 
@@ -324,6 +341,8 @@ and the [sync model](docs/sync-model.md).
 ## Go deeper
 
 - [Compatibility catalog and qualification contract](docs/compatibility.md)
+- [The Studio](docs/studio.md): drafts, apply and rollback, runs, comparisons and reports in a
+  local browser view
 - [How shared primitives and adapters work](docs/how-it-works.md)
 - [All preferences and stance rationale](docs/preferences.md)
 - [Author a custom stance, skill, role or workflow](docs/primitive-authoring.md)

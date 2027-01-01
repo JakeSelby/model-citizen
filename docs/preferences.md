@@ -180,6 +180,13 @@ So each variant names two thresholds and the curve:
 - **`context_cost_curve`: 1.3× from 160,000, 1.7× from 200,000, 3.3× from 400,000**, the
   multiples the feed names, each that band's per-call cost over the floor's.
 
+No shipped variant resets a session's context by itself. **`context_reset_at` is the opt-in**: set
+it to a size from 80,000 to 980,000 in a cost variant of your own, such as
+`"switches": {"context_reset_at": 400000}` in one that extends `balanced`, and run `citizen sync`.
+Sync then writes Claude Code's auto-compaction settings so that the context resets at about that
+size. The hand-off point becomes nine tenths of the reset point unless a lower one is set, and the
+block asks for the task store and progress to be saved instead of for a fresh session.
+
 `max` names neither threshold and `off` blocks nothing. Change either threshold per variant in its
 sidecar; [usage.md](usage.md#usage-feed) describes the line, the block and their adherence rows.
 

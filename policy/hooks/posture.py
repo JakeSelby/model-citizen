@@ -1095,7 +1095,14 @@ def table_for(stances=None, config=None, strict=True, root=None):
     switches = resolved.get("switches", {})
     effective = handoff_at({"switches": switches})
     explicit = switches.get("session_handoff_at")
-    if isinstance(explicit, int) and explicit != effective:
+
+    def named_by(key):
+        return next((i for i, layer in enumerate(layers) if key in layer.get("switches", {})), None)
+
+    # A variant that opts into a reset below the hand-off point it inherits gets the derived one
+    # without a warning; one that itself names a hand-off at or past an inherited reset is told.
+    if isinstance(explicit, int) and explicit != effective \
+            and named_by("session_handoff_at") < named_by("context_reset_at"):
         # Each sidecar passed alone, but the chain put the hand-off at or past the reset.
         warnings.append("cost variant '" + variant + "': session_handoff_at " + str(explicit) +
                         " is not below context_reset_at " + str(context_reset_at(

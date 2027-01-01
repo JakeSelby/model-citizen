@@ -20,17 +20,24 @@ the same commit, a round skips every case the log already holds a verdict for, p
 and reruns only the unverified and the unfinished.
 """
 import argparse
+import contextlib
+import fcntl
+import functools
 import hashlib
 import importlib.util
 import json
+import math
 import os
 import platform
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
 import time
+import uuid
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -68,6 +75,7 @@ SECRET_SHAPES = (
 )
 REDACTED = "<redacted>"
 NOT_AUTOMATED = "not automated yet"
+SPEND_RESULT_SCHEMA = 1
 
 # A client surface the runner can drive. `home_var` is the environment variable that moves the
 # client's whole configuration home, which is what makes a disposable home possible at all;
@@ -98,6 +106,250 @@ class Unverified(Exception):
     """The runner could not observe the behaviour the case is about."""
 
 
+class SpendAccountingError(ValueError):
+    """A usage-spending run cannot prove or bound what its native turns spent."""
+
+
+def money(value, name):
+    try:
+        amount = Decimal(str(value))
+    except (InvalidOperation, TypeError, ValueError) as error:
+        raise SpendAccountingError(name + " must be a finite positive dollar amount") from error
+    if not amount.is_finite() or amount <= 0:
+        raise SpendAccountingError(name + " must be a finite positive dollar amount")
+    return amount
+
+
+class SpendCapReached(SpendAccountingError):
+    """The set's cap is spent: every charge so far is known and no further turn may start."""
+
+
+class ResumeRefused(SpendAccountingError):
+    """A budgeted resume its progress log rules out, before anything launched."""
+
+
+def unbounded(case):
+    return ResumeRefused(
+        "the progress log holds an attempt at %s of unknown cost with no recorded limit, so what "
+        "it spent cannot be bounded; start a new progress log" % case)
+
+
+def logged_limit(line, case):
+    """The spend limit a logged row's or turn's client ran under."""
+    try:
+        return money(line.get("max_budget_usd"), "a logged limit")
+    except SpendAccountingError as error:
+        raise unbounded(case) from error
+
+
+def dollars(value):
+    return format(Decimal(str(value)).normalize(), "f")
+
+
+def reported_spend(value):
+    """Whether `value` is an amount a client could have reported, rather than an unknown."""
+    return (not isinstance(value, bool) and isinstance(value, (int, float))
+            and math.isfinite(value) and value >= 0)
+
+
+class SpendBudget:
+    """Bound native Claude turns and account case spend without treating unknown as zero."""
+
+    def __init__(self, maximum, cap):
+        self.maximum = money(maximum, "--max-budget-usd")
+        self.cap = money(cap, "--spend-cap")
+        if self.maximum > self.cap:
+            raise SpendAccountingError("--max-budget-usd cannot exceed --spend-cap")
+        self.total = Decimal("0")
+        self.incurred = Decimal("0")
+        self.assumed = Decimal("0")  # the part of `total` restored at the cap, not reported
+        self.case_start = Decimal("0")
+        self.case_unread = Decimal("0")  # limits of this case's launched turns not yet read
+        self.turn = Decimal("0")  # the limit of the turn now running
+        self.log_turn = None  # records a turn and its limit durably before its client launches
+        self.error = ""  # why the spend is unknown, so no result can be published
+        self.halted = ""  # why no further turn may launch, whether or not the spend is known
+        self.cases = {}
+
+    def begin_case(self):
+        self.case_start = self.total
+        self.case_unread = Decimal("0")
+        self.turn = Decimal("0")
+
+    def turn_limit(self):
+        if self.error or self.halted:  # A case that swallowed the error must not launch again.
+            raise SpendAccountingError(self.error or self.halted)
+        remaining = self.cap - self.total
+        if remaining <= 0:
+            raise SpendCapReached("spend cap reached before the next native turn")
+        return min(self.maximum, remaining)
+
+    def start_turn(self, limit):
+        self.turn = limit
+        self.case_unread += limit
+
+    def settle_turn(self):
+        """The running turn's cost is known, or its client never started."""
+        self.case_unread -= self.turn
+        self.turn = Decimal("0")
+
+    def add(self, value):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) \
+                or not math.isfinite(value) or value < 0:
+            self.error = "the native client returned missing or malformed spend accounting"
+            raise SpendAccountingError(self.error)
+        self.total += Decimal(str(value))
+        self.incurred += Decimal(str(value))
+        self.settle_turn()
+
+    def unknown(self, reason):
+        self.error = reason
+        raise SpendAccountingError(reason)
+
+    def halt(self, reason):
+        """Stop the set with its spend still known, unless a launched turn left it unread."""
+        self.halted = self.halted or reason
+
+    def case_spend(self):
+        return float(self.total - self.case_start)
+
+    def measure(self, item):
+        """Record the case's spend, charging each launched turn whose spend was never read the
+        limit it ran under. The row then carries `spend_basis: "cap"`, as a cap-charged Studio run
+        does, and `spend_reported_usd` keeps the part its other turns did report."""
+        reported = self.total - self.case_start
+        item["spend_usd"] = float(reported + self.case_unread)
+        if self.case_unread:
+            item["spend_basis"] = "cap"
+            item["spend_reported_usd"] = float(reported)
+            item["observation"] += ("; spend assumed at the %s USD cap because no spend result "
+                                    "was readable" % dollars(self.case_unread))
+        return item
+
+    def capped(self):
+        return self.total >= self.cap
+
+    def finish_case(self, case, item):
+        amount = item.get("spend_usd")
+        if not reported_spend(amount) or item.get("spend_basis") is not None:
+            self.error = "the native case finished without trustworthy spend accounting"
+            return
+        self.cases[case] = {"id": case, "status": "completed",
+                            "spend_usd": round(float(amount), 6)}
+
+    def reuse_case(self, case, item):
+        self.restore_attempt(item)
+        # The prior process already reported this spend to the usage ledger. It still constrains
+        # this set's remaining cap, while this process reports zero incremental spend for reuse.
+        self.cases[case] = {"id": case, "status": "completed", "spend_usd": 0.0}
+
+    def restore_attempt(self, item):
+        """Charge a logged row against this set's cap only: the prior process already reported
+        it. A row with no readable spend is charged the limit it recorded for each session it
+        launched, and one that recorded none refuses the resume, since nothing bounds it."""
+        amount = item.get("spend_usd")
+        if reported_spend(amount):
+            self.total += Decimal(str(amount))
+            if item.get("spend_basis") == "cap":
+                known = item.get("spend_reported_usd")
+                self.assumed += (Decimal(str(amount))
+                                 - Decimal(str(known if reported_spend(known) else 0)))
+            return
+        sessions = item.get("sessions")
+        if sessions is None and "spend_usd" not in item and "spend_status" not in item:
+            return  # A case with no driver launches nothing and says nothing of sessions.
+        if isinstance(sessions, bool) or not isinstance(sessions, int) or sessions < 0:
+            raise unbounded(item["case"])
+        if sessions:
+            self.restore_turns([logged_limit(item, item["case"])] * sessions)
+
+    def restore_turns(self, limits):
+        """Charge turns that launched and left no spend result the limit each one ran under."""
+        self.total += sum(limits, Decimal("0"))
+        self.assumed += sum(limits, Decimal("0"))
+
+    def check_resume(self):
+        """Refuse a resume that rests on assumed spend and cannot cover one more full run."""
+        remaining = max(Decimal("0"), self.cap - self.total)
+        if self.assumed and remaining < self.maximum:
+            raise ResumeRefused(
+                "resume needs %s USD for one more run and %s USD of the %s USD spend cap is left; "
+                "%s USD of earlier spend is assumed at the cap because no spend result was "
+                "readable; raise --spend-cap to resume"
+                % tuple(dollars(value) for value in
+                        (self.maximum, remaining, self.cap, self.assumed)))
+
+    def result(self, run_id, names, studio_case=None):
+        if self.error:
+            raise SpendAccountingError(self.error)
+        stopped = any(name not in self.cases for name in names)
+        if studio_case is None:
+            rows = [self.cases.get(name, {"id": name, "status": "not_run",
+                                          "spend_usd": 0.0}) for name in names]
+        else:
+            rows = [{"id": studio_case, "status": "completed",
+                     "spend_usd": round(float(self.incurred), 6)}]
+        accounted = round(sum(row["spend_usd"] for row in rows), 6)
+        return {"schema_version": SPEND_RESULT_SCHEMA, "run_id": run_id,
+                "spend_usd": accounted, "cases": rows,
+                "stop_reason": ("runner_failure" if self.halted else
+                                "spend_cap" if stopped and self.capped() else None)}
+
+
+def secure_directory(path, studio_owned=False):
+    directory = Path(path)
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if not studio_owned:
+        if not directory.is_dir():
+            raise SpendAccountingError("native evidence directory is unavailable")
+        return directory
+    try:
+        info = directory.lstat()
+    except OSError as error:
+        raise SpendAccountingError("native evidence directory is unavailable") from error
+    if (stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode)
+            or stat.S_IMODE(info.st_mode) & 0o022
+            or (hasattr(os, "getuid") and info.st_uid != os.getuid())):
+        raise SpendAccountingError(
+            "Studio native evidence directory must be owned and not group/world writable")
+    return directory
+
+
+def write_private_text(path, text, studio_owned=True):
+    target = Path(path)
+    secure_directory(target.parent, studio_owned=studio_owned)
+    if target.exists() or target.is_symlink():
+        try:
+            info = target.lstat()
+        except OSError as error:
+            raise SpendAccountingError("native evidence file is unsafe") from error
+        if (stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode)
+                or (studio_owned and stat.S_IMODE(info.st_mode) != 0o600)
+                or (hasattr(os, "getuid") and info.st_uid != os.getuid())):
+            raise SpendAccountingError(
+                "native evidence file must be an owned regular file"
+                + (" with mode 0600" if studio_owned else ""))
+    temporary = target.with_name("." + target.name + "." + str(os.getpid()) + ".tmp")
+    descriptor = os.open(str(temporary), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                         0o600)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            stream.write(text)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(str(temporary), str(target))
+    finally:
+        try:
+            temporary.unlink()
+        except FileNotFoundError:
+            pass
+
+
+def write_spend_result(path, value):
+    """Atomically publish the bounded result consumed by Studio's spend guard."""
+    write_private_text(path, json.dumps(value, sort_keys=True) + "\n", studio_owned=True)
+
+
 def catalog():
     return json.loads((ROOT / "compatibility" / "catalog.json").read_text())
 
@@ -120,10 +372,24 @@ def redact(text, extra=(), secrets=()):
     return " ".join(text.split())
 
 
-def run(args, **kwargs):
-    kwargs.setdefault("capture_output", True)
-    kwargs.setdefault("text", True)
-    return subprocess.run([str(item) for item in args], check=False, **kwargs)
+def run(args, on_start=None, **kwargs):
+    """`subprocess.run`, capturing text. `on_start` is called once the process exists, so a caller
+    can tell a failed spawn from a failure after it."""
+    args = [str(item) for item in args]
+    if on_start is None:
+        kwargs.setdefault("capture_output", True)
+        kwargs.setdefault("text", True)
+        return subprocess.run(args, check=False, **kwargs)
+    timeout = kwargs.pop("timeout", None)
+    with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                          **kwargs) as process:
+        on_start()
+        try:
+            stdout, stderr = process.communicate(timeout=timeout)
+        except BaseException:
+            process.kill()
+            raise
+    return subprocess.CompletedProcess(args, process.returncode, stdout, stderr)
 
 
 def git(*args):
@@ -185,6 +451,9 @@ class Home:
         self.primitives = self.root / "primitives"
         self.launched = 0
         self.last_code = 0
+        self.spend_budget = None
+        self.spend_report = []
+        self.spend_price_as_of = []
         self.keychain_error = None
         try:
             keychain(self.root)
@@ -248,23 +517,59 @@ class Home:
     def session(self, prompt, tools=("Agent",), resume=None, timeout=TURN_TIMEOUT):
         """One short headless turn of the real client, in this home. Returns its JSON result."""
         args = [self.command, "-p", prompt, "--model", self.model, "--output-format", "json"]
+        budget = getattr(self, "spend_budget", None)
+        started, options = [], {}
+        if budget is not None:
+            limit = budget.turn_limit()
+            args += ["--max-budget-usd", format(limit, "f")]
+            options["on_start"] = lambda: started.append(True)
         if tools:
             args += ["--allowedTools", ",".join(tools)]
         if resume:
             args += ["--resume", resume]
         if self.keychain_error:
             raise Unverified(self.keychain_error)
+        if budget is not None:
+            if budget.log_turn is not None:
+                try:
+                    budget.log_turn(limit)
+                except OSError as error:
+                    budget.halt("a native turn could not be logged, so it was not launched: %s"
+                                % error)
+                    raise SpendAccountingError(budget.halted) from error
+            budget.start_turn(limit)
         self.launched += 1
         try:
             result = run(args, cwd=str(self.project), env=self.env(),
-                         stdin=subprocess.DEVNULL, timeout=timeout)
+                         stdin=subprocess.DEVNULL, timeout=timeout, **options)
+        except OSError:
+            if budget is not None and not started:  # No client ran, so nothing was spent.
+                self.launched -= 1
+                budget.settle_turn()
+            raise
         except subprocess.TimeoutExpired:
+            if budget is not None:
+                budget.unknown(
+                    "the native client timed out before spend accounting was available")
             raise Unverified("the client did not finish one turn within %ss" % timeout)
         try:
             data = json.loads(result.stdout)
         except ValueError:
+            if budget is not None:
+                budget.unknown(
+                    "the native client returned no readable spend accounting")
             raise Unverified("the client returned no JSON result: "
                              + redact(result.stdout[-200:] + result.stderr[-200:]))
+        if not isinstance(data, dict):
+            if budget is not None:
+                budget.unknown("the native client returned malformed spend accounting")
+            raise Unverified("the client returned an invalid JSON result")
+        amount = data.get("total_cost_usd")
+        if budget is not None:
+            budget.add(amount)
+        if isinstance(amount, (int, float)) and not isinstance(amount, bool) \
+                and math.isfinite(amount) and amount >= 0:
+            getattr(self, "spend_report", []).append(float(amount))
         if data.get("is_error"):
             raise Unverified("the client could not run the turn: " + redact(data.get("result")))
         return data
@@ -343,6 +648,45 @@ def codex_events(text):
     return events
 
 
+def _hook_module(name):
+    path = ROOT / "policy" / "hooks" / (name + ".py")
+    spec = importlib.util.spec_from_file_location("native_" + name.replace("-", "_"), path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def codex_token_totals(events):
+    """The last complete cumulative token snapshot in a Codex event stream."""
+    found = None
+    for event in events:
+        scopes = [event]
+        for key in ("msg", "payload", "item", "info"):
+            if isinstance(event.get(key), dict):
+                scopes.append(event[key])
+        for scope in list(scopes):
+            if isinstance(scope.get("info"), dict):
+                scopes.append(scope["info"])
+        for scope in scopes:
+            value = scope.get("total_token_usage") if isinstance(scope, dict) else None
+            if isinstance(value, dict):
+                found = value
+    return found
+
+
+def codex_spend(events, model):
+    """Priced Codex exec usage with its source date, or None when it is unpriceable."""
+    totals = codex_token_totals(events)
+    if not totals:
+        return None
+    usage = _hook_module("usage-log")
+    pricing = _hook_module("pricing")
+    row = {"kind": "session", "runtime": "codex", "model": model}
+    usage.codex_totals(row, totals)
+    amount, as_of = pricing.priced([row], pricing.load_prices({}))[0]
+    return None if amount is None else {"amount_usd": amount, "price_as_of": as_of}
+
+
 def codex_answer(events):
     """The last thing the model said in a `codex exec --json` run, or ``""``.
 
@@ -417,6 +761,9 @@ class CodexHome(Home):
         return login_secrets(login)
 
     def session(self, prompt, tools=("Agent",), resume=None, timeout=TURN_TIMEOUT):
+        if getattr(self, "spend_budget", None) is not None:
+            raise SpendAccountingError(
+                "Codex native acceptance has no in-flight dollar cap; launch refused")
         args = [self.command, "exec", "--json", "--skip-git-repo-check",
                 "--cd", str(self.project), "-m", self.model]
         if resume:
@@ -435,6 +782,10 @@ class CodexHome(Home):
         if result.returncode:
             raise Unverified("the client exited %s on a turn that wrote %s event(s): %s"
                              % (result.returncode, len(events), redact(result.stderr[-200:])))
+        spend = codex_spend(events, self.model)
+        if spend is not None:
+            getattr(self, "spend_report", []).append(float(spend["amount_usd"]))
+            getattr(self, "spend_price_as_of", []).append(spend["price_as_of"])
         return {"result": codex_answer(events), "session_id": self.thread_id(events),
                 "permission_denials": codex_denials(events), "events": events}
 
@@ -1959,7 +2310,14 @@ def worker_result(record):
         return ""
 
 
+# Cases whose `harness role run` workers launch the client outside this runner's turn cap.
+UNCAPPED_WORKER_CASES = ("role-confinement", "spawn-confinement")
+
+
 def role_run(home, name, brief, *extra, **kwargs):
+    if isinstance(getattr(home, "spend_budget", None), SpendBudget):
+        raise SpendAccountingError(
+            "an isolated worker has no in-flight dollar cap; budgeted launch refused")
     # `harness role run` requires `--runtime`, and the worker runs on the client under test.
     return home.harness("role", "run", name, "--runtime", home.runtime,
                         "--workspace", str(home.project), "--prompt-file", str(brief),
@@ -3338,7 +3696,7 @@ def unobserved_note(client, confirmed):
     return UNOBSERVED_HOME % (spec["home_var"], spec["runtime"], spec["runtime"])
 
 
-def probe(client, name, model, keep, confirmed=(), login=None):
+def probe(client, name, model, keep, confirmed=(), login=None, budget=None):
     """Run one case and return its result, observation and the home it used.
 
     A surface whose configuration home this runner has never been run against cannot turn an
@@ -3351,6 +3709,13 @@ def probe(client, name, model, keep, confirmed=(), login=None):
     started = time.time()
     spec = CLIENTS[client]
     home = HOMES[spec["runtime"]](spec, name, model, keep=keep)
+    home.spend_budget = budget
+    if not hasattr(home, "spend_report"):
+        home.spend_report = []
+    if not hasattr(home, "spend_price_as_of"):
+        home.spend_price_as_of = []
+    if budget is not None:
+        budget.begin_case()
     caveat = unobserved_note(client, confirmed)
     secrets = []
 
@@ -3360,24 +3725,44 @@ def probe(client, name, model, keep, confirmed=(), login=None):
         fresh = [] if login is None else (login_secrets(Path(login) / "auth.json")
                                           + login_secrets(home.client_dir / "auth.json"))
         return redact(text, [home.root], secrets + fresh)
+
+    def measured(item):
+        if budget is not None:
+            budget.measure(item)
+        elif home.launched and len(home.spend_report) == home.launched:
+            item["spend_usd"] = round(sum(home.spend_report), 6)
+            dates = [value for value in home.spend_price_as_of if value]
+            if dates:
+                item["price_as_of"] = max(dates)
+        elif home.launched:
+            item["spend_status"] = "unknown"
+        return item
     try:
         if login is not None:
             secrets = home.use_login(login)
         observation = CASES[name][0](home)
-        return {"case": name, "result": "unverified" if caveat else "passed",
-                "observation": scrub(observed([observation], caveat) if caveat else observation),
-                "seconds": round(time.time() - started, 1), "sessions": home.launched}
+        return measured({"case": name, "result": "unverified" if caveat else "passed",
+                         "observation": scrub(observed([observation], caveat)
+                                              if caveat else observation),
+                         "seconds": round(time.time() - started, 1),
+                         "sessions": home.launched})
     except AssertionError as error:
         # On an unconfirmed surface the reading itself is in question, so an assertion that did
         # not hold is not yet a defect in the harness: it is `unverified` with what was read.
-        return {"case": name, "result": "unverified" if caveat else "failed",
-                "observation": scrub(observed([str(error)], caveat) if caveat else error),
-                "seconds": round(time.time() - started, 1), "sessions": home.launched}
+        return measured({"case": name, "result": "unverified" if caveat else "failed",
+                         "observation": scrub(observed([str(error)], caveat)
+                                              if caveat else error),
+                         "seconds": round(time.time() - started, 1),
+                         "sessions": home.launched})
     except Exception as error:  # An unobserved case is unverified, never a pass.
         reason = "%s: %s" % (type(error).__name__, error) if not isinstance(error, Unverified) else str(error)
-        return {"case": name, "result": "unverified",
-                "observation": scrub(reason),
+        item = {"case": name, "result": "unverified", "observation": scrub(reason),
                 "seconds": round(time.time() - started, 1), "sessions": home.launched}
+        # A cap stop is known spend; any other accounting error ends the set.
+        if (budget is not None and isinstance(error, SpendAccountingError)
+                and not isinstance(error, SpendCapReached)):
+            budget.halt(str(error))
+        return measured(item)
     finally:
         home.discard()
 
@@ -3390,39 +3775,98 @@ def progress_path(client, out):
     """Where finished cases are appended, outside the checkout a clean run requires."""
     if out:
         return Path(str(out) + ".partial.jsonl")
-    return Path(tempfile.gettempdir()) / ("harness-native-%s-%s.partial.jsonl" % (client, VERSION))
+    owner = str(os.getuid()) if hasattr(os, "getuid") else "current-user"
+    return (Path(tempfile.gettempdir()) / ("harness-native-" + owner)
+            / ("%s-%s.partial.jsonl" % (client, VERSION)))
 
 
-def append_case(path, header, item):
+def reserve_progress(path, studio_owned=False):
+    """Own one progress identity for the whole run and refuse unsafe evidence paths."""
+    if path is None:
+        return None
+    target = Path(path)
+    secure_directory(target.parent, studio_owned=studio_owned)
+    try:
+        descriptor = os.open(str(target), os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW,
+                             0o600)
+    except OSError as error:
+        raise SpendAccountingError("native progress file is unavailable or already unsafe") from error
+    try:
+        info = os.fstat(descriptor)
+        if (not stat.S_ISREG(info.st_mode)
+                or (studio_owned and stat.S_IMODE(info.st_mode) != 0o600)
+                or (hasattr(os, "getuid") and info.st_uid != os.getuid())):
+            raise SpendAccountingError(
+                "native progress file must be an owned regular file"
+                + (" with mode 0600" if studio_owned else ""))
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise SpendAccountingError(
+                "native progress identity is already owned by another run") from error
+        return descriptor
+    except Exception:
+        os.close(descriptor)
+        raise
+
+
+def append_line(descriptor, value):
+    """Append one whole line to the progress log durably, or raise `OSError`.
+
+    The line starts on its own even after a torn one, which would make it unreadable too. What a
+    failed append wrote is taken back.
+    """
+    if descriptor is None:
+        return
+    size = os.fstat(descriptor).st_size
+    line = (json.dumps(value, sort_keys=True) + "\n").encode()
+    if size and os.pread(descriptor, 1, size - 1) != b"\n":
+        line = b"\n" + line
+    try:
+        while line:
+            written = os.write(descriptor, line)
+            if written <= 0:
+                raise OSError("the progress log accepted no bytes")
+            line = line[written:]
+        os.fsync(descriptor)
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.ftruncate(descriptor, size)
+        raise
+
+
+def append_case(descriptor, header, item):
     """Record one finished case durably, before the next case is started.
 
     A killed round then costs the case it was running rather than the whole round: the lines
     already on disk rebuild a partial record, which the evidence schema accepts because it unions
     cases across records and blocks any linked failure regardless.
     """
-    if path is None:
-        return
-    Path(path).parent.mkdir(parents=True, exist_ok=True)
-    with open(str(path), "a") as handle:
-        handle.write(json.dumps(dict(header, **item), sort_keys=True) + "\n")
-        handle.flush()
-        os.fsync(handle.fileno())
+    append_line(descriptor, dict(header, **item))
 
 
-def append_routing(path, header):
+def append_routing(descriptor, header, turns_logged=False):
     """Declare the round's class routing before the first case runs.
 
     A line with no case is not a result and `progress_lines` ignores it; what it does is put the
     executing and assessing classes on disk before anything they could bias has run, so a round
     killed in its first case still says who ran it.
+
+    `turns_logged` marks a budgeted round, which logs each turn before launching it. Without the
+    mark, a killed case may have spent money that nothing in the log shows.
     """
-    if path is None:
-        return
-    Path(path).parent.mkdir(parents=True, exist_ok=True)
-    with open(str(path), "a") as handle:
-        handle.write(json.dumps(dict(header, declared="tier_routing"), sort_keys=True) + "\n")
-        handle.flush()
-        os.fsync(handle.fileno())
+    mark = {"turns_logged": True} if turns_logged else {}
+    append_line(descriptor, dict(header, declared="tier_routing", **mark))
+
+
+def append_turn(descriptor, header, case, attempt, limit):
+    """Record that a budgeted turn is about to launch, so one a kill interrupts is still charged.
+
+    Like the routing line it names no `case`, so it is never read as a result. An `OSError` means
+    the turn is not durably logged and must not launch.
+    """
+    append_line(descriptor, dict(header, declared="turn", turn_case=case, attempt_id=attempt,
+                                 max_budget_usd=dollars(limit)))
 
 
 def logged_routing(items):
@@ -3454,6 +3898,11 @@ def under_routing(items, tier_routing):
 
 def progress_lines(path, header=None):
     """Every finished case on disk, ignoring a line torn by the kill or from another round."""
+    return [item for item in logged_lines(path, header) if item.get("case")]
+
+
+def logged_lines(path, header=None):
+    """Every readable line on disk, declarations included, under `header` when one is given."""
     items = []
     if path is None or not Path(path).exists():
         return items
@@ -3462,12 +3911,29 @@ def progress_lines(path, header=None):
             item = json.loads(raw)
         except ValueError:
             continue  # A half-written final line is dropped, never guessed at.
-        if not isinstance(item, dict) or not item.get("case"):
+        if not isinstance(item, dict):
             continue
-        if header and any(item.get(key) != header[key] for key in HEADER_KEYS):
-            continue  # Evidence for another commit or client is a different claim.
+        if header and not under_header(item, header):
+            continue
         items.append(item)
     return items
+
+
+def under_header(item, header):
+    """Whether a logged line is evidence for this round: another commit or client is a different
+    claim. Its spend still counts against the log's cap."""
+    return all(item.get(key) == header[key] for key in HEADER_KEYS)
+
+
+def interrupted_turns(lines):
+    """The limit of every logged turn whose attempt never wrote its row.
+
+    A row accounts for its own attempt only. One with no `attempt_id`, such as an unbudgeted
+    run's, accounts for no logged turn.
+    """
+    finished = {item.get("attempt_id") for item in lines if item.get("case")} - {None}
+    return [logged_limit(item, item.get("turn_case")) for item in lines
+            if item.get("declared") == "turn" and item.get("attempt_id") not in finished]
 
 
 SETTLED = ("passed", "failed")
@@ -3486,6 +3952,15 @@ def settled(items):
     for item in items:
         latest[item["case"]] = item.get("result")
     return dict((case, result) for case, result in latest.items() if result in SETTLED)
+
+
+def settled_items(items):
+    """Latest complete evidence rows, including spend needed by a paid resumed set."""
+    latest = {}
+    for item in items:
+        latest[item["case"]] = item
+    return dict((case, item) for case, item in latest.items()
+                if item.get("result") in SETTLED)
 
 
 NO_OBSERVATION = "no observation was recorded for this case"
@@ -3597,7 +4072,7 @@ def plan(client, names, model, confirmed=(), tier_routing=None, login=False):
 
 
 def record(client, names, model, keep, runner=probe, progress=None, confirmed=(),
-           tier_routing=None, login=None):
+           tier_routing=None, login=None, budget=None):
     spec = CLIENTS[client]
     tier_routing = tier_routing or executed_by(routing(client), model)[1]
     if git("status", "--porcelain"):
@@ -3617,26 +4092,66 @@ def record(client, names, model, keep, runner=probe, progress=None, confirmed=()
         # The model passed to the client, so a record can never declare one and run another.
         "model_run": model,
     }
-    append_routing(progress, header)
-    # A verdict is kept only when this round could reach one itself: on a surface it has not
-    # confirmed, `probe` reads every case as unverified, so a pass an earlier round recorded
-    # under --home-confirmed runs again rather than surviving an unconfirmed resume.
-    kept = ({} if unobserved_note(client, confirmed)
-            else settled(progress_lines(progress, header)))
-    results = []
-    for name in names:
-        if name in kept:
-            sys.stderr.write("resume: %s already %s at %s; not rerun\n"
-                             % (name, kept[name], header["source_commit"][:12]))
-            continue
-        # The login is passed only when asked for, so a runner that never takes one still fits.
-        extra = {"login": login} if login is not None else {}
-        item = (runner(client, name, model, keep, confirmed, **extra) if name in CASES
-                else {"case": name, "result": "unverified", "observation": NOT_AUTOMATED})
-        append_case(progress, header, item)
-        results.append(item)
-    return scoped(client, build_record(progress_lines(progress, header)
-                                      or [dict(header, **item) for item in results]))
+    descriptor = reserve_progress(progress, studio_owned=budget is not None)
+    try:
+        append_routing(descriptor, header, turns_logged=budget is not None)
+        # A verdict is kept only when this round could reach one itself: on a surface it has not
+        # confirmed, `probe` reads every case as unverified, so a pass an earlier round recorded
+        # under --home-confirmed runs again rather than surviving an unconfirmed resume.
+        lines = logged_lines(progress)
+        attempts = [item for item in lines if item.get("case") and under_header(item, header)]
+        prior = ({} if unobserved_note(client, confirmed) else settled_items(attempts))
+        kept = {name: item["result"] for name, item in prior.items()}
+        if budget is not None:
+            if any(item.get("declared") == "tier_routing" and item.get("turns_logged") is not True
+                   for item in lines):
+                raise ResumeRefused(
+                    "the progress log was written before turns were logged, or by a run without a "
+                    "spend cap, so its spend cannot be bounded; start a new progress log")
+            for name in names:
+                if name in prior:
+                    budget.reuse_case(name, prior[name])
+            # The cap is the log's: spend outside this selection or header was spent all the same.
+            reused = set(id(prior[name]) for name in names if name in prior)
+            for item in lines:
+                if item.get("case") and id(item) not in reused:
+                    budget.restore_attempt(item)
+            budget.restore_turns(interrupted_turns(lines))
+            if any(name not in kept for name in names):
+                budget.check_resume()
+        results = []
+        for name in names:
+            if name in kept:
+                sys.stderr.write("resume: %s already %s at %s; not rerun\n"
+                                 % (name, kept[name], header["source_commit"][:12]))
+                continue
+            if budget is not None and budget.capped():
+                if not (attempts or results):  # No row to build a record from.
+                    raise ResumeRefused("the spend this log already holds has reached the spend "
+                                        "cap; raise --spend-cap to resume")
+                break
+            # The login is passed only when asked for, so a runner that never takes one still fits.
+            extra = {"login": login} if login is not None else {}
+            if budget is not None:
+                extra["budget"] = budget
+                attempt = uuid.uuid4().hex
+                budget.log_turn = functools.partial(append_turn, descriptor, header, name,
+                                                    attempt)
+            item = (runner(client, name, model, keep, confirmed, **extra) if name in CASES
+                    else {"case": name, "result": "unverified", "observation": NOT_AUTOMATED})
+            if budget is not None:
+                item.update(attempt_id=attempt, max_budget_usd=dollars(budget.maximum))
+            append_case(descriptor, header, item)
+            results.append(item)
+            if budget is not None:
+                budget.finish_case(name, item)
+                if budget.error or budget.halted:
+                    break
+        return scoped(client, build_record(progress_lines(progress, header)
+                                          or [dict(header, **item) for item in results]))
+    finally:
+        if descriptor is not None:
+            os.close(descriptor)
 
 
 def session_login(client, environ=None):
@@ -3681,8 +4196,31 @@ def main(argv=None):
                         help="the capability class of the worker running the cases")
     parser.add_argument("--assessment-class", default=qualification.ASSESSMENT_DEFAULT,
                         help="the capability class of the reader assessing the observations")
+    parser.add_argument("--max-budget-usd",
+                        help="maximum spend allowed for one native client turn")
+    parser.add_argument("--spend-cap",
+                        help="whole-set spend cap; stops before the next case")
     args = parser.parse_args(argv)
     names = selected(args.cases)
+    if bool(args.max_budget_usd) != bool(args.spend_cap):
+        raise SystemExit("--max-budget-usd and --spend-cap are required together")
+    try:
+        budget = (SpendBudget(args.max_budget_usd, args.spend_cap)
+                  if args.max_budget_usd is not None else None)
+    except SpendAccountingError as error:
+        raise SystemExit(str(error))
+    if budget is not None and args.from_progress:
+        raise SystemExit("spend caps cannot be applied while rebuilding from a progress log")
+    if budget is not None and CLIENTS[args.client]["runtime"] == "codex":
+        raise SystemExit("Codex native acceptance has no in-flight dollar cap; launch refused")
+    uncapped = [name for name in names if name in UNCAPPED_WORKER_CASES]
+    if budget is not None and uncapped:
+        raise SystemExit("%s launch isolated workers with no in-flight dollar cap; budgeted "
+                         "launch refused" % ", ".join(uncapped))
+    result_path = os.environ.get("CITIZEN_STUDIO_RESULT")
+    run_id = os.environ.get("CITIZEN_STUDIO_RUN_ID")
+    if budget is not None and (not result_path or not run_id):
+        raise SystemExit("budgeted native acceptance requires the Studio result identity")
     # Rebuilding from the progress log runs no case, so it needs no login to link.
     login = (session_login(args.client) if args.codex_session_login and not args.from_progress
              else None)
@@ -3700,12 +4238,35 @@ def main(argv=None):
         mismatch = host_mismatch(args.client)
         if mismatch:
             raise SystemExit(mismatch)
-        data = record(args.client, names, model, args.keep_home, progress=progress,
-                      confirmed=args.home_confirmed, tier_routing=tier_routing, login=login)
+        try:
+            data = record(args.client, names, model, args.keep_home, progress=progress,
+                          confirmed=args.home_confirmed, tier_routing=tier_routing, login=login,
+                          budget=budget)
+        except SpendAccountingError as error:
+            sys.stderr.write("native acceptance refused: %s\n" % error)
+            if isinstance(error, ResumeRefused):
+                # Nothing launched, so say so: with no result the run would be charged its cap.
+                write_spend_result(
+                    result_path, budget.result(run_id, names, studio_case="native-acceptance"))
+            return 2
     rendered = json.dumps(data, indent=2, sort_keys=True) + "\n"
     if args.out:
-        args.out.write_text(rendered)
+        try:
+            write_private_text(args.out, rendered, studio_owned=budget is not None)
+        except SpendAccountingError as error:
+            sys.stderr.write("native evidence refused: %s\n" % error)
+            return 2
     print(rendered, end="")
+    if budget is not None:
+        try:
+            write_spend_result(
+                result_path, budget.result(run_id, names, studio_case="native-acceptance"))
+        except SpendAccountingError as error:
+            sys.stderr.write("spend accounting refused: %s\n" % error)
+            return 2
+        if budget.halted:
+            sys.stderr.write("native acceptance stopped: %s\n" % budget.halted)
+            return 2
     return 0 if all(value == "passed" for value in data["cases"].values()) else 1
 
 

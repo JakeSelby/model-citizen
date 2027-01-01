@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# test-lane: serial (wall-clock limit)
 """Before the context resets: the PreCompact snapshot, the saving session on the task store, and
 the hook's registration on Claude Code alone.
 

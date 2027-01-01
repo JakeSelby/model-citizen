@@ -4,6 +4,12 @@ How an operator runs `scripts/native_acceptance.py` against a real client. What 
 and what the evidence record must contain, is in [what is supported](compatibility.md); this page
 is only the mechanics of a run.
 
+Since 2026-12-31 the native qualification round is suspended as a release requirement, pending a
+reassessment ([#1439](https://github.com/JakeSelby/model-citizen/issues/1439)), so do not run one for a
+release. Releases gate on the repository's Gate, the hosted checks and the browser suites meanwhile,
+and one made under the suspension is tested but not natively qualified. The mechanics below stay as
+they were; see [releasing](releasing.md#while-the-native-round-is-suspended).
+
 ## Before a run
 
 - The checkout must be clean. Native evidence names a source commit, and the runner refuses a
@@ -232,6 +238,19 @@ commit, client version and routing, so a verdict never skips a case for a differ
 resume without `--home-confirmed` on a surface that needs it keeps no verdict, since it could only
 read `unverified` itself, so every case runs again. To
 retry a failed case at the same commit, give the round a fresh `--progress` log.
+
+A resumed round under a spend cap starts from everything its log says was spent, by any case and
+under any client version or commit: the cap belongs to the log. A turn that left
+no readable spend, because its result was unreadable or the round was killed, counts at the limit
+it was launched with: `--max-budget-usd`, or what was left of the cap when that was less. An
+unreadable result's row says so with `spend_basis: "cap"`. If that leaves less than one more
+`--max-budget-usd` under `--spend-cap`, a resume that still has a case to run is refused and names
+the assumed amount; one whose selected cases all have a verdict returns those verdicts. A resume
+under a cap also needs a new `--progress` log in two cases: the log holds a routing declaration
+without the `turns_logged` mark, as every one from an older version or a run without a cap does, or
+it holds an attempt of unknown cost with no recorded limit, which the refusal names. A log with rows
+but no routing declaration at all still resumes when each row has a readable cost, has a recorded
+limit or launched nothing.
 
 The saving this buys is the issue's estimate, not a measurement: workers ran 0.7×–1.8× their 82K
 output budget, so four targets cost 230K–590K output tokens per round, most of it authoring

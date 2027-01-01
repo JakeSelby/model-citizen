@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# test-lane: serial (CPU share)
 """Unit tests for the tool-output neutralizer hook and its registration.
 
 Fixture strings that carry an address shape are assembled at run time, so this file

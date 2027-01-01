@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# test-lane: serial (wall-clock limit)
 """A synchronous subagent return whose last response is still being written.
 
 Claude Code writes one API response as several records repeating its message id: the early ones

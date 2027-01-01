@@ -2,8 +2,9 @@
 
 One file per change, so branches in flight never edit the same section of `CHANGELOG.md`.
 Changes under the governed source and documentation paths require a new fragment or a waiver.
-Editing `## [Unreleased]` does not satisfy the rule. Release assembly consumes fragments as
-described in [the release procedure](../docs/releasing.md).
+Editing `## [Unreleased]` does not satisfy the rule. A Studio draft is not a branch proposed to
+this repository, so the rule never asks one for a fragment. Release assembly consumes fragments
+as described in [the release procedure](../docs/releasing.md).
 
 - **Name:** `<issue-or-pr>.<kind>.md`, where the number is the delivery issue (or the pull
   request when there is no issue) and the kind is `added`, `changed`, `removed` or `fixed`. Any

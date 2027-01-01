@@ -22,10 +22,12 @@ repository, on their first file read; every other session and tool must read it.
 python3 bin/harness lint
 python3 scripts/bmad_issue_sync.py sprint-status --check
 python3 scripts/bmad_issue_sync.py audit
-python3 -m unittest discover -s tests
+python3 scripts/run_tests.py --clone
 ```
 
-This block is the gate run before every push. The full suite takes longer than a Stop hook may
+This block is the gate run before every push. Its last line runs the suite on a clone of the
+`HEAD` commit, in a temporary folder it removes, and refuses when tracked files differ from
+`HEAD`: commit first. The full suite takes longer than a Stop hook may
 run, so the `stop-gate` hook runs the subset below instead: the lint, the BMad checks and the
 hook suites, in about 80 seconds on an idle machine and two minutes under heavy load.
 
@@ -74,6 +76,9 @@ commands and the rollback are in `docs/releasing.md`; this list exists so none i
 
 1. **Source and evidence** — every fix merged; native qualification and lifecycle records for the
    frozen commit in `compatibility/evidence/`, the catalog `qualified` with digests and limitations.
+   While `native_round_suspension` is set in `compatibility/catalog.json` no native round runs: the
+   required clients stay `unqualified` and the entry carries the suspension limitation, as
+   `docs/releasing.md` describes.
 2. **Release metadata** — catalog `released` and pinned, the changelog's Unreleased entries folded
    into the version section, status prose in `README.md`, `docs/compatibility.md` and
    `docs/releasing.md`.
