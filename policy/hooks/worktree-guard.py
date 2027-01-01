@@ -114,7 +114,8 @@ def judge(event, intents, gate, env=None):
     session = str(event.get("session_id") or "")
     count = intents.hit(session, str(root), COUNTER, env) if session else 1
     answer = intents.answer_for(count, "deny")
-    if answer == "deny" and headless(os.environ if env is None else env):
+    held = headless(os.environ if env is None else env)
+    if answer == "deny" and held:
         answer = "would-deny"
     intents.log(POINT, answer, str(event.get("tool_name")) + " " + rel, session,
                 os.environ.get("HARNESS_RUNTIME", ""), {"path": rel, "checkout": str(root)})
@@ -134,12 +135,13 @@ def judge(event, intents, gate, env=None):
             "hookEventName": "PreToolUse",
             "additionalContext": "worktree-guard warning: " + what + ". This headless run was "
             "already warned about it; the edit was let through."}}
+    later = ("Later edits in this checkout are logged, not denied, in this headless run." if held
+             else "This session's next edit in this checkout is denied.")
     return {"systemMessage": "worktree-guard: " + what + "." + opt_out,
             "hookSpecificOutput": {
                 "hookEventName": "PreToolUse",
-                "additionalContext": "worktree-guard warning: " + what + ". This session's next "
-                "edit in this checkout is denied. Run " + how + " and work in the worktree it "
-                "prints." + opt_out}}
+                "additionalContext": "worktree-guard warning: " + what + ". " + later + " Run "
+                + how + " and work in the worktree it prints." + opt_out}}
 
 
 def main():

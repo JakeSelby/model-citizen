@@ -154,6 +154,23 @@ class HeadlessTests(Base):
         self.assertEqual([r["deterministic_answer"] for r in self.rows()],
                          ["warn", "would-deny", "would-deny"])
 
+    def first_warning(self, session):
+        return self.edit(self.main / "app.py", session=session)["hookSpecificOutput"]["additionalContext"]
+
+    def test_the_first_headless_warning_says_later_edits_are_logged(self):
+        os.environ["CLAUDE_CODE_ENTRYPOINT"] = "sdk-cli"
+        text = self.first_warning("S")
+        self.assertIn("Later edits in this checkout are logged, not denied", text)
+        self.assertNotIn("is denied", text)
+
+    def test_the_first_warning_says_the_next_edit_is_denied_where_it_is(self):
+        interactive = self.first_warning("S")
+        os.environ["CLAUDE_CODE_ENTRYPOINT"] = "sdk-cli"
+        os.environ["HARNESS_WORKTREE_GUARD_HEADLESS"] = "enforce"
+        for text in (interactive, self.first_warning("T")):
+            self.assertIn("This session's next edit in this checkout is denied. Run `citizen", text)
+            self.assertNotIn("logged, not denied", text)
+
     def test_a_test_can_switch_enforcement_on(self):
         os.environ["CLAUDE_CODE_ENTRYPOINT"] = "sdk-cli"
         os.environ["HARNESS_WORKTREE_GUARD_HEADLESS"] = "enforce"
