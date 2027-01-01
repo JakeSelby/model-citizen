@@ -1,0 +1,42 @@
+{
+  "browser": {
+    "family": "chrome",
+    "image_version": "Google Chrome 159.0.8154.59",
+    "installer_sha256": "670a56bce0c974532c5f4e73052cf2bfe966568c0c9b9f6e632434c4ff61feb8",
+    "version": "Google Chrome 159.0.8154.113",
+    "version_policy": "stable-channel"
+  },
+  "candidate_commit": "4e8351e01b972e365593a39dfe218770e57df7be",
+  "cases": [
+    {
+      "name": "loopback-only-bind",
+      "status": "passed"
+    },
+    {
+      "name": "host-refusal",
+      "status": "passed"
+    },
+    {
+      "name": "token-refusal",
+      "status": "passed"
+    },
+    {
+      "name": "authenticated-ui-load",
+      "status": "passed"
+    },
+    {
+      "name": "clean-stop",
+      "status": "passed"
+    },
+    {
+      "name": "chrome-browser-flow",
+      "status": "passed"
+    }
+  ],
+  "environment": {
+    "machine": "arm64",
+    "platform": "darwin",
+    "python": "3.15.3"
+  },
+  "schema_version": 1
+}
