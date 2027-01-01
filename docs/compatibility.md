@@ -9,10 +9,11 @@ A **qualified** entry requires native evidence for its exact runtime, client and
 **Unqualified** means no complete passing evidence, **planned** means no current integration,
 and **unsupported** means a combination explicitly outside the integration contract.
 
-Claude Code and Codex are this release's integration targets. The v0.16.0 candidate awaits
-native qualification on the Claude Code CLI for macOS and Linux; until each carries evidence for
-its source, neither reads qualified. The v0.15.0 stable floor qualifies those two targets from
-complete scripted records. The first-live hand comparisons tracked by #741 were explicitly deferred,
+Claude Code and Codex are this release's integration targets. The v0.16.0 candidate is
+released under the native round's suspension (#1439): it is tested by the Gate, the hosted checks
+and the browser suites and is not natively qualified, so neither Claude Code CLI target reads
+qualified for it. The v0.15.0 stable floor, the last natively qualified release, qualifies those
+two targets from complete scripted records. The first-live hand comparisons tracked by #741 were explicitly deferred,
 now to v0.17.0, and remain a catalog limitation. The Codex CLI is
 outside that contract until a
 scripted qualification round agrees with a hand-driven one, so the v0.11.1 stable floor remains
