@@ -1273,6 +1273,34 @@ class ModuleEditingTests(ModuleEditingCase):
         self.assertIn("<temporary>/studio-module-check-x", saved["error"])
         self.assert_no_internal_path(saved)
 
+    def test_the_lint_of_a_draft_copy_tells_the_fragment_rule_it_is_a_draft(self):
+        # The copy holds none of the draft's state, so the rule would read it as a branch
+        # proposed to the project and refuse the save for lacking a changelog fragment.
+        (self.worktree / "primitives" / "roles").mkdir(parents=True, exist_ok=True)
+        for helper, arguments in ((module_evaluator._diagnostics, ("x.md", {}, {})),
+                                  (module_editing._diagnostics, ("x.md", {}))):
+            calls = []
+
+            def fragments(root, notes, **named):
+                calls.append(named)
+                return []
+
+            harness = SimpleNamespace(
+                lint_tree=lambda _root: [], check_context_cap=lambda _root, _config=None: [],
+                check_cost_sidecars=lambda _root: [], check_stance_constraints=lambda _root: [],
+                check_collisions=lambda _root, _config=None: [],
+                changelog_fragments=SimpleNamespace(findings=fragments),
+                primitive_catalog=SimpleNamespace(projection_drift=lambda _root: []),
+            )
+            self.assertEqual(helper(harness, self.worktree, *arguments), [])
+            self.assertEqual(calls, [{"draft": True}])
+            # A draft made by an older harness has no such argument and is linted as before.
+            older = []
+            harness.changelog_fragments = SimpleNamespace(
+                findings=lambda root, notes: older.append(root) or [])
+            self.assertEqual(helper(harness, self.worktree, *arguments), [])
+            self.assertEqual(older, [self.worktree])
+
     def test_evaluator_diagnostics_are_capped_and_the_cut_is_reported(self):
         many = ["finding %d %s" % (index, "m" * 5000) for index in range(300)]
         harness = SimpleNamespace(
