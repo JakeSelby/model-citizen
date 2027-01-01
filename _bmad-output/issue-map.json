@@ -4,7 +4,7 @@
   "native_type_projection": "labels-only",
   "generated_at": "2026-09-22",
   "next_ids": {
-    "bug": 218,
+    "bug": 219,
     "chore": 127,
     "decision": 16,
     "epic": 30,
@@ -10473,6 +10473,19 @@
       "type": "chore",
       "native_type": "Task",
       "artifact_path": "_bmad-output/implementation-artifacts/AH-C126.md",
+      "parent_bmad_id": null,
+      "parent_github_number": null,
+      "lifecycle": "active",
+      "provenance": "authored"
+    },
+    {
+      "bmad_id": "AH-B218",
+      "github_number": 1449,
+      "github_url": "https://github.com/JakeSelby/model-citizen/issues/1449",
+      "title": "A Studio draft that edited a core module is refused later saves for lacking a changelog fragment",
+      "type": "bug",
+      "native_type": "Bug",
+      "artifact_path": "_bmad-output/implementation-artifacts/AH-B218.md",
       "parent_bmad_id": null,
       "parent_github_number": null,
       "lifecycle": "active",
