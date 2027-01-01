@@ -232,7 +232,8 @@ there. `bin/citizen catalog` lists each id with kind `hooks`, its source and whe
 ## Worktree guard
 
 `worktree-guard` is on in every git repository. A session's first edit in a repository's primary
-checkout warns and names `citizen worktree create`; every later edit there in that session, on any
+checkout warns and names the `citizen worktree create` command to run, which starts from `HEAD` when
+the repository has no `origin/main` to branch from; every later edit there in that session, on any
 path, is denied. Subagents share their parent's session, so they share its one warning. Linked
 worktrees, submodules, ignored files, files outside a repository and a repository with no commit yet
 are never affected. Neither is anything under `.agent-harness/` at the repository root, where plans,

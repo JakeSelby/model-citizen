@@ -10,6 +10,7 @@ import importlib.util
 import io
 import json
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -138,6 +139,46 @@ class DefaultTests(Base):
     def test_a_session_without_an_id_only_warns(self):
         for _ in range(3):
             self.assertWarned(self.edit(self.main / "app.py", session=""))
+
+
+class ReleaseTests(Base):
+    def test_releasing_a_claim_does_not_reset_the_guard(self):
+        intents.claim(["app.py"], cwd=self.main, session="S", pid=os.getpid())
+        self.assertWarned(self.edit(self.main / "app.py"))
+        self.assertDenied(self.edit(self.main / "app.py"))
+        self.assertTrue(intents.release("S", cwd=self.main))
+        self.assertDenied(self.edit(self.main / "app.py"))
+
+
+class RecoveryCommandTests(Base):
+    FLAGS = " --no-fetch --base HEAD`"
+
+    def command(self, session):
+        text = self.edit(self.main / "app.py", session=session)["hookSpecificOutput"]["additionalContext"]
+        return text.split("Run `citizen ")[1].split("`")[0]
+
+    def create(self, command, name):
+        words = shlex.split(command.replace("<task>", name))
+        return subprocess.run([sys.executable, str(REPO / "bin" / "citizen")] + words,
+                              capture_output=True, text=True)
+
+    def test_with_no_remote_the_named_command_works(self):
+        command = self.command("S")
+        self.assertTrue(command.endswith(" --no-fetch --base HEAD"), command)
+        done = self.create(command, "task-one")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("branch refs/heads/task-one", intents._git(self.main, "worktree", "list", "--porcelain"))
+        self.assertIn(self.FLAGS, self.edit(self.main / "app.py")["hookSpecificOutput"]
+                      ["permissionDecisionReason"])
+
+    def test_with_an_origin_main_the_defaults_are_named_and_work(self):
+        git(self.main, "remote", "add", "origin", str(self.repository("upstream")))
+        self.assertIn("--base HEAD", self.command("never-fetched"))
+        git(self.main, "fetch", "-q", "origin")
+        command = self.command("S")
+        self.assertNotIn("--", command)
+        done = self.create(command, "task-two")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
 
 class HeadlessTests(Base):
@@ -301,6 +342,18 @@ class FailOpenTests(Base):
         for break_it in (missing, crash):
             with self.subTest(break_it=break_it.__name__):
                 self.assertEqual(self.run_main(self.payload(), break_it), "")
+
+    def test_a_hook_file_that_will_not_load_lets_the_edit_through(self):
+        policies = self.root / "hooks"
+        policies.mkdir()
+        for source in HOOK.parent.iterdir():
+            if source.name != HOOK.name:
+                (policies / source.name).symlink_to(source)
+        with patch.object(lifecycle, "POLICIES", policies):
+            self.assertUnaffected(self.main / "app.py")
+            (policies / HOOK.name).write_text("def broken(:\n")
+            self.assertUnaffected(self.main / "app.py")
+        self.assertWarned(self.edit(self.main / "app.py"))
 
     def test_an_instructions_file_that_cannot_be_read_gets_no_decision(self):
         (self.main / "AGENTS.md").write_text("# Project\n")

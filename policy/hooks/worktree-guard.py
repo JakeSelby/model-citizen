@@ -41,9 +41,9 @@ POINT = "worktree-guard"
 HEADING = "## Worktree guard"
 OPT_OUT = "off"
 ARTEFACTS = ".agent-harness/"
-# The session's counter lives in the intent ledger's per-checkout hit file, whose other keys are
-# repository-relative paths; no such path starts with a slash.
-COUNTER = "/" + POINT
+# Ends the checkout's name in the intent ledger's hit counter, so the guard counts in a file of its
+# own: `intent release` deletes the checkout's.
+COUNTER = "#" + POINT
 HEADLESS_ENTRY = "sdk-cli"
 HEADLESS_VARIABLE = "HARNESS_WORKTREE_GUARD_HEADLESS"
 
@@ -93,6 +93,15 @@ def declaration(root, gate):
     return path.name, gate.gate_commands(root, HEADING)
 
 
+def create_flags(root, intents):
+    """The `worktree create` flags that work here: its defaults fetch `origin` and branch from
+    `origin/main`, so without either the worktree starts from HEAD."""
+    usable = (intents._git(root, "remote", "get-url", "origin") is not None
+              and intents._git(root, "rev-parse", "--verify", "--quiet",
+                               "refs/remotes/origin/main^{commit}") is not None)
+    return "" if usable else " --no-fetch --base HEAD"
+
+
 def judge(event, intents, gate, env=None):
     """The PreToolUse output for one edit, or None when the guard has nothing to say."""
     if event.get("tool_name") not in intents.EDIT_TOOLS:
@@ -112,7 +121,7 @@ def judge(event, intents, gate, env=None):
     if intents._run_git(root, "check-ignore", "-q", "--", str(path))[0] != 1:
         return None
     session = str(event.get("session_id") or "")
-    count = intents.hit(session, str(root), COUNTER, env) if session else 1
+    count = intents.hit(session, str(root) + COUNTER, POINT, env) if session else 1
     answer = intents.answer_for(count, "deny")
     held = headless(os.environ if env is None else env)
     if answer == "deny" and held:
@@ -120,7 +129,8 @@ def judge(event, intents, gate, env=None):
     intents.log(POINT, answer, str(event.get("tool_name")) + " " + rel, session,
                 os.environ.get("HARNESS_RUNTIME", ""), {"path": rel, "checkout": str(root)})
     what = "`" + rel + "` is in the primary checkout of " + str(root) + ", not a worktree"
-    how = "`citizen worktree create <task> " + shlex.quote(str(root)) + "`"
+    how = ("`citizen worktree create <task> " + shlex.quote(str(root))
+           + create_flags(root, intents) + "`")
     opt_out = (" The repository's owner can opt it out with a fenced block under `" + HEADING
                + "` in its " + name + ": the line `" + OPT_OUT + "`, or the paths that stay "
                "editable here.")
