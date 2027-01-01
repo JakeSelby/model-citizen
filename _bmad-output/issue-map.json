@@ -5,7 +5,7 @@
   "generated_at": "2026-09-22",
   "next_ids": {
     "bug": 221,
-    "chore": 128,
+    "chore": 129,
     "decision": 16,
     "epic": 30,
     "spike": 22,
@@ -10512,6 +10512,19 @@
       "type": "bug",
       "native_type": "Bug",
       "artifact_path": "_bmad-output/implementation-artifacts/AH-B218.md",
+      "parent_bmad_id": null,
+      "parent_github_number": null,
+      "lifecycle": "active",
+      "provenance": "authored"
+    },
+    {
+      "bmad_id": "AH-C128",
+      "github_number": 1448,
+      "github_url": "https://github.com/JakeSelby/model-citizen/issues/1448",
+      "title": "Release v0.16.0 under the suspension: freeze, released catalog, lifecycle and Studio records",
+      "type": "chore",
+      "native_type": "Task",
+      "artifact_path": "_bmad-output/implementation-artifacts/AH-C128.md",
       "parent_bmad_id": null,
       "parent_github_number": null,
       "lifecycle": "active",
