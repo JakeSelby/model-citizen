@@ -17,6 +17,9 @@ IGNORED = ("README.md",)
 ROOTS = ("bin/", "lib/", "adapters/", "primitives/", "policy/", "docs/", "scripts/")
 MINIMUM_REASON_WORDS = 3
 BASE = "origin/main"
+# Where the Studio records a draft, inside the draft checkout's git directory; the directory is
+# `studio.drafts.STATE_DIR`, repeated here so the lint does not import the Studio.
+DRAFT_STATE = ("agent-harness-draft", "state.json")
 
 
 def parse_name(name):
@@ -137,6 +140,14 @@ def branch_changes(root, base=BASE):
     return fork, changed, added
 
 
+def is_studio_draft(root):
+    """Whether the checkout is a Studio draft: a managed worktree whose git directory holds the
+    draft's state. A draft is a local change its owner applies to their own installed harness,
+    not a branch proposed to this repository, so it owes the release process no fragment."""
+    admin = _git(root, "rev-parse", "--absolute-git-dir")
+    return bool(admin and admin.strip()) and Path(admin.strip()).joinpath(*DRAFT_STATE).is_file()
+
+
 VERSION_HEADING = re.compile(r"^## \[([0-9][^\]]*)\]", re.MULTILINE)
 
 
@@ -159,8 +170,8 @@ def reason_words(text):
 
 def findings(root, notes=None):
     """Lint findings: a malformed or misplaced fragment, a thin waiver, or a branch that touches
-    ROOTS without adding a fragment, unless it assembles a release. Why the rule was skipped, if
-    it was, goes to `notes`."""
+    ROOTS without adding a fragment, unless it assembles a release or is a Studio draft. Why the
+    rule was skipped, if it was, goes to `notes`."""
     root = Path(root)
     hits = []
     try:
@@ -174,6 +185,8 @@ def findings(root, notes=None):
                 hits.append("changelog: %s/%s/ is a subdirectory; fragments live directly in %s/"
                             % (DIRECTORY, path.name, DIRECTORY))
     try:
+        if is_studio_draft(root):
+            return hits
         found = branch_changes(root)
         if found is None:
             return hits
