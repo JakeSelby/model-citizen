@@ -79,7 +79,7 @@
         },
         {
           "name": "Drafts, worktrees and workspaces",
-          "line": "Drafts isolate harness changes and private configuration; agent worktrees claim their paths, and workspaces decide which repositories a session sees.",
+          "line": "Drafts isolate harness changes and private configuration; worktrees claim paths, a hook guards primary checkouts, and workspaces set which repositories a session sees.",
           "doc": "docs/workspaces.md"
         }
       ]

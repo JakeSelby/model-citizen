@@ -17,7 +17,7 @@ IDENTIFIER = re.compile(r"^[a-z][a-z0-9-]*$")
 HOOK_IDS = ("allow-plan-webfetch", "allow-readonly-bash", "approvals", "brief-guard", "filter-output",
             "grade-bash", "harness-session", "intent-overlap", "neutralize-tool-output",
             "pre-compact", "session-caps", "stage-user-files", "steer-polling", "stop-gate", "tier-agent-spawns", "usage-feed", "usage-log",
-            "validate-plan-card", "workspace-session")
+            "validate-plan-card", "workspace-session", "worktree-guard")
 # The hooks that enforce rather than assist: `off` only with `core_switches_acknowledged` true.
 CORE_HOOKS = ("brief-guard", "grade-bash", "neutralize-tool-output", "stop-gate")
 HOOKS_DIRECTORY = "policy/hooks"
