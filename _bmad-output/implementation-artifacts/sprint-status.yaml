@@ -630,6 +630,7 @@ development_status:
   ah-b215-a-start-error-raised-after-the-run-is-persisted: ready-for-dev
   ah-b216-the-fan-out-cap-counts-a-subagent-that-handed: ready-for-dev
   ah-b217-a-resumed-budgeted-acceptance-run-counts-an: ready-for-dev
+  ah-b218-studio-shows-wrong-data-and-dead-ends-found-by: ready-for-dev
   ah-c001-refactor-rules-cap-always-loaded-context-at-200: done
   ah-c002-docs-positioning-line-comparison-rows-and: done
   ah-c003-docs-no-prerequisites-no-platform-statement-and: done
