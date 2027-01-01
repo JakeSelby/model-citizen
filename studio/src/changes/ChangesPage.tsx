@@ -39,7 +39,7 @@ type InboxProps = {
   error: string;
   selected: string;
   onSelect: (name: string) => void;
-  onDiscarded: (result: DiscardedDraft) => void;
+  onDiscarded: (result: DiscardedDraft, heldFocus: boolean) => void;
 };
 
 type CardProps = Pick<InboxProps, "onSelect" | "onDiscarded"> & { draft: ChangesDraft; selected: boolean };
@@ -166,6 +166,16 @@ export function ChangesPage() {
   const [notice, setNotice] = useState<RollbackNotice | null>(null);
   const [discarded, setDiscarded] = useState<DiscardedDraft | null>(null);
   const discardedNotice = useRef<HTMLDivElement>(null);
+  const noticeFocus = useRef(false);
+  // A discard or a load can finish long after the render that started it: it reads the selection
+  // here, and selects nothing once the page is gone.
+  const latest = useRef(params);
+  latest.current = params;
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const [saved, setSaved] = useState<SavedRevision | null>(null);
   const queries = useQueryClient();
   const current = drafts.drafts.find((draft) => draft.name === selected) ?? null;
@@ -175,11 +185,12 @@ export function ChangesPage() {
     if (location.hash) document.getElementById(location.hash.slice(1))?.scrollIntoView({ block: "start" });
   }, [location.hash]);
 
-  // The discard took its card and buttons away; its notice takes the keyboard focus.
-  useEffect(() => { if (discarded) discardedNotice.current?.focus(); }, [discarded]);
+  // The discard took its card and buttons away; its notice takes the focus they held.
+  useEffect(() => { if (discarded && noticeFocus.current) discardedNotice.current?.focus(); }, [discarded]);
 
   function select(name: string) {
-    const next = new URLSearchParams(params);
+    if (!mounted.current) return;
+    const next = new URLSearchParams(latest.current);
     if (name) next.set("draft", name); else next.delete("draft");
     setParams(next, { replace: true });
   }
@@ -189,10 +200,12 @@ export function ChangesPage() {
     void queries.invalidateQueries({ queryKey: ["overview"] });
   }
 
-  function afterDiscard(result: DiscardedDraft) {
+  function afterDiscard(result: DiscardedDraft, heldFocus: boolean) {
     releaseDraft(result.discarded);
+    noticeFocus.current = heldFocus;
     setDiscarded(result);
-    if (selected === result.discarded) select("");
+    setSaved((prior) => prior?.draft_id === result.draft_id ? null : prior);
+    if (latest.current.get("draft") === result.discarded) select("");
     changed();
   }
 
@@ -240,7 +253,7 @@ export function ChangesPage() {
 
       <ChangesInbox drafts={drafts.drafts} error={drafts.error} onDiscarded={afterDiscard} onSelect={select} selected={selected} status={drafts.status} />
 
-      {current && <DraftDetail draft={current} key={current.name} onChanged={changed} onRollback={rolledBack}
+      {current && <DraftDetail draft={current} key={current.draft_id} onChanged={changed} onRollback={rolledBack}
         revision={currentRevision(current, saved)} />}
       {selected && !current && drafts.status === "ready" && (
         <EvidenceState kind="empty" title={`No draft named ${selected}`}>It may have been discarded. Pick another draft above.</EvidenceState>

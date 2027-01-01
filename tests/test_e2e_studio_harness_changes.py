@@ -1215,6 +1215,78 @@ class PageStateFlows(HarnessChangesBase):
         self.send_and_wait_saved(draft)
         self.assertEqual(self.selection(draft)["rules." + RULE], "off")
 
+    def hold_requests(self, path: str) -> None:
+        """Hold the page's next answers from ``path`` until ``__release()``."""
+        self.js("""(() => {
+          const original = globalThis.__fetch ??= globalThis.fetch.bind(globalThis);
+          const gate = new Promise(resolve => { globalThis.__release = () => { resolve(); return true; }; });
+          globalThis.__held = 0;
+          globalThis.fetch = async (input, init) => {
+            const response = await original(input, init);
+            const url = typeof input === 'string' ? input : input.url;
+            if (url.endsWith(%s)) { globalThis.__held += 1; await gate; }
+            return response;
+          };
+          return true;
+        })()""" % json.dumps(path))
+
+    def test_a_late_send_leaves_another_drafts_edits_alone(self):
+        first, second = self.create_draft("e2e-late-a-"), self.create_draft("e2e-late-b-")
+        self.open_settings("rules", "Rules", "On: " + RULE, first)
+        self.toggle("On: " + RULE)
+        self.wait_text("1 change in draft")
+        self.hold_requests("/api/configure/selection/save")
+        self.click("Send to Changes")
+        self.wait("__held === 1", "the send was not held", seconds=120)
+
+        self.nav("Hooks")
+        self.js("location.hash = %s" % json.dumps("#/harness/rules?tab=settings&draft=" + second))
+        self.wait(_control("On: " + OTHER_RULE) + " != null", "Rules did not come back", seconds=60)
+        self.toggle("On: " + OTHER_RULE)
+        self.wait_text("2 changes in draft")
+        self.nav("Hooks")
+        self.js("__release()")
+        time.sleep(1)
+        self.nav("Rules")
+        self.wait("new URLSearchParams(location.hash.split('?')[1]).get('draft') === %s"
+                  % json.dumps(second), "the late send changed where the edits go")
+        self.wait_text("2 changes in draft", "the late send dropped another draft's edit")
+
+    def test_a_late_discard_leaves_the_draft_and_field_in_use_alone(self):
+        gone, kept = self.create_draft("e2e-late-gone-"), self.create_draft("e2e-late-kept-")
+        self.open_in_changes(gone)
+        self.wait_text("Selection controls are ready.", seconds=120)
+        self.hold_requests("/api/changes/drafts/discard")
+        self.click("Discard %s\u2026" % gone)
+        self.click("Yes, discard " + gone)
+        self.wait("__held === 1", "the discard was not held", seconds=120)
+
+        self.click("Open " + kept)
+        self.wait("document.getElementById('change-detail-title')?.textContent === %s"
+                  % json.dumps(kept), "the other draft did not open", seconds=60)
+        self.js("__labelled('New draft name').focus()")
+        self.js("__release()")
+        self.wait_text("Discarded " + gone, "the discard did not report", seconds=60)
+        self.wait("document.querySelector('[data-draft=%s]') === null" % json.dumps(gone),
+                  "the discarded draft kept its card", seconds=60)
+        self.assertEqual(self.js("location.hash"), "#/changes?draft=" + kept)
+        self.assertEqual(self.js("__labelled('Draft name').value"), kept, "the open editor was closed")
+        self.assertTrue(self.js("document.activeElement === __labelled('New draft name')"),
+                        "the discard took the focus from the field in use")
+
+        # A refusal leaves the focus alone too.
+        (drafts.find(self.checkout.root, kept)[0] / "unsaved-note.txt").write_text("x\n", encoding="utf-8")
+        self.hold_requests("/api/changes/drafts/discard")
+        self.click("Discard %s\u2026" % kept)
+        self.click("Yes, discard " + kept)
+        self.wait("__held === 1", "the discard was not held", seconds=120)
+        self.js("__labelled('New draft name').focus()")
+        self.js("__release()")
+        self.wait_text("The draft was not discarded")
+        self.assertTrue(self.js("document.activeElement === __labelled('New draft name')"),
+                        "the refusal took the focus from the field in use")
+        (drafts.find(self.checkout.root, kept)[0] / "unsaved-note.txt").unlink()
+
     def test_sending_from_the_keyboard_moves_focus_to_the_outcome(self):
         self.open_settings("rules", "Rules", "On: " + RULE)
         self.toggle("On: " + RULE)

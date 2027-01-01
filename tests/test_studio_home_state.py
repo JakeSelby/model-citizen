@@ -76,15 +76,16 @@ class ChangedStateTests(pending.SlowReadCase):
 
 
 class DependencyTests(pending.SlowReadCase):
-    def test_drift_moves_with_the_config_a_sync_and_an_apply(self):
+    def test_drift_and_rule_health_move_with_the_config_a_sync_and_an_apply(self):
         state = periods.state_dir(self.home.root)
         for path in (periods.config_path(self.home.root), state / "manifest.json", state / "applies.jsonl"):
-            with self.subTest(path=path.name):
-                before = studio_home._state("drift", self.home.root)
-                path.parent.mkdir(parents=True, exist_ok=True)
-                with path.open("a", encoding="utf-8") as handle:
-                    handle.write("\n")
-                self.assertNotEqual(studio_home._state("drift", self.home.root), before)
+            for name in ("drift", "rules"):
+                with self.subTest(read=name, path=path.name):
+                    before = studio_home._state(name, self.home.root)
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    with path.open("a", encoding="utf-8") as handle:
+                        handle.write("\n")
+                    self.assertNotEqual(studio_home._state(name, self.home.root), before)
 
     def test_a_rule_switched_in_the_config_is_read_past_the_rules_pages_own_cache(self):
         self.assertIn("rules", studio_home._DEPENDS)

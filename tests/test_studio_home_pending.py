@@ -76,7 +76,7 @@ class PendingTests(SlowReadCase):
 
     def test_a_cold_drift_read_is_a_pending_block_not_an_error(self):
         studio_home.register_read("drift", lambda home: studio_home.drift(home) if self.release.wait(HOLD) else {})
-        self.addCleanup(studio_home.register_read, "drift", studio_home.drift, studio_home._drift_files)
+        self.addCleanup(studio_home.register_read, "drift", studio_home.drift, studio_home.applied_files)
         result, took = self.timed_report()
         self.assertLess(took, FAST)
         self.assertEqual(result["drift"], {"status": "pending", "items": [], "message": None})

@@ -47,17 +47,17 @@ export const STEPS: ReadonlyArray<{ status: DraftStatus; label: string }> = [
 ];
 
 /** A checkpoint saved from this page, and the revisions the draft had before it. */
-export type SavedRevision = { name: string; revision: string; before: string[] };
+export type SavedRevision = { draft_id: string; revision: string; before: string[] };
 
 /** `draft` was just saved at `revision`; an earlier save the list has not shown yet is kept in mind. */
 export function savedRevision(draft: ChangesDraft, revision: string, prior: SavedRevision | null): SavedRevision {
-  const earlier = prior?.name === draft.name ? [...prior.before, prior.revision] : [];
-  return { name: draft.name, revision, before: [...earlier, draft.revision].filter((item) => item !== revision) };
+  const earlier = prior?.draft_id === draft.draft_id ? [...prior.before, prior.revision] : [];
+  return { draft_id: draft.draft_id, revision, before: [...earlier, draft.revision].filter((item) => item !== revision) };
 }
 
 /** The draft's revision now: the one just saved until the list has caught up with it, then the list's. */
 export function currentRevision(draft: ChangesDraft, saved: SavedRevision | null): string {
-  return saved?.name === draft.name && saved.before.includes(draft.revision) ? saved.revision : draft.revision;
+  return saved?.draft_id === draft.draft_id && saved.before.includes(draft.revision) ? saved.revision : draft.revision;
 }
 
 export type DraftStep = { label: string; reached: boolean; current: boolean };

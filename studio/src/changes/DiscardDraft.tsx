@@ -1,6 +1,7 @@
 import { Alert, Button, Group, Stack, Text } from "@mantine/core";
 import { useEffect, useId, useRef, useState } from "react";
 
+import { focusLost } from "../components/focus";
 import { discardDraft, type DiscardedDraft } from "./api";
 import type { ChangesDraft } from "./model";
 
@@ -17,7 +18,8 @@ function HiddenName({ name }: { name: string }) {
 
 type Props = {
   draft: ChangesDraft;
-  onDiscarded: (result: DiscardedDraft) => void;
+  /** `heldFocus` is false once the person has moved to another control: nothing may take it back. */
+  onDiscarded: (result: DiscardedDraft, heldFocus: boolean) => void;
 };
 
 /** Discard a draft after a confirmation. The CLI's rules decide, and a refusal shows its reason. */
@@ -27,16 +29,25 @@ export function DiscardDraft({ draft, onDiscarded }: Props) {
   const [refusal, setRefusal] = useState("");
   const toggle = useRef<HTMLButtonElement>(null);
   const refused = useRef<HTMLDivElement>(null);
+  const controls = useRef<HTMLDivElement>(null);
+  const refusalFocus = useRef(false);
   const region = useId();
 
-  useEffect(() => { if (refusal) refused.current?.focus(); }, [refusal]);
+  useEffect(() => { if (refusal && refusalFocus.current) refused.current?.focus(); }, [refusal]);
+
+  function holdsFocus(): boolean {
+    const active = document.activeElement;
+    return focusLost(active, document.body) || Boolean(controls.current?.contains(active));
+  }
 
   async function confirm() {
     setBusy(true);
     setRefusal("");
     try {
-      onDiscarded(await discardDraft(draft.name));
+      const result = await discardDraft(draft.name);
+      onDiscarded(result, holdsFocus());
     } catch (error) {
+      refusalFocus.current = holdsFocus();
       setRefusal(error instanceof Error ? error.message : "The draft could not be discarded.");
     } finally {
       setBusy(false);
@@ -50,7 +61,7 @@ export function DiscardDraft({ draft, onDiscarded }: Props) {
   }
 
   return (
-    <Stack align="flex-start" gap="xs">
+    <Stack align="flex-start" gap="xs" ref={controls}>
       <Button aria-controls={asking ? region : undefined} aria-expanded={asking} color="red" disabled={busy}
         onClick={() => { setAsking(!asking); setRefusal(""); }} ref={toggle} size="xs" variant="subtle">
         Discard<HiddenName name={draft.name} />…

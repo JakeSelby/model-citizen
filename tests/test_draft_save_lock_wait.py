@@ -104,6 +104,8 @@ class SaveLockWait(unittest.TestCase):
             waited = time.monotonic() - started
         self.assertEqual((refused.exception.code, str(refused.exception)), ("busy", REFUSAL))
         self.assertGreaterEqual(waited, 0.4)
+        # Git calls around the wait take a moment on a busy machine; a longer wait is a lost bound.
+        self.assertLess(waited, 10)
         self.assertEqual(self.saved_name(), "A Name")
 
 

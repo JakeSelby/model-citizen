@@ -184,14 +184,14 @@ def drift(home: Path) -> Dict[str, Any]:
     return dict(overview.current()["drift"])
 
 
-def _drift_files(home: Path) -> List[Path]:
+def applied_files(home: Path) -> List[Path]:
     """What a sync, an apply and a `config set` rewrite."""
     state = periods.state_dir(home)
     return [periods.config_path(home), state / "manifest.json", state / "applied.json",
             state / "applies.jsonl"]
 
 
-register_read("drift", drift, _drift_files)
+register_read("drift", drift, applied_files)
 
 
 def _median(values: List[int]) -> Optional[int]:

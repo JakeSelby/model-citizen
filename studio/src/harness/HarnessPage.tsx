@@ -14,7 +14,7 @@ import {
 } from "./model";
 import { changesHref, selectedDraft, withDraft } from "./selectedDraft";
 import { pendingLabel, SettingsTable } from "./SettingsTable";
-import { heldEdits, holdEdits } from "./unsentEdits";
+import { heldEdits, holdEdits, onSent, settleSent } from "./unsentEdits";
 
 export type PeriodsState = Loadable<{ rows: PeriodRow[]; note?: string }>;
 export type SettingsState = Loadable<{ rows: SettingRow[] }>;
@@ -216,6 +216,10 @@ export function HarnessPage({ surface, settings, onDraft, draftOptional = false,
     if (!draft && restored.draft) setSearchParams(withDraft(searchParams, restored.draft), { replace: true });
   }, []);
   useEffect(() => { holdEdits(surface, edits, draft); }, [surface, edits, draft]);
+  // The controls stay live while saving: an edit made since, or now bound for another draft, stays.
+  useEffect(() => onSent((sent) => {
+    if (sent.surface === surface && sent.draft === draft) setEdits((current) => withoutSent(current, sent.changes));
+  }), [surface, draft]);
   useEffect(() => {
     // A finished save takes away the button that sent it, so its outcome takes the keyboard focus.
     if (settled) restoreFocus("[data-save-result]");
@@ -234,10 +238,7 @@ export function HarnessPage({ surface, settings, onDraft, draftOptional = false,
     setSavedDraft(null);
     try {
       setSavedDraft(await saveToDraft(changes, draft, onDraft, draftOptional) || null);
-      // The controls stay live while saving: keep any edit made since these changes were sent.
-      setEdits((current) => withoutSent(current, changes));
-      // The page may be gone by now, so what is held for its return is settled here too.
-      holdEdits(surface, withoutSent(heldEdits(surface).edits, changes), draft);
+      settleSent({ surface, draft, changes });
     } catch (error) {
       setSaveError(error instanceof Error ? error.message : String(error));
     } finally {

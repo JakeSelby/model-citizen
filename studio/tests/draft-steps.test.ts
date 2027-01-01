@@ -37,5 +37,7 @@ test("the panels keep a just-saved revision until the list catches up, and never
   const second = savedRevision(listed("r1"), "r3", first);
   for (const late of ["r1", "r2", "r3"]) assert.equal(currentRevision(listed(late), second), "r3", late);
   assert.equal(currentRevision(listed("r4"), second), "r4", "a later save from elsewhere wins");
-  assert.equal(currentRevision({ ...listed("r1"), name: "other" }, second), "r1");
+  assert.equal(currentRevision({ ...listed("r1"), draft_id: "id-2" }, second), "r1",
+    "a draft recreated under the same name has none of the deleted one's revisions");
+  assert.deepEqual(savedRevision({ ...listed("r1"), draft_id: "id-2" }, "r5", second).before, ["r1"]);
 });

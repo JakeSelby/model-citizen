@@ -7,7 +7,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Dict, List, Mapping
 
-from .. import home as studio_home, periods
+from .. import home as studio_home
 from ..attention import register_attention
 from ..surfaces import rules as rule_surface
 
@@ -20,7 +20,7 @@ def _report(_home: Path) -> Mapping[str, Any]:
     return rule_surface.load_report()
 
 
-studio_home.register_read(NAME, _report, lambda home: [periods.config_path(home)])
+studio_home.register_read(NAME, _report, studio_home.applied_files)
 
 
 def items(document: Mapping[str, Any]) -> List[Dict[str, Any]]:

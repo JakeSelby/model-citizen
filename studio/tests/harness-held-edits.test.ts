@@ -7,7 +7,7 @@ import { MantineProvider } from "@mantine/core";
 
 import { focusLost } from "../src/components/focus.ts";
 import { SettingsTable } from "../src/harness/SettingsTable.tsx";
-import { heldEdits, holdEdits, releaseDraft } from "../src/harness/unsentEdits.ts";
+import { heldEdits, holdEdits, onSent, releaseDraft, settleSent, type SentEdits } from "../src/harness/unsentEdits.ts";
 
 const EDITS = { voice: { on: "off" } };
 
@@ -21,6 +21,23 @@ test("each page's unsent edits are held with their draft until none are left", (
   assert.deepEqual(heldEdits("rules"), { edits: EDITS, draft: "" }, "a discarded draft leaves the edits");
   holdEdits("rules", {}, "");
   assert.deepEqual(heldEdits("rules"), { edits: {}, draft: "" });
+});
+
+test("a finished send settles only the edits still bound for its own draft", () => {
+  const sent: SentEdits = { surface: "rules", draft: "first", changes: [{ item_id: "voice", field: "on", from: "on", to: "off" }] };
+  const edits = { voice: { on: "off" }, secrets: { on: "off" } };
+  const heard: SentEdits[] = [];
+  const stop = onSent((item) => heard.push(item));
+  holdEdits("rules", edits, "second");
+  settleSent(sent);
+  assert.deepEqual(heldEdits("rules"), { edits, draft: "second" }, "another draft's edits and destination stay");
+  holdEdits("rules", edits, "first");
+  settleSent(sent);
+  assert.deepEqual(heldEdits("rules"), { edits: { secrets: { on: "off" } }, draft: "first" });
+  stop();
+  settleSent(sent);
+  assert.deepEqual(heard, [sent, sent], "a page that came back hears of it until it is gone");
+  holdEdits("rules", {}, "");
 });
 
 test("an edited row names a draft only once one is chosen", () => {
