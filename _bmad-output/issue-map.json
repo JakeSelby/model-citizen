@@ -5,7 +5,7 @@
   "generated_at": "2026-09-22",
   "next_ids": {
     "bug": 223,
-    "chore": 131,
+    "chore": 132,
     "decision": 16,
     "epic": 30,
     "spike": 22,
@@ -10590,6 +10590,19 @@
       "type": "bug",
       "native_type": "Bug",
       "artifact_path": "_bmad-output/implementation-artifacts/AH-B222.md",
+      "parent_bmad_id": null,
+      "parent_github_number": null,
+      "lifecycle": "active",
+      "provenance": "authored"
+    },
+    {
+      "bmad_id": "AH-C131",
+      "github_number": 1461,
+      "github_url": "https://github.com/JakeSelby/model-citizen/issues/1461",
+      "title": "Open the 0.16.1 candidate and fold its changelog",
+      "type": "chore",
+      "native_type": "Task",
+      "artifact_path": "_bmad-output/implementation-artifacts/AH-C131.md",
       "parent_bmad_id": null,
       "parent_github_number": null,
       "lifecycle": "active",

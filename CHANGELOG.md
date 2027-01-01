@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.16.1] — 2027-01-01
+
+### Fixed
+
+- The release workflow now runs its gates in the same environment as CI: the same runner image,
+  Python setup and user-namespace access. v0.16.0 was tagged but never published because that
+  environment was missing, so 0.16.1 is the first published release of this line. (#1459)
+
 ## [0.16.0] — 2027-01-01
 
 ### Added
