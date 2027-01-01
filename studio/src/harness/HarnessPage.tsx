@@ -12,9 +12,9 @@ import {
   type DraftChange, type HarnessTab, type Loadable, type MetricColumn, type PeriodRow,
   type SettingEdits, type SettingField, type SettingRow,
 } from "./model";
-import { changesHref, selectedDraft, withDraft } from "./selectedDraft";
+import { changesHref, selectedDraft, useDraftId, withDraft } from "./selectedDraft";
 import { pendingLabel, SettingsTable } from "./SettingsTable";
-import { heldEdits, holdEdits, onSent, settleSent } from "./unsentEdits";
+import { heldEdits, holdEdits, onSent, reached, settleSent } from "./unsentEdits";
 
 export type PeriodsState = Loadable<{ rows: PeriodRow[]; note?: string }>;
 export type SettingsState = Loadable<{ rows: SettingRow[] }>;
@@ -173,7 +173,8 @@ export function HarnessFrame({ title, question, itemNoun = "Item", metrics, fiel
   </Stack>;
 }
 
-export type DraftSave = (changes: DraftChange[], draft: string) => void | Promise<void>;
+/** Saves into `draft`; may resolve to the `draft_id` it reached. */
+export type DraftSave = (changes: DraftChange[], draft: string) => void | Promise<string | void>;
 
 /**
  * Hand `changes` to `onDraft` with the selected draft. Resolves to the draft saved into, or ""
@@ -210,16 +211,17 @@ export function HarnessPage({ surface, settings, onDraft, draftOptional = false,
   const [savedDraft, setSavedDraft] = useState<string | null>(null);
   const [settled, setSettled] = useState(0);
   const draft = selectedDraft(searchParams);
+  const draftId = useDraftId(draft);
 
   // The nav link back carries no `?draft=`: put back the draft the unsent edits were for.
   useEffect(() => {
     if (!draft && restored.draft) setSearchParams(withDraft(searchParams, restored.draft), { replace: true });
   }, []);
-  useEffect(() => { holdEdits(surface, edits, draft); }, [surface, edits, draft]);
+  useEffect(() => { holdEdits(surface, edits, draft, draftId); }, [surface, edits, draft, draftId]);
   // The controls stay live while saving: an edit made since, or now bound for another draft, stays.
   useEffect(() => onSent((sent) => {
-    if (sent.surface === surface && sent.draft === draft) setEdits((current) => withoutSent(current, sent.changes));
-  }), [surface, draft]);
+    if (sent.surface === surface && reached(sent, draft, draftId)) setEdits((current) => withoutSent(current, sent.changes));
+  }), [surface, draft, draftId]);
   useEffect(() => {
     // A finished save takes away the button that sent it, so its outcome takes the keyboard focus.
     if (settled) restoreFocus("[data-save-result]");
@@ -237,8 +239,10 @@ export function HarnessPage({ surface, settings, onDraft, draftOptional = false,
     setSaveError(null);
     setSavedDraft(null);
     try {
-      setSavedDraft(await saveToDraft(changes, draft, onDraft, draftOptional) || null);
-      settleSent({ surface, draft, changes });
+      let sentTo = draftId;
+      const save: DraftSave = async (sent, name) => { sentTo = await onDraft(sent, name) || draftId; };
+      setSavedDraft(await saveToDraft(changes, draft, save, draftOptional) || null);
+      settleSent({ surface, draft, draft_id: sentTo, changes });
     } catch (error) {
       setSaveError(error instanceof Error ? error.message : String(error));
     } finally {

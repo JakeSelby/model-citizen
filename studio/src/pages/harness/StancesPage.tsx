@@ -14,7 +14,7 @@ import {
 
 export const STANCES_QUESTION = "One variant per stance decides how the agent works for you. Efficacy is always shown against the variant that was in effect.";
 
-type LoadedDraft = { name: string; revision: string; controls: SelectionControls };
+type LoadedDraft = { name: string; draft_id?: string; revision: string; controls: SelectionControls };
 
 /**
  * The Settings tab's rows: with no draft loaded, the selection in force, read-only; a loaded draft
@@ -35,7 +35,7 @@ export function stanceSettings(
 export async function readStanceDraft(requested: string): Promise<LoadedDraft> {
   const result = await loadDraftSelection(requested);
   if (result.status !== "ready") throw new Error(result.message || "The draft is unavailable.");
-  return { name: result.draft.name ?? requested, revision: result.draft.revision ?? "", controls: result.controls };
+  return { name: result.draft.name ?? requested, draft_id: result.draft.draft_id, revision: result.draft.revision ?? "", controls: result.controls };
 }
 
 /** Stances: each stance's variant periods on Efficacy; its selected variant on Settings. */
@@ -48,6 +48,7 @@ export function StancesPage() {
     if (!draft || draft.name !== name) throw new Error("Wait for the draft to load before saving.");
     await saveStanceDraft(draft.name, draft.revision, changes);
     await reload();
+    return draft.draft_id;
   }
 
   const settings = stanceSettings(selection, draft, periods.data?.rows);

@@ -13,9 +13,10 @@ import { releaseDraft } from "../harness/unsentEdits";
 import { useDrafts, useHistory, type DiscardedDraft } from "./api";
 import "./changes.css";
 import { DiscardDraft } from "./DiscardDraft";
+import { discardCloses, draftNamed, latestRequest, revisionSaved, type DraftIdentity } from "./draftIdentity";
 import { DraftPicker } from "./DraftPicker";
 import {
-  canUndo, currentRevision, draftSteps, entryLabel, inboxGroups, rollbackTarget, savedRevision, shortTime,
+  canUndo, currentRevision, draftSteps, entryLabel, inboxGroups, rollbackTarget, shortTime,
   statusLabel, statusTone, stepsLabel,
   type ChangeEntry, type ChangesDraft, type SavedRevision,
 } from "./model";
@@ -149,7 +150,7 @@ function DraftDetail({ draft, revision, onChanged, onRollback }: {
         {target && (
           <section aria-labelledby="change-rollback-title">
             <Title id="change-rollback-title" order={3} size="h4">Roll back this apply</Title>
-            <RollbackPanel applyId={target} onChanged={onChanged} onResult={onRollback} />
+            <RollbackPanel applyId={target} key={target} onChanged={onChanged} onResult={onRollback} />
           </section>
         )}
       </Stack>
@@ -178,7 +179,12 @@ export function ChangesPage() {
   }, []);
   const [saved, setSaved] = useState<SavedRevision | null>(null);
   const queries = useQueryClient();
-  const current = drafts.drafts.find((draft) => draft.name === selected) ?? null;
+  const current = draftNamed(drafts.drafts, selected);
+  const listed = useRef(drafts.drafts);
+  listed.current = drafts.drafts;
+  // Every way to ask for a draft here counts as one request, so only the latest decides what opens.
+  const requests = useRef(latestRequest()).current;
+  const [picks, setPicks] = useState(0);
   const location = useLocation();
   useEffect(() => {
     // A link to `/changes#governed-sync` (Home's drift item) lands on that section.
@@ -195,33 +201,41 @@ export function ChangesPage() {
     setParams(next, { replace: true });
   }
 
+  /** The person picked a draft, which counts even when it is the one open: another may be loading. */
+  function pick(name: string) {
+    requests.ask();
+    setPicks((count) => count + 1);
+    select(name);
+  }
+
   function changed() {
     void drafts.refresh();
     void queries.invalidateQueries({ queryKey: ["overview"] });
   }
 
   function afterDiscard(result: DiscardedDraft, heldFocus: boolean) {
-    releaseDraft(result.discarded);
+    const gone = { name: result.discarded, draft_id: result.draft_id };
+    releaseDraft(gone);
     noticeFocus.current = heldFocus;
     setDiscarded(result);
     setSaved((prior) => prior?.draft_id === result.draft_id ? null : prior);
-    if (latest.current.get("draft") === result.discarded) select("");
+    if (discardCloses(latest.current.get("draft") ?? "", listed.current, gone)) select("");
     changed();
   }
 
-  async function editorLoaded(name: string, claim: () => boolean) {
-    if (!drafts.drafts.some((draft) => draft.name === name)) await drafts.refresh();
-    if (claim()) select(name);
+  async function editorLoaded(loaded: DraftIdentity, claim: () => boolean) {
+    if (draftNamed(listed.current, loaded.name)?.draft_id !== loaded.draft_id) await drafts.refresh();
+    if (claim()) select(loaded.name);
   }
 
-  function editorSaved(name: string, revision: string) {
-    if (current?.name === name) setSaved((prior) => savedRevision(current, revision, prior));
+  function editorSaved(draftId: string, revision: string) {
+    setSaved((prior) => revisionSaved(current, draftId, revision, prior));
     void drafts.refresh();
   }
 
   function rolledBack(result: RollbackNotice) {
     setNotice(result);
-    setUndo("");
+    setUndo((open) => open === result.applyId ? "" : open);
     changed();
   }
 
@@ -237,7 +251,7 @@ export function ChangesPage() {
 
       <Paper aria-labelledby="changes-new-title" component="section" p="md" radius="md">
         <Title id="changes-new-title" mb="xs" order={2} size="h4">Open or start a draft</Title>
-        <DraftPicker onChange={select} value={selected} />
+        <DraftPicker onChange={pick} value={selected} watch={requests.watch} />
       </Paper>
 
       <RollbackResultRegion notice={notice} onDismiss={() => setNotice(null)} />
@@ -251,7 +265,7 @@ export function ChangesPage() {
         </Alert>
       )}
 
-      <ChangesInbox drafts={drafts.drafts} error={drafts.error} onDiscarded={afterDiscard} onSelect={select} selected={selected} status={drafts.status} />
+      <ChangesInbox drafts={drafts.drafts} error={drafts.error} onDiscarded={afterDiscard} onSelect={pick} selected={selected} status={drafts.status} />
 
       {current && <DraftDetail draft={current} key={current.draft_id} onChanged={changed} onRollback={rolledBack}
         revision={currentRevision(current, saved)} />}
@@ -275,8 +289,8 @@ export function ChangesPage() {
       </section>
 
       <section aria-labelledby="configure-embedded-title" id="drafts">
-        <ConfigurePage onLoaded={(name, claim) => void editorLoaded(name, claim)}
-          onSaved={editorSaved} selected={current?.name ?? ""} />
+        <ConfigurePage onAsk={requests.ask} onLoaded={(loaded, claim) => void editorLoaded(loaded, claim)}
+          onSaved={editorSaved} picks={picks} selected={current} />
       </section>
     </Stack>
   );

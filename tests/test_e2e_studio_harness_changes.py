@@ -37,6 +37,8 @@ from test_studio_surface_hooks import decision
 
 RULE = "cache-hygiene"
 OTHER_RULE = "secrets"
+# A send can finish on another page, where nothing shows it; the page marks it in its timeline.
+SETTLED_SENDS = "performance.getEntriesByName('studio-send-settled').length"
 CONFIGURED_VOICE = "scannable"
 HELD = "e2e held lock"
 PERSONAL_ROOT = "personal-e2e"
@@ -1245,8 +1247,9 @@ class PageStateFlows(HarnessChangesBase):
         self.toggle("On: " + OTHER_RULE)
         self.wait_text("2 changes in draft")
         self.nav("Hooks")
+        self.assertEqual(self.js(SETTLED_SENDS), 0)
         self.js("__release()")
-        time.sleep(1)
+        self.wait(SETTLED_SENDS + " === 1", "the released send never settled", seconds=60)
         self.nav("Rules")
         self.wait("new URLSearchParams(location.hash.split('?')[1]).get('draft') === %s"
                   % json.dumps(second), "the late send changed where the edits go")
@@ -1286,6 +1289,37 @@ class PageStateFlows(HarnessChangesBase):
         self.assertTrue(self.js("document.activeElement === __labelled('New draft name')"),
                         "the refusal took the focus from the field in use")
         (drafts.find(self.checkout.root, kept)[0] / "unsaved-note.txt").unlink()
+
+    def test_a_late_discard_leaves_a_draft_made_since_under_its_name_open(self):
+        name, other = self.create_draft("e2e-again-"), self.create_draft("e2e-again-other-")
+        self.open_in_changes(name)
+        self.wait_text("Selection controls are ready.", seconds=120)
+        gone = drafts.find(self.checkout.root, name)[1]["draft_id"]
+        self.hold_requests("/api/changes/drafts/discard")
+        self.click("Discard %s\u2026" % name)
+        self.click("Yes, discard " + name)
+        self.wait("__held === 1", "the discard was not held", seconds=120)
+
+        # The name is used again while the answer is out, and creating another draft reads the list.
+        status, made = self.api("POST", "/api/changes/drafts/create", {"draft": name, "source": ""})
+        self.assertEqual(status, 200, made)
+        self.assertNotEqual(made["draft_id"], gone)
+        third = other + "-b"
+        self.js("__setLabelValue('New draft name', %s)" % json.dumps(third))
+        self.click("Create draft")
+        self.wait("location.hash === %s" % json.dumps("#/changes?draft=" + third),
+                  "the new draft did not open", seconds=120)
+        self.discard_after(third)
+        self.click("Open " + name)
+        opened = "document.getElementById('change-detail-title')?.textContent === %s" % json.dumps(name)
+        self.wait(opened, "the draft made since did not open", seconds=60)
+        self.wait_text("Selection controls are ready.", seconds=120)
+        self.js("__release()")
+        self.wait_text("Discarded " + name, "the discard did not report", seconds=60)
+        time.sleep(0.5)
+        self.assertEqual(self.js("location.hash"), "#/changes?draft=" + name)
+        self.assertTrue(self.js(opened), "the late discard closed the draft made since")
+        self.assertTrue(self.has("Selection controls are ready."), "the late discard closed its editor")
 
     def test_sending_from_the_keyboard_moves_focus_to_the_outcome(self):
         self.open_settings("rules", "Rules", "On: " + RULE)

@@ -5,6 +5,9 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { loadDraft, loadSchema, previewDraft, saveDraft, type Preview } from "./api";
+import {
+  editorStep, type DraftIdentity, type EditorRequest, type EditorSelection,
+} from "../changes/draftIdentity";
 import { CommandChip } from "../components/StudioKit";
 import { DraftSelectionEditor } from "./DraftSelectionEditor";
 import { ModuleAuthoring } from "./ModuleAuthoring";
@@ -15,6 +18,7 @@ import {
   remainingChanges, commandFor, type ConfigureSchema, type FieldDescriptor, type ReferenceValue,
 } from "./model";
 
+const NOTHING_ASKED: EditorRequest = { name: "", draft_id: "", byName: false };
 const NO_DRAFT = "Enter an existing draft name to load its configuration.";
 
 type FieldProps = {
@@ -127,25 +131,31 @@ function Field({ field, value, error, disabled, onChange }: FieldProps) {
 }
 
 type ConfigureProps = {
-  /** The draft open on Changes, which the editor loads; "" closes the one it holds. */
-  selected?: string;
+  /** The draft open on Changes, which the editor loads; null closes the one it holds. */
+  selected?: DraftIdentity | null;
+  /** How often a draft was picked on Changes: picking the one open overtakes a load by name. */
+  picks?: number;
+  /** A draft is asked for by name here; the answer says whether that is still the latest request. */
+  onAsk?: () => () => boolean;
   /**
    * Another draft was loaded by name here, for Changes to open. `claim` is called just before it
    * does, and is false once a different draft has been asked for since.
    */
-  onLoaded?: (name: string, claim: () => boolean) => void;
-  /** A checkpoint was saved into the loaded draft. */
-  onSaved?: (name: string, revision: string) => void;
+  onLoaded?: (loaded: DraftIdentity, claim: () => boolean) => void;
+  /** A checkpoint was saved into this draft; `revision` is "" when the editor has left it since. */
+  onSaved?: (draftId: string, revision: string) => void;
 };
 
 /**
  * The draft settings editor inside Changes, bound to the draft open there. Changes owns that
  * draft's test and apply panels, so each is on the page once.
  */
-export function ConfigurePage({ selected = "", onLoaded, onSaved }: ConfigureProps = {}) {
+export function ConfigurePage({ selected = null, picks = 0, onAsk, onLoaded, onSaved }: ConfigureProps = {}) {
   const [schema, setSchema] = useState<ConfigureSchema | null>(null);
   const [draft, setDraft] = useState("");
   const [loadedDraft, setLoadedDraft] = useState("");
+  // The load that filled the editor: what was started under it says which draft it was for.
+  const [loaded, setLoaded] = useState({ draft_id: "", generation: 0 });
   const [values, setValues] = useState<Record<string, unknown>>({});
   const [changes, setChanges] = useState<Record<string, unknown>>({});
   const [baseRevision, setBaseRevision] = useState("");
@@ -154,7 +164,8 @@ export function ConfigurePage({ selected = "", onLoaded, onSaved }: ConfigurePro
   const saving = useRef(false);
   const draftLoadGeneration = useRef(0);
   // The draft last asked for, so the selection it leads to does not load it twice.
-  const requested = useRef("");
+  const asked = useRef<EditorRequest>(NOTHING_ASKED);
+  const selection = useRef<EditorSelection>({ selected: null, picks });
   // The selection this editor's own load is about to make, which asks for nothing new.
   const claimed = useRef("");
   const [retryAvailable, setRetryAvailable] = useState(false);
@@ -207,6 +218,7 @@ export function ConfigurePage({ selected = "", onLoaded, onSaved }: ConfigurePro
           // The editor holds another draft now, whose own edits waited for this save.
           saving.current = false;
           setRetryNonce((current) => current + 1);
+          if (saved.saved) latest.current.onSaved?.(loaded.draft_id, "");
           return;
         }
         setPreview(saved);
@@ -250,65 +262,81 @@ export function ConfigurePage({ selected = "", onLoaded, onSaved }: ConfigurePro
     return generation;
   }
 
-  async function openDraft(name: string): Promise<boolean> {
-    if (!schema || !name) return false;
-    requested.current = name;
+  /** Load the draft asked for; null when the read failed or another was asked for meanwhile. */
+  async function openDraft(request: EditorRequest): Promise<DraftIdentity | null> {
+    if (!schema) return null;
+    const { name } = request;
+    asked.current = request;
     const generation = closeDraft();
     setStatus("loading");
     setMessage("Loading draft…");
     try {
       const result = await loadDraft(name);
-      if (draftLoadGeneration.current !== generation) return false;
+      if (draftLoadGeneration.current !== generation) return null;
+      const identity = { name: result.draft.name ?? name, draft_id: result.draft.draft_id ?? request.draft_id };
+      asked.current = { ...request, draft_id: identity.draft_id };
       setStatus(result.status === "ready" ? "ready" : result.status);
       setMessage(result.message);
       setValues(hydrateValues(schema, result.values));
       setWarnings(result.warnings);
       setBaseRevision(result.draft.revision ?? "");
-      setLoadedDraft(result.draft.name ?? name);
-      return result.status === "ready";
+      setLoadedDraft(identity.name);
+      setLoaded({ draft_id: identity.draft_id, generation });
+      return result.status === "ready" ? identity : null;
     } catch (error) {
-      if (draftLoadGeneration.current !== generation) return false;
+      if (draftLoadGeneration.current !== generation) return null;
       setStatus("error");
       setMessage(error instanceof Error ? error.message : "Draft could not be loaded.");
-      return false;
+      return null;
     }
   }
 
   async function loadNamed() {
     const name = draft.trim();
-    if (!await openDraft(name) || name === selected) return;
-    onLoaded?.(name, () => {
-      if (requested.current !== name) return false;
-      claimed.current = name;
+    if (!name) return;
+    const still = onAsk?.() ?? (() => true);
+    const opened = await openDraft({ name, draft_id: "", byName: true });
+    if (!opened) return;
+    const generation = draftLoadGeneration.current;
+    latest.current.onLoaded?.(opened, () => {
+      if (!still() || generation !== draftLoadGeneration.current) return false;
+      claimed.current = opened.draft_id;
+      asked.current = { ...asked.current, byName: false };
       return true;
     });
   }
 
-  // Stable, since ModuleEditor reads its module again when this changes. Each editor drops a save
-  // that lands after another draft was opened, so the name is the draft held now.
-  const latest = useRef({ loadedDraft, baseRevision, onSaved });
-  latest.current = { loadedDraft, baseRevision, onSaved };
+  // One per load, since ModuleEditor reads its module again when this changes. A save can land after
+  // its editor is gone: its revision is then no part of the draft held now.
+  const latest = useRef({ baseRevision, onLoaded, onSaved });
+  latest.current = { baseRevision, onLoaded, onSaved };
   const revised = useCallback((revision: string) => {
     const now = latest.current;
+    if (loaded.generation !== draftLoadGeneration.current) {
+      now.onSaved?.(loaded.draft_id, "");
+      return;
+    }
     setBaseRevision(revision);
-    if (now.loadedDraft && revision !== now.baseRevision) now.onSaved?.(now.loadedDraft, revision);
-  }, []);
+    if (revision !== now.baseRevision) now.onSaved?.(loaded.draft_id, revision);
+  }, [loaded]);
 
   useEffect(() => {
     if (!schema) return;
-    const own = selected !== "" && selected === claimed.current;
+    const now = { selected, picks };
+    const step = editorStep(asked.current, claimed.current, selection.current, now);
+    selection.current = now;
     claimed.current = "";
-    if (own || selected === requested.current) return;
-    setDraft(selected);
+    if (step === "keep") return;
+    setDraft(selected?.name ?? "");
     if (selected) {
-      void openDraft(selected);
+      void openDraft({ name: selected.name, draft_id: selected.draft_id, byName: false });
       return;
     }
-    requested.current = "";
+    asked.current = NOTHING_ASKED;
     closeDraft();
     setStatus("idle");
     setMessage(NO_DRAFT);
-  }, [schema, selected]);
+  }, [schema, selected?.name, selected?.draft_id, picks]);
 
   function change(path: string, value: unknown) {
     setValues((current) => ({ ...current, [path]: value }));
@@ -319,13 +347,16 @@ export function ConfigurePage({ selected = "", onLoaded, onSaved }: ConfigurePro
   async function validate() {
     setStatus("loading");
     setMessage("Validating draft changes…");
+    const generation = draftLoadGeneration.current;
     try {
       const result = await previewDraft(loadedDraft, changes);
+      if (generation !== draftLoadGeneration.current) return;
       setPreview(result);
       setWarnings(result.warnings);
       setStatus(result.valid ? "ready" : "error");
       setMessage(result.valid ? `${result.changed.length} field change${result.changed.length === 1 ? "" : "s"} ready to save.` : "Fix the validation errors before saving.");
     } catch (error) {
+      if (generation !== draftLoadGeneration.current) return;
       setStatus("error");
       setMessage(error instanceof Error ? error.message : "Preview failed.");
     }

@@ -12,32 +12,36 @@ import { heldEdits, holdEdits, onSent, releaseDraft, settleSent, type SentEdits 
 const EDITS = { voice: { on: "off" } };
 
 test("each page's unsent edits are held with their draft until none are left", () => {
-  holdEdits("rules", EDITS, "tuned");
-  assert.deepEqual(heldEdits("rules"), { edits: EDITS, draft: "tuned" });
-  assert.deepEqual(heldEdits("hooks"), { edits: {}, draft: "" }, "another page holds none of them");
-  releaseDraft("other");
+  holdEdits("rules", EDITS, "tuned", "id-1");
+  assert.deepEqual(heldEdits("rules"), { edits: EDITS, draft: "tuned", draft_id: "id-1" });
+  assert.deepEqual(heldEdits("hooks"), { edits: {}, draft: "", draft_id: "" }, "another page holds none of them");
+  releaseDraft({ name: "other", draft_id: "id-9" });
+  releaseDraft({ name: "tuned", draft_id: "id-0" });
   assert.equal(heldEdits("rules").draft, "tuned");
-  releaseDraft("tuned");
-  assert.deepEqual(heldEdits("rules"), { edits: EDITS, draft: "" }, "a discarded draft leaves the edits");
-  holdEdits("rules", {}, "");
-  assert.deepEqual(heldEdits("rules"), { edits: {}, draft: "" });
+  releaseDraft({ name: "tuned", draft_id: "id-1" });
+  assert.deepEqual(heldEdits("rules"), { edits: EDITS, draft: "", draft_id: "" }, "a discarded draft leaves the edits");
+  holdEdits("rules", {}, "", "");
+  assert.deepEqual(heldEdits("rules"), { edits: {}, draft: "", draft_id: "" });
 });
 
 test("a finished send settles only the edits still bound for its own draft", () => {
-  const sent: SentEdits = { surface: "rules", draft: "first", changes: [{ item_id: "voice", field: "on", from: "on", to: "off" }] };
+  const sent: SentEdits = { surface: "rules", draft: "first", draft_id: "id-1", changes: [{ item_id: "voice", field: "on", from: "on", to: "off" }] };
   const edits = { voice: { on: "off" }, secrets: { on: "off" } };
   const heard: SentEdits[] = [];
   const stop = onSent((item) => heard.push(item));
-  holdEdits("rules", edits, "second");
+  holdEdits("rules", edits, "second", "id-2");
   settleSent(sent);
-  assert.deepEqual(heldEdits("rules"), { edits, draft: "second" }, "another draft's edits and destination stay");
-  holdEdits("rules", edits, "first");
+  assert.deepEqual(heldEdits("rules"), { edits, draft: "second", draft_id: "id-2" }, "another draft's edits and destination stay");
+  holdEdits("rules", edits, "first", "id-3");
   settleSent(sent);
-  assert.deepEqual(heldEdits("rules"), { edits: { secrets: { on: "off" } }, draft: "first" });
+  assert.deepEqual(heldEdits("rules"), { edits, draft: "first", draft_id: "id-3" }, "a draft made since under that name received nothing");
+  holdEdits("rules", edits, "first", "id-1");
+  settleSent(sent);
+  assert.deepEqual(heldEdits("rules"), { edits: { secrets: { on: "off" } }, draft: "first", draft_id: "id-1" });
   stop();
   settleSent(sent);
-  assert.deepEqual(heard, [sent, sent], "a page that came back hears of it until it is gone");
-  holdEdits("rules", {}, "");
+  assert.deepEqual(heard, [sent, sent, sent], "a page that came back hears of it until it is gone");
+  holdEdits("rules", {}, "", "");
 });
 
 test("an edited row names a draft only once one is chosen", () => {

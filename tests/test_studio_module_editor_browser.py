@@ -1194,6 +1194,43 @@ class ModuleEditorBrowserTests(unittest.TestCase):
                    "the draft asked for last was not selected")
         self._choose("owner-one")
 
+    def test_picking_the_open_draft_overtakes_a_load_by_name(self):
+        other = draft_support.draft_name("module-browser-pick-")
+        created = draft_support.create_draft(self, other, self.env, timeout=20,
+                                             stop=self._stop_studio)
+        self.assertEqual(created.returncode, 0, created.stderr or created.stdout)
+        self._open("""
+            globalThis.__readGate = new Promise(resolve => { globalThis.__releaseRead = resolve; });
+            const originalFetch = globalThis.fetch.bind(globalThis);
+            globalThis.fetch = async (input, init = {}) => {
+              const url = typeof input === 'string' ? input : input.url;
+              const response = await originalFetch(input, init);
+              if (url.endsWith('/api/configure/read') && JSON.parse(init.body).draft === %s) {
+                globalThis.__readHeld = true;
+                await globalThis.__readGate;
+                return __handled('read', response);
+              }
+              return response;
+            };
+        """ % json.dumps(other))
+        opened = "location.hash === %s" % json.dumps("#/changes?draft=" + self.draft)
+        self._wait(opened, "the loaded draft was not opened")
+        self.devtools.evaluate("__setDraft(%s)" % json.dumps(other))
+        self._click_load_draft()
+        self._wait("globalThis.__readHeld === true", "the second draft's read was not held")
+        self.devtools.evaluate(
+            "[...document.querySelectorAll('button')].find(b => b.textContent === %s).click()"
+            % json.dumps("Showing " + self.draft))
+        self.devtools.evaluate("__releaseRead()")
+        self._wait("__handledFlags.read === true", "the overtaken read was not handled")
+        self._wait("document.body.textContent.includes('Choose a draft-owned rule')",
+                   "the draft picked last did not load")
+        self._choose("browser-rule")
+        self.assertTrue(self.devtools.evaluate(opened), "the overtaken load opened its draft")
+        self.assertEqual(self.devtools.evaluate(
+            "document.getElementById([...document.querySelectorAll('label')]"
+            ".find(item => item.textContent.trim().startsWith('Draft name')).htmlFor).value"), self.draft)
+
     def test_late_preview_cannot_update_a_switched_draft(self):
         other = draft_support.draft_name("module-browser-other-")
         created = draft_support.create_draft(self, other, self.env, timeout=20,
