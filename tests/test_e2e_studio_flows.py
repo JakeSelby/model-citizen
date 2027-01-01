@@ -323,6 +323,7 @@ class StudioEndToEndFlows(support.StudioE2E):
                   ".some(label => label.textContent.trim().startsWith('Name'))",
                   "the identity fields did not load")
         self.js("__setLabelValue('Name', 'Casey Example')")
+        self.js("__setLabelValue('Role', 'Runs the demo')")
         self.click("Save and continue")
         self.wait("__has('Each pick previews its operative text')", "preferences did not render")
         self.assertEqual(self.config_path.read_bytes(), live_before, "a draft step changed live")

@@ -8,6 +8,8 @@ export type DraftRead = {
   message: string;
   draft: { name?: string; revision?: string };
   values: Record<string, unknown>;
+  /** Identity paths still at the example value, by the rule `citizen doctor` reports. */
+  example_identity: string[];
   warnings: string[];
 };
 

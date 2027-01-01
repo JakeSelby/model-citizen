@@ -132,7 +132,8 @@ command, the command its evidence comes from, so every page can be repeated in a
   ![Changes: a draft waiting for a test, the history of applies and rollbacks, and the draft editor](images/studio/changes.png)
 - **Evals** (`/#/evals`, `citizen runs history`): three tabs. **Experiments** runs suites and keeps
   their history (see [Runs](#runs)); a run's detail is at `/#/evals/runs/RUN_ID`. **Before and
-  after** shows what each setting change did, period against period. **Runtime qualification**
+  after** shows what each setting change did, period against period; a period no session ran in says
+  so and shows no difference. **Runtime qualification**
   lists the native qualification records the compatibility catalog validates. [Trends](#trends)
   are at `/#/evals/trends` (`citizen reports trends`).
 
@@ -283,7 +284,8 @@ On a fresh install Home offers **Set up Model Citizen**, which opens the guide o
 (`/#/baseline?guide=first-run`). It walks one draft named
 `first-run` to an applied, doctor-checked harness: check the install, start a draft, say who you
 are, pick a stance for each dimension, run a free check (`citizen lint`), review and apply, and
-confirm the doctor checks. Leaving halfway changes nothing live, and the draft is kept, so setup
+confirm the doctor checks. The example name and role are shown as hints and never saved, since the
+doctor counts them as unset. Leaving halfway changes nothing live, and the draft is kept, so setup
 resumes where it stopped. Its last page lists the CLI commands that reproduce the same setup;
 `citizen draft first-run [NAME]` prints where it stands and those commands.
 

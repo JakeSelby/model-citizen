@@ -9,7 +9,8 @@ and the browser's own back and forward; each kind of Home queue item and its one
 empty queue and the digest; Sessions sorted, filtered, empty and fed a malformed transcript;
 a routine's detail, a failing run, a run refused while another holds the lock, and the install
 and remove refusals of a home that is not the account's own; and Baseline recorded twice, its
-label refusals, and the guided first run left midway and resumed. Each negative path asserts
+label refusals, and the guided first run left midway and resumed. It also covers where a link
+leaves a person: the scroll position, the keyboard focus and the nav. Each negative path asserts
 the words the page shows and that nothing changed. The fixture and its seals are described in
 ``studio_e2e_support``; the module runs only with ``STUDIO_E2E=1``. No test reaches a model
 client, the network or the real ``launchctl``.
@@ -1062,6 +1063,7 @@ class FirstRunPaths(ShellE2E):
                   ".some(label => label.textContent.trim().startsWith('Name'))",
                   "the identity fields did not load", seconds=60)
         self.js("__setLabelValue('Name', %s)" % json.dumps(name))
+        self.js("__setLabelValue('Role', 'Runs the demo')")
         self.click("Save and continue")
         self.wait("__has('Each pick previews its operative text')", "preferences did not render",
                   seconds=120)
@@ -1181,6 +1183,193 @@ class FirstRunPaths(ShellE2E):
         time.sleep(2)
         self.assertEqual(self.js("document.querySelectorAll('.first-run-banner').length"), 0,
                          "Home still offered setup after it completed")
+
+
+# ------------------------------------------------------------------------------------------
+# Where a link leaves a person, Home after something on it was solved, and the example identity.
+
+WIDTH, HEIGHT = 1280, 800
+FOCUSED = "document.activeElement?.%s ?? ''"
+OVERDUE = datetime.timedelta(days=3)
+ROUTINES = ("hook-liveness", "rule-adherence")
+CONTEXT_ITEM = "context:over-limit"
+
+
+class ArrivalE2E(ShellE2E):
+    def top(self, selector: str) -> float:
+        return self.js("document.querySelector(%s).getBoundingClientRect().top" % json.dumps(selector))
+
+    def scroll_y(self) -> float:
+        return self.js("Math.round(window.scrollY)")
+
+    def scroll_to(self, top: int) -> None:
+        self.wait("(window.scrollTo(0, %d), Math.round(window.scrollY) === %d)" % (top, top),
+                  "the page is not long enough to scroll to %d" % top, seconds=60)
+
+    def press_enter_on(self, selector: str) -> None:
+        """Focus a control and activate it with a real Enter key."""
+        self.js("document.querySelector(%s).focus()" % json.dumps(selector))
+        self.assertTrue(self.js("document.activeElement === document.querySelector(%s)" % json.dumps(selector)))
+        key = {"key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13}
+        self.devtools.call("Input.dispatchKeyEvent", dict(key, type="keyDown", text="\r"))
+        self.devtools.call("Input.dispatchKeyEvent", dict(key, type="keyUp"))
+
+    def open_home_with(self, item: str) -> str:
+        self.viewport(WIDTH, HEIGHT)
+        self.open("#/home")
+        self.wait(_queue_row(item) + " !== null", "Home never listed " + item, seconds=180)
+        return "tr[data-item-id=%s] a" % json.dumps(item)
+
+
+class LinkArrival(ArrivalE2E):
+    def prepare_home(self):
+        seed_sort_sessions(self.home)
+
+    def test_see_drift_ends_with_its_section_in_view_once_the_page_has_loaded(self):
+        link = self.open_home_with("drift:projection")
+        self.press_enter_on(link)
+        self.wait("document.querySelector('#governed-sync') !== null", "Changes did not open", seconds=60)
+        self.settle("Changes never finished loading", seconds=120)
+        header = self.js("document.querySelector('.studio-header').getBoundingClientRect().bottom")
+        top = self.top("#governed-sync-title")
+        self.assertGreaterEqual(top, header - 1, "the section heading is under the header")
+        # The section ends the page, so it lands whole at the foot of the window, not at its top.
+        self.assertLessEqual(self.js("document.querySelector('#governed-sync').getBoundingClientRect().bottom"),
+                             HEIGHT, "the page stopped short of the section the link names")
+        self.assertEqual(self.js(FOCUSED % "id"), "governed-sync-title")
+
+    def test_a_section_stops_being_held_once_the_person_scrolls(self):
+        self.viewport(WIDTH, HEIGHT)
+        self.open("#/changes#governed-sync")
+        self.settle("Changes never finished loading", seconds=120)
+        self.devtools.call("Input.dispatchMouseEvent", {
+            "type": "mouseWheel", "x": 700, "y": 400, "deltaX": 0, "deltaY": -500})
+        self.wait("document.querySelector('#governed-sync-title').getBoundingClientRect().top > 300",
+                  "the wheel did not scroll the page")
+        before = self.scroll_y()
+        self.js("document.querySelector('#main-content').append(document.createElement('hr'))")
+        self.js("new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
+        self.assertEqual(self.scroll_y(), before, "the page took the scroll back from the person")
+
+    def test_a_new_page_opens_at_its_top_and_back_and_forward_restore(self):
+        self.viewport(WIDTH, 400)  # Short, so that both pages are longer than the window.
+        self.open("#/changes")
+        self.settle("Changes never finished loading", seconds=120)
+        self.scroll_to(700)
+        self.nav("Sessions")
+        self.wait_heading("Sessions")
+        self.assertEqual(self.scroll_y(), 0, "a new page kept the old scroll position")
+        self.settle("Sessions never finished loading", seconds=120)
+        self.scroll_to(200)
+        self.js("history.back()")
+        self.wait_heading("Changes")
+        self.wait("Math.abs(window.scrollY - 700) < 5", "back did not restore the earlier position")
+        self.js("history.forward()")
+        self.wait_heading("Sessions")
+        self.wait("Math.abs(window.scrollY - 200) < 5", "forward did not restore the earlier position")
+
+    def test_the_navigation_stays_in_view_on_a_long_page(self):
+        self.viewport(WIDTH, HEIGHT)
+        self.open("#/changes")
+        self.settle("Changes never finished loading", seconds=120)
+        self.scroll_to(1200)
+        for label, selector in (("first", ".nav-link"), ("Baseline", ".nav-foot .nav-link")):
+            with self.subTest(link=label):
+                box = self.js("(b => [b.top, b.bottom])(document.querySelector(%s).getBoundingClientRect())"
+                              % json.dumps(selector))
+                self.assertGreaterEqual(box[0], 0)
+                self.assertLessEqual(box[1], HEIGHT)
+        # A window shorter than the nav scrolls the nav itself, so its last link is still reached.
+        self.viewport(WIDTH, 360)
+        self.wait("document.querySelector('.studio-navbar').getBoundingClientRect().height === 360",
+                  "the nav is taller than the window")
+        self.js("document.querySelector('.nav-foot .nav-link').focus()")
+        self.wait("document.querySelector('.nav-foot .nav-link').getBoundingClientRect().bottom <= 360",
+                  "Baseline could not be reached in a short window")
+        # On a phone the nav is a strip at the top of the page and scrolls away with it.
+        self.viewport(400, HEIGHT)
+        self.scroll_to(1200)
+        self.assertLess(self.js("document.querySelector('.studio-navbar').getBoundingClientRect().bottom"), 0)
+
+    def test_enter_on_see_sessions_moves_focus_to_the_new_pages_heading(self):
+        self.press_enter_on(self.open_home_with(CONTEXT_ITEM))
+        self.wait_heading("Sessions")
+        self.wait("document.activeElement === document.querySelector('main h1')",
+                  "focus was left on the page body")
+
+    def test_the_first_page_of_a_tab_takes_no_focus(self):
+        self.viewport(WIDTH, HEIGHT)
+        self.open("#/sessions")
+        self.wait_heading("Sessions")
+        self.settle("Sessions never finished loading")
+        self.assertEqual(self.js(FOCUSED % "tagName"), "BODY", "opening the Studio skipped the skip link")
+
+
+class SolvedItems(ArrivalE2E):
+    def prepare_home(self):
+        for name in ROUTINES:
+            install_plist(self.home, name, age=OVERDUE)
+
+    def test_a_routine_run_takes_focus_to_its_result_and_leaves_home(self):
+        items = ["routines:%s:overdue" % name for name in ROUTINES]
+        for item in items:
+            self.open_home_with(item)
+        self.nav("Routines")
+        for name in ROUTINES:
+            button = "tr[data-routine=%s] button[aria-label^=\"Run now\"]" % json.dumps(name)
+            self.wait("document.querySelector(%s)?.disabled === false" % json.dumps(button),
+                      "Run now was not ready", seconds=60)
+            self.press_enter_on(button)
+            self.wait("document.querySelector('main .mantine-Alert-root')?.textContent.startsWith(%s)"
+                      % json.dumps(name), "the run showed no result", seconds=180)
+            self.wait("document.activeElement?.matches('main .mantine-Alert-root')",
+                      "focus was not on the run's result")
+        self.nav("Home")
+        self.wait(" && ".join(_queue_row(item) + " === null" for item in items),
+                  "Home still called a routine that ran overdue", seconds=5)
+
+    def test_drift_a_sync_repaired_is_never_shown_again(self):
+        self.open_home_with("drift:projection")
+        self.nav("Sessions")
+        synced = self.cli("sync", timeout=180)
+        self.assertEqual(synced.returncode, 0, synced.stderr or synced.stdout)
+        status, home = self.api("GET", "/api/home")
+        self.assertEqual(status, 200)
+        self.assertNotEqual(home["drift"]["status"], "drift", "Home answered the state before the sync")
+        self.nav("Home")
+        self.wait("__has('The projected files match the selection.')",
+                  "the open page never reached the current state", seconds=120)
+        self.assertTrue(self.js(_queue_row("drift:projection") + " === null"))
+
+
+class ExampleIdentity(ArrivalE2E):
+    def setUp(self):
+        super().setUp()
+        self.discard_after(FIRST_RUN_DRAFT)
+
+    def test_the_example_identity_is_a_placeholder_and_is_not_accepted(self):
+        example = json.loads((self.checkout.root / "config.example.json").read_text(encoding="utf-8"))["identity"]
+        self.open("#/baseline?guide=first-run")
+        self.click("Continue", seconds=60)
+        self.click("Create the draft")
+        self.wait("[...document.querySelectorAll('label')].some(l => l.textContent.trim().startsWith('Name'))",
+                  "the identity fields did not load", seconds=180)
+        for label, key in (("Name", "name"), ("Role", "role"), ("GitHub", "github")):
+            with self.subTest(field=label):
+                shown = self.js("(i => [i.value, i.placeholder])(__labelled(%s))" % json.dumps(label))
+                self.assertEqual(shown, ["", example[key]])
+        self.click("Save and continue")
+        self.wait("__has('Fix the highlighted fields. Nothing was saved.')", "the example identity was accepted",
+                  seconds=120)
+        self.assertEqual(self.js("[__labelled('Name'), __labelled('Role')].map(i => i.getAttribute('aria-invalid'))"),
+                         ["true", "true"])
+        self.js("__setLabelValue('Name', %s)" % json.dumps(example["name"]))
+        self.js("__setLabelValue('Role', 'Runs the demo')")
+        self.click("Save and continue")
+        self.wait("__has('is still the example value; enter your own')", "the typed example was accepted", seconds=120)
+        self.js("__setLabelValue('Name', 'Casey Example')")
+        self.click("Save and continue")
+        self.wait("__has('Each pick previews its operative text')", "a real identity was refused", seconds=120)
 
 
 if __name__ == "__main__":
