@@ -4,7 +4,7 @@
     "commit": "8ce2a65d444051c0244b86ab36ea31df98094531",
     "version": "0.9.0"
   },
-  "candidate_commit": "4e8351e01b972e365593a39dfe218770e57df7be",
+  "candidate_commit": "8dd1e0942059aa6b0326435dc8865e22fed29bdd",
   "cases": [
     {
       "name": "clean-install-idempotent-uninstall",

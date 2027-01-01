@@ -394,6 +394,8 @@ All notable changes to this project are documented here. The format follows
 
 - The Studio no longer shows values it never recorded: Stances > Settings shows the configured variant, an applied draft that was never tested reads "Not tested", Home drops items once they are solved, an empty period is not shown as a drop, and a Harness page dates a value's last change by when it changed. A link lands on the section or page it names with the navigation in view, a draft can be discarded from Changes, an unsent Settings edit survives leaving the page, guided setup refuses the example identity, keyboard focus follows the action, and a draft save waits up to three seconds for the draft lock before it is refused. (#1441)
 
+- A Studio draft is no longer asked for a changelog fragment. Once a draft held a checkpoint that edited a core module, every later save in it was refused with the repository's own release rule, because the lint read the draft as a branch proposed to the project; a draft is a local change to your own harness and owes no fragment. The same refusal failed the test suite on `main`. (#1449)
+
 ## [0.15.0] — 2026-10-12
 
 ### Added

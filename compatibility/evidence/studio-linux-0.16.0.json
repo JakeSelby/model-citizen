@@ -1,10 +1,10 @@
 {
   "browser": {
     "family": "chrome",
-    "version": "Google Chrome 159.0.8154.58",
+    "version": "Google Chrome 159.0.8154.112",
     "version_policy": "stable-channel"
   },
-  "candidate_commit": "4e8351e01b972e365593a39dfe218770e57df7be",
+  "candidate_commit": "8dd1e0942059aa6b0326435dc8865e22fed29bdd",
   "cases": [
     {
       "name": "loopback-only-bind",
