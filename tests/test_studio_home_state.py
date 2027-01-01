@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# test-lane: serial (wall-clock limit)
 """Home after the state changed: a cached slow read is never answered for a home that has moved on."""
 from __future__ import annotations
 
