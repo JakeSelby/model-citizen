@@ -29,6 +29,7 @@ import { saveColorScheme, savedSchemeRead, type ColorScheme } from "./preference
 import { LiveUpdateControls, LiveUpdatesProvider } from "./live/LiveUpdates";
 import { EvalsPage } from "./evals/EvalsPage";
 import { useHeaderHeight } from "./shell/headerHeight";
+import { usePageArrival } from "./shell/pageArrival";
 import { StudioNav } from "./shell/StudioNav";
 import { RoutinesPage } from "./routines/RoutinesPage";
 import { StancesPage } from "./pages/harness/StancesPage";
@@ -49,6 +50,7 @@ function StudioFrame() {
   const [themeReady, setThemeReady] = useState(false);
   const header = useRef<HTMLElement>(null);
   useHeaderHeight(header);
+  usePageArrival();
   useChangesLiveRefresh();
 
   function skipNavigation(event: MouseEvent<HTMLAnchorElement>) {

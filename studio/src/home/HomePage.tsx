@@ -2,8 +2,7 @@
 // `GET /api/home` (`citizen home --json`). It replaces the Hub as the Studio's first page.
 import { Badge, Box, Button, Group, List, Stack, Table, Text, Title } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect } from "react";
-import { Link, useLocation } from "react-router-dom";
+import { Link } from "react-router-dom";
 
 import { CommandChip, EvidenceState } from "../components/StudioKit";
 import { refusalText } from "../shell/refusals";
@@ -123,11 +122,6 @@ export function HomeView({ report }: { report: HomeReport }) {
 
 export function HomePage() {
   const home = useQuery(homeQuery);
-  const location = useLocation();
-  useEffect(() => {
-    // A link to `/home#drift` lands on the section once it has rendered.
-    if (location.hash && home.data) document.getElementById(location.hash.slice(1))?.scrollIntoView({ block: "start" });
-  }, [location.hash, home.data]);
   return <Stack gap="lg">
     <div className="page-heading">
       <Title order={1}>Home</Title>

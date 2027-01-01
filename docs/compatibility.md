@@ -9,9 +9,12 @@ A **qualified** entry requires native evidence for its exact runtime, client and
 **Unqualified** means no complete passing evidence, **planned** means no current integration,
 and **unsupported** means a combination explicitly outside the integration contract.
 
-Claude Code and Codex are this release's integration targets. The v0.15.0 stable floor qualifies
-the Claude Code CLI on macOS and Linux from complete scripted records. The first-live hand
-comparisons tracked by #741 were explicitly deferred to v0.16.0 and remain a catalog limitation until its round records them. The Codex CLI is
+Claude Code and Codex are this release's integration targets. The v0.16.0 release was
+made under the native round's suspension (#1439): it is tested by the Gate, the hosted checks
+and the browser suites and is not natively qualified, so neither Claude Code CLI target reads
+qualified for it. The v0.15.0 stable floor, the last natively qualified release, qualifies those
+two targets from complete scripted records. The first-live hand comparisons tracked by #741 were explicitly deferred,
+now to v0.17.0, and remain a catalog limitation. The Codex CLI is
 outside that contract until a
 scripted qualification round agrees with a hand-driven one, so the v0.11.1 stable floor remains
 the last one qualifying the Codex CLI on macOS and Linux. The Claude Code and Codex VS Code surfaces, Codex Desktop on macOS and the Claude Code
@@ -20,6 +23,13 @@ skills, roles, commands and output style only; the ownership journal, stance sel
 Codex projection and the hooks come from `bin/citizen install`, and
 [runtime installation](runtime-installation.md) states the difference. Do not read successful source generation or deterministic tests as native
 client qualification.
+
+Since 2026-12-31 the native qualification round is suspended as a release requirement, pending a
+reassessment ([#1439](https://github.com/JakeSelby/model-citizen/issues/1439)). Releases gate on the
+repository's Gate, the hosted checks and the browser suites meanwhile. A release made under the
+suspension is tested but not natively qualified: its clients read `unqualified` and its limitations
+say why. The procedure below is unchanged, and what a release must carry under the suspension is in
+[releasing](releasing.md#while-the-native-round-is-suspended).
 
 ## What qualified means at each level
 
@@ -38,7 +48,8 @@ a stance entry or on `role_execution` in `adapters/<runtime>/capabilities.json`;
 must be one of the catalog's `required_cases`. Listing cases under a capability that is not
 `qualified`, or claiming `qualified` without them, is a contradiction between the two files:
 `bin/citizen compatibility --release-check` blocks the release and the test suite fails. Today no
-adapter names a case, so every capability cell below reads `unqualified`. `bin/citizen compatibility --json` emits both levels,
+adapter names a case, so every capability cell below reads `unqualified`, and because 0.16.0 was
+released under the suspension no client row is qualified either. `bin/citizen compatibility --json` emits both levels,
 each client row carrying its derived `capabilities`. The capability-by-client layout follows the
 generated matrix in [wshobson/agents' `docs/harnesses.md`](https://github.com/wshobson/agents/blob/main/docs/harnesses.md).
 
@@ -56,9 +67,7 @@ reaches Codex as projected prose alone. The marketplace install reads `advisory`
 reason that it installs no hooks at all.
 
 <!-- harness:compatibility:start -->
-**Qualified:** `claude-code-cli-macos`, `claude-code-cli-linux`.
-
-**Unqualified:** `claude-code-vscode-macos`, `claude-code-plugin-marketplace`, `codex-cli-macos`, `codex-vscode-macos`, `codex-desktop-macos`, `codex-cli-linux`.
+**Unqualified:** `claude-code-cli-macos`, `claude-code-vscode-macos`, `claude-code-cli-linux`, `claude-code-plugin-marketplace`, `codex-cli-macos`, `codex-vscode-macos`, `codex-desktop-macos`, `codex-cli-linux`.
 
 **Planned:** `cursor`, `grok`.
 
@@ -207,8 +216,8 @@ preserving the historical evidence file. Unknown cases and result values are rej
 The runner appends each finished case to a durable log as the case completes, so a killed round
 costs the case it was running rather than the round; rebuild the surviving cases into a record
 with `--from-progress`, and link that partial record as the partial record it is.
-The CLI verifies these records and `bin/citizen compatibility --release-check` fails until all
-required clients are qualified. A reviewer must assess the observations; a JSON label alone is
+The CLI verifies these records and, unless the round is suspended,
+`bin/citizen compatibility --release-check` fails until all required clients are qualified. A reviewer must assess the observations; a JSON label alone is
 not empirical evidence.
 
 ### Where each target runs, and what it needs

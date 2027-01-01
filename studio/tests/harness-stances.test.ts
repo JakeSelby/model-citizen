@@ -10,10 +10,12 @@ import type { DraftSelectionSave, SelectionControls } from "../src/configure/api
 import { periodsQuery } from "../src/harness/api.ts";
 import { HarnessFrame } from "../src/harness/HarnessPage.tsx";
 import type { DraftChange, PeriodRow, PeriodsResponse } from "../src/harness/model.ts";
+import { selectionQuery } from "../src/selection/api.ts";
+import type { SelectionReport } from "../src/selection/model.ts";
 import { SettingsTable } from "../src/harness/SettingsTable.tsx";
 import { StancesPage, STANCES_QUESTION, stanceSettings } from "../src/pages/harness/StancesPage.tsx";
 import {
-  lastChanges, saveStanceDraft, selectionChanges, settingRowsFromControls, settingRowsFromPeriods,
+  lastChanges, saveStanceDraft, selectionChanges, settingRowsFromControls, settingRowsFromSelection,
   stanceLabel, STANCE_FIELDS, STANCE_METRICS,
 } from "../src/pages/harness/stancesModel.ts";
 
@@ -48,8 +50,22 @@ const CONTROLS: SelectionControls = {
   core_acknowledged: false,
 };
 
+// Hand-typed in the shape `POST /api/selection` answers with. Voice was configured after the last
+// session: its newest period still says concise.
+const row = (unit: string, value: string | null) => ({
+  unit, value, source: "user", source_file: "config.json", saved: true, overridden: [],
+});
+const SELECTION: SelectionReport = {
+  schema_version: 1, repository: "", project_file: "", selection: {},
+  mode: { source: "default", value: null, source_file: "", saved: true, overridden: [] },
+  groups: [{ kind: "rules", rows: [row("secrets", "on")] },
+    { kind: "stances", rows: [row("cost", "balanced"), row("voice", "scannable"), row("plan-ceremony", null)] }],
+  budgets: [], commands: { selection: "", budget: "" },
+};
+
 function render(path: string, response: PeriodsResponse | null): string {
   const client = new QueryClient();
+  client.setQueryData(selectionQuery.queryKey, SELECTION);
   if (response) client.setQueryData(periodsQuery("stances").queryKey, response);
   return renderToStaticMarkup(h(MantineProvider, {}, h(QueryClientProvider, { client },
     h(MemoryRouter, { initialEntries: [path] }, h(StancesPage)))));
@@ -90,14 +106,16 @@ test("before the periods arrive the page says so", () => {
   assert.ok(render("/harness/stances", null).includes("Reading measurement periods"));
 });
 
-test("Settings shows each stance's variant read-only until a draft is loaded", () => {
-  const rows = settingRowsFromPeriods(ROWS);
-  assert.deepEqual(rows.map((row) => [row.item_id, row.values.variant, row.options]),
-    [["cost", "balanced", undefined], ["voice", "concise", undefined]]);
+test("Settings shows each stance's configured variant, not the last one a session ran, until a draft is loaded", () => {
+  const rows = settingRowsFromSelection(SELECTION, ROWS);
+  assert.deepEqual(rows.map((row) => [row.item_label, row.values.variant, row.options]),
+    [["Cost", "balanced", undefined], ["Voice", "scannable", undefined], ["Plan ceremony", "", undefined]]);
   assert.deepEqual([rows[0].last_changed, rows[1].last_changed], [null, "2026-10-09T12:00:00Z"]);
   assert.equal(rows[1].last_change_note, "variant · measuring, day 4 of 7");
   const html = render("/harness/stances?tab=settings", { surface: "stances", rows: ROWS });
   assert.ok(html.includes("Stances: settings"));
+  const voice = /<tr[^>]*data-item="voice"[^>]*>([\s\S]*?)<\/tr>/.exec(html)?.[1] ?? "";
+  assert.ok(voice.includes(">scannable<") && !voice.includes("concise"), voice);
   assert.ok(html.includes("Save into draft"));
   assert.ok(html.includes("Pick or create a draft"));
   assert.ok(!html.includes('aria-label="Variant: Voice"'), "no select before a draft");
@@ -113,6 +131,8 @@ test("a loaded draft offers each stance's alternatives, keeping an unset one bla
   assert.equal(stanceLabel("build-vs-buy"), "Build vs buy");
   const state = stanceSettings({ isPending: true, isError: false }, { name: "d1", revision: "r1", controls: CONTROLS });
   assert.equal(state.state, "ready");
+  assert.equal(stanceSettings({ isPending: false, isError: false, data: SELECTION }, null).state, "ready",
+    "the configured variants do not wait for the periods");
   assert.deepEqual(stanceSettings({ isPending: true, isError: false }, null), { state: "loading" });
   assert.deepEqual(stanceSettings({ isPending: false, isError: true, error: new Error("unreadable") }, null),
     { state: "error", message: "unreadable" });

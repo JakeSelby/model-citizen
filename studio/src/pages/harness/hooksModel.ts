@@ -118,6 +118,7 @@ export function worstFirst(entries: ActivityEntry[]): ActivityEntry[] {
 
 export type DraftState = {
   draft: string;
+  draft_id?: string;
   revision: string;
   controls: SelectionControls;
   values: Record<string, unknown>;

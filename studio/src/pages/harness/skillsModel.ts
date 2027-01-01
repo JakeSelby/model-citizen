@@ -6,6 +6,7 @@
 
 import { useQuery } from "@tanstack/react-query";
 
+import { lastSwitch } from "../../harness/model";
 import type { DraftChange, MetricColumn, PeriodRow, SettingField, SettingRow } from "../../harness/model";
 import type { LibraryModule, LibraryPayload } from "../../library/model";
 
@@ -221,16 +222,15 @@ export function skillSettings(library: LibraryPayload): SettingRow[] {
 }
 
 /**
- * Each switched skill's Settings row dated by the period its switch started, from the Efficacy
- * rows: a skill with more than one period was switched on its newest period's first day.
+ * Each switched skill's Settings row dated by the period its last switch started, from the Efficacy
+ * rows.
  */
 export function withSwitchDates(rows: SettingRow[], periods: PeriodRow[] | undefined): SettingRow[] {
   const spans = new Map<string, PeriodRow[]>();
   for (const row of periods ?? []) spans.set(row.item_id, [...(spans.get(row.item_id) ?? []), row]);
   return rows.map((row) => {
-    const seen = spans.get(row.item_id) ?? [];
-    if (seen.length < 2) return row;
-    const newest = seen.reduce((a, b) => (b.period.start > a.period.start ? b : a));
+    const newest = lastSwitch(spans.get(row.item_id) ?? []);
+    if (!newest) return row;
     return { ...row, last_changed: newest.period.start, last_change_note: `Switched to ${loadLabel(newest.setting_label)}` };
   });
 }

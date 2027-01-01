@@ -398,12 +398,21 @@ def _public_values(config: Dict[str, Any]) -> Dict[str, Any]:
     return values
 
 
+def _example_identity(root: Path, config: Dict[str, Any]) -> List[str]:
+    """The identity fields still at the example value, by the rule `citizen doctor` reports."""
+    from . import selection
+    if not isinstance(config.get("identity", {}), dict):
+        return []
+    return ["identity." + name
+            for name in selection._harness_module(Path(root)).placeholder_identity(config)]
+
+
 def read(root: Path, name: str) -> Dict[str, Any]:
     try:
         item = drafts.read_config(Path(root), name)
     except drafts.DraftError as exc:
         return {"status": "unavailable", "message": str(exc), "draft": {},
-                "values": {}, "warnings": []}
+                "values": {}, "example_identity": [], "warnings": []}
     config = item["config"]
     errors, warnings = _validate_candidate(Path(root), config)
     return {
@@ -411,6 +420,7 @@ def read(root: Path, name: str) -> Dict[str, Any]:
         "message": errors[0]["message"] if errors else "Draft configuration is ready.",
         "draft": item["draft"],
         "values": _public_values(config),
+        "example_identity": _example_identity(Path(root), config),
         "warnings": warnings,
     }
 
@@ -447,6 +457,11 @@ def _preview(root: Path, name: str, changes: Any) -> Dict[str, Any]:
             changed_value = existing is missing or coerced != existing
         if changed_value:
             changed.append(path)
+    refused = {error["path"] for error in errors}
+    checked = {path for path in changes if path.startswith("identity.")} - refused
+    if checked:
+        errors.extend({"path": path, "message": "is still the example value; enter your own"}
+                      for path in _example_identity(Path(root), candidate) if path in checked)
     dependency_errors, warnings = _validate_candidate(Path(root), candidate)
     errors.extend(dependency_errors)
     return {

@@ -10,7 +10,7 @@ import { periodText, shortDate } from "../harness/model";
 import type { Line } from "../reports/trends/model";
 import { useAutoTrim, useBeforeAfter, useEvalsTrends, usePreregistrations, useQualification } from "./api";
 import {
-  OBSERVATIONAL_BADGE, changeText, codeSpans, filterBoundaries, parseEvalsTab, registeredResults, resultText, shareText,
+  OBSERVATIONAL_BADGE, changeText, codeSpans, emptyPeriodText, filterBoundaries, parseEvalsTab, registeredResults, resultText, shareText,
   statusTone, tokensText,
   type AutoTrim, type BeforeAfter, type Boundary, type EvalsTab, type ObservationalLabel, type Preregistrations,
   type Qualification,
@@ -164,10 +164,11 @@ export function BeforeAfterView({ data, surface = null, item = null }: { data: B
                 <Text size="sm">{boundary.from ?? "(earlier setting)"} → {boundary.to}</Text>
                 <Text size="xs" c="dimmed">{boundaryWhen(boundary)}</Text>
                 <Text size="xs" c="dimmed">Before {periodText(boundary.before.period)}; after {periodText(boundary.after.period)}{boundary.after.status === "measuring" ? `, measuring day ${boundary.after.measuring_day ?? 1} of ${data.window_days}` : ""}</Text>
+                {emptyPeriodText(boundary) && <Text size="xs" data-no-sessions>{emptyPeriodText(boundary)}</Text>}
               </Table.Th>}
               <Table.Td>{change?.key.replace(/_/g, " ") ?? "No metrics"}</Table.Td>
-              <Table.Td className="harness-num">{change?.before ?? "–"}</Table.Td>
-              <Table.Td className="harness-num">{change?.after ?? "–"}</Table.Td>
+              <Table.Td className="harness-num">{(boundary.before.no_sessions ? null : change?.before) ?? "–"}</Table.Td>
+              <Table.Td className="harness-num">{(boundary.after.no_sessions ? null : change?.after) ?? "–"}</Table.Td>
               <Table.Td className="harness-num">{change ? changeText(change) : "–"}</Table.Td>
             </Table.Tr>)}
           </Table.Tbody>)}

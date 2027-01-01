@@ -6,49 +6,395 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.16.0] — 2027-01-01
+
+### Added
+
+- Added `citizen studio`: a loopback-only standard-library server with foreground and detached
+  lifecycle control, JSON status, safe instance reuse, occupied-port fallback and clean shutdown. (#964)
+
+- Studio now accepts browser traffic only after a one-shot local launcher exchange, with an exact
+  localhost origin, host-only session, Origin and CSRF enforcement, hardened responses, secret-safe
+  serialization and descriptor-anchored file roots. (#965)
+
+- The Studio now has a pinned React, TypeScript, Vite and Mantine workspace with a responsive operational shell, a committed browser bundle, complete dependency notices and a CI rebuild check that names stale output. (#966)
+
+- Studio now shares an accessible light and dark frame, a theme selector, reusable evidence components, and copyable CLI commands with success and refusal feedback. (#967)
+
+- The Studio Hub now shows installed and stable versions, doctor checks and fixes, projection drift,
+  the active mode, and recent runs from the same sources as the CLI, without applying updates or sync. (#968)
+
+- Studio Configure now shows the effective mode and every selected rule, stance, hook, skill, workflow and role with its source layer, source file and overridden values; session environment values stay visibly unsaved, and Claude Code and Codex show the same always-loaded limits enforced by `citizen lint`. (#969)
+
+- Studio now lists every core and external module with collision warnings, selection provenance, manifest data, source and rendered views, runtime projections, and estimated static context cost. (#970)
+
+- Studio Activity now pages through decisions, governed Studio changes, and ownership provenance with filters and source links. (#971)
+
+- Studio now reflects configuration, module, ledger, and run-store changes within two seconds through
+  an authenticated live connection, with scoped refreshes, reconnect replay, and pause/resume controls. (#972)
+
+- Added `citizen draft create|list|diff|rebase|discard` and the shared draft core: changes live in a
+  managed worktree, configuration stays private, saves are revisioned and idempotent, and nothing
+  mutates the live checkout, configuration or projections. (#973)
+
+- Studio can now change modes, stance variants, and module switches inside a managed draft, with the CLI's dependency and core-hook checks plus before-and-after selection, operative-text, and context-budget previews. (#974)
+
+- The Studio Configure page and matching `citizen draft settings` commands now edit identity, permissions, primitive roots, telemetry, governance and integrations through schema-driven forms inside a validated draft checkpoint; header credentials remain reference-only and are never read or displayed. (#975)
+
+- Studio can now hand-edit an existing draft-owned rule, skill, or stance with live shared lint,
+  Claude Code and Codex context budgets, bounded projection previews, and an explicit digest-guarded
+  checkpoint that never mutates the installed harness. (#976)
+
+- Studio can now add a rule, skill, stance variant or mode to a draft's personal root from a template,
+  offering to create and register the root, with its manifest checked before save; or fork a core rule
+  or skill into that root, switching the original off in the same draft and showing an upstream diff
+  in the Library once the original changes. `citizen draft module templates|plan|add|library` do the same. (#977)
+
+- Studio can now review a draft against its base, with every changed file and configuration key, its
+  lint and resolution checks, the context-budget delta and the exact commands, then apply it under the
+  sync lock: the draft's personal root moves to `~/.config/agent-harness/personal-primitives`, each key
+  goes through `citizen config set`, then `citizen sync` and the doctor checks run. Apply refuses a
+  draft with findings, a held lock (naming its holder) or an in-place core edit, which gets a fork and
+  a contribution branch instead. `citizen draft review|apply` do the same. (#978)
+
+- An applied draft can now be rolled back in one step, from Activity or with `citizen draft rollback
+  <apply-id>`: it previews the reverse diff, then restores the configuration keys and personal-root
+  files the apply wrote, from the apply journal, and runs `citizen sync` and the doctor checks under
+  the same locks. With nothing changed since, the configuration, the root and the projections return
+  byte for byte. A later apply still in effect that touched the same keys or files, or a later hand
+  edit, refuses the rollback by name and is kept. Each rollback is journalled and shown in Activity,
+  linked to the apply it reversed, and can itself be rolled back. (#979)
+
+- Added a declarative suite catalog and the `citizen runs start|list|show|cancel` supervisor: runs use
+  validated argv arrays without a shell, capture their output, queue after three concurrent processes,
+  survive their launching CLI, recover explicitly, time out, and cancel whole process groups. (#980)
+
+- Studio runs now keep tamper-evident result sidecars and a rebuildable history index that imports
+  existing benchmark and native-acceptance evidence with explicit list-price-equivalent cost labels. (#981)
+
+- Studio can discover, launch, stream and cancel the free local suites, including one Python test selected by module, class or test identity. (#982)
+
+- Studio now keeps keyset-paged run history, run and case detail, bounded logs, canonical reruns, lineage, and commit-scoped flaky-test marks. (#983)
+
+- Studio run targets now resolve the installed checkout, an exact release, a branch or commit, a
+  managed worktree, or a saved draft to one immutable commit before launch. Each target is synced into
+  its own disposable home, dirty worktrees become snapshot commits without changing their checkout,
+  and draft configuration travels with the draft while the live home remains untouched. (#984)
+
+- Studio paid runs now show a same-suite, same-scale estimate and their per-process and whole-set
+  caps before they can start. Completed cases and spend remain recorded when a cap or provider usage
+  limit stops the set, and API-credit usage is distinguished from subscription-plan usage. (#985)
+
+- Studio can select native acceptance cases, preserve their partial evidence, resume unfinished work,
+  and retry a failed case against the same commit with a fresh log. Paid launch stays unavailable for
+  a client that cannot enforce the displayed in-flight spend cap. (#986)
+
+- The Studio live replay now requires two explicit targets, applies the shared spend guard, preserves and indexes native replay rows, and reports cost per passed task and pass rate by target, task and arm. (#987)
+
+- Studio runs the evaluation tiers from the Experiments page: offline rule detection over a saved
+  replay's streams, the hook replay matrix as a grid of every hook, stance variant and recorded call,
+  and the micro tier against a chosen target. A rule's Library page gains "Test this rule", which
+  runs that rule's unit eval, the two-by-two against the economy concern, and shows the result on
+  the page. The paid tiers go through the spend preview and its one-use confirmation, run
+  exploratory and write no history row. Every result is the engine's own output, shown field for
+  field, and a tier whose engine is not in the checkout is left out of the catalog. (#988)
+
+- Studio now compares two finished replay targets side by side, paired by task. The candidate's
+  harness rows are compared with the base's through `replay_stats.compare`, and every reading,
+  interval and trial count is shown as the engine reports it, so an interval that spans no effect
+  reads inconclusive whatever its point estimate. Two targets that ran different task sets, models,
+  trials, evaluator packs or per-trial budget caps, or that did not finish what they requested,
+  are refused with each difference named; a draft side shows when it has
+  gone stale, and `citizen runs compare` gives the same answer from the command line. (#990)
+
+- Studio can now test a draft against the commit it was based on. Both run as one live replay
+  pair on the same tasks, model, trials, evaluator pack and caps, and before anything starts the
+  Studio says whether the trials can detect the change you name, from the engine's minimum
+  detectable effect, and offers the number of trials that would. The draft's page keeps the latest
+  verdict for each checkpoint with the engine's Cost-of-Pass and pass-rate readings, the spend and a
+  link to the full comparison, and marks a verdict stale once the draft changes. A draft runs
+  unregistered, so a draft test is exploratory and never says the draft helped; "helped" is shown
+  only for a citable comparison that meets the evidence standard's decision rule on the engine's
+  intervals, and a draft still at its base commit is refused.
+  `citizen draft test NAME` prints the same verdicts. (#991)
+
+- Studio now shows trends under Reports, reached from the Hub: each benchmark series by version and
+  date with its change notes, as ratios (never dollars), with the intervals SM-2 stored drawn on the
+  chart and stated in the table, and the static context figure by version. Every point is labelled
+  exploratory or pre-registered from its own row, and a line holding an exploratory point says so.
+  Beside them sits the project's proof set: each bound bundle's status and cards as `citizen
+  evidence verify --json` reports them, and which claims `product.json` publishes. (#992)
+
+- Studio now shows rule health under Reports, reached from the Library: one row per loaded rule
+  with the status and reason `citizen usage --rules` prints, each detector's hits over 7, 30 and 90
+  days, when it last fired, its labelled-corpus precision, its soft context-cost estimate and its
+  ablation effect. Every figure is the owning engine's own, hit counts are labelled exploratory,
+  a rule whose detector is under the precision floor or has no measured precision has its hits
+  marked unreliable, and a column with no evidence reads "not measured" with the reason. "Try
+  without it" creates a new draft with the rule switched off and its draft test ready to run;
+  nothing live changes. (#994)
+
+- `citizen usage --by session` groups spend per session, with a Codex session's subagents under their parent and a Studio run under its run id, and every priced `--json` report (`usage`, `--by role`, `--by provider`, `--by rebuild`, `--by adherence`) now carries `cost_basis: "list_price_equivalent"` and `price_as_of`, the oldest date among the price entries it used (`"unknown"` when one is undated or an undated override). `--by rebuild --json` also reports the window's `unpriced` breaks and `unpriced_calls`, and each token grouping reports how much of its dollars is spend recorded by Studio runs (`actual_spend_usd`), which is labelled as such rather than as a list price. The Studio's spend report reads the same documents through `citizen usage --json` (by day, model, role, repository, session, and cache rebuilds by cause), labels every dollar figure with that basis and date, and computes no total of its own; nothing is exported. (#995)
+
+- The Studio now opens a fresh install on a guided first run: it checks the install, starts a `first-run` draft, takes identity and a stance for each dimension with its preview, runs a free lint check, and applies the draft through the governed path, ending on the doctor result. Leaving it changes nothing live and keeps the draft to resume from Home, and `citizen draft first-run --json` reports the same state with the `citizen config set` sequence that reproduces its choices headless. `citizen init` and the installer's last line now point at `citizen studio`. Doctor's constrained-roles pointer no longer counts as an item needing attention, so a correctly configured home reads green. (#997)
+
+- Agents can run the whole Studio loop from `citizen` with `--json`: every Studio action now names a command that parses and prints the same object the Studio sends, and a test fails a route whose command does not. Paid replays, eval tiers, native acceptance and draft tests gained `citizen runs replay|eval|native|draft-test ACTION --request FILE`, which run the Studio's own admission, so their spend previews, confirmation tokens and target refusals are the Studio's. `citizen runs start` now refuses those paid suites and names the command to use, `citizen doctor --json` prints the Studio Overview, and `citizen catalog --library --json` prints the Studio Library. A new `studio-loop` skill teaches the loop, keeps spend and apply on the user's go, and hands over the `url` from `citizen studio --detach --json` instead of a screenshot. (#998)
+
+- The Studio now has a user guide, `docs/studio.md`, linked from the README, getting started and usage. It covers starting the Studio with `citizen studio` and its security
+  model (loopback only, launcher sign-in, session cookie, CSRF and Origin checks, a strict content
+  security policy and redacted secrets); drafts through `citizen draft`, including review, apply,
+  rollback and recover; the first run; runs and their targets, spend guard, native acceptance, live
+  replay, evaluation tiers and plugin eval import through `citizen runs`; testing and pre-registering
+  a draft with `citizen draft test`; comparing runs with `citizen runs compare`; and the trends, rule
+  health and spend reports; and the headless agent loop, `citizen runs replay|eval|native|draft-test`,
+  `citizen reports trends` and the studio-loop skill. A test checks every command the guide names,
+  including continued code lines, and each flag it shows, in code or in prose, against the CLI's
+  own parser. (#1001)
+
+- Studio now has a release-blocking macOS and Linux lifecycle qualification: it starts the shipped
+  server, proves its launcher and loopback boundary, loads the UI in Chrome, stops cleanly, and ties
+  the supported browser/platform matrix to records from the frozen release source. Release preflight
+  also rebuilds the committed browser bundle and refuses source drift. (#1002)
+
+- Studio run history now imports `claude plugin eval` results on reindex, with their cases, both arms and scores, skips any other result format version with a reason, and links each run to its original HTML report. (#1009)
+
+- The Studio shows the definitive evaluation as the engines report it: every stratum folder of a
+  multi-model run, config arms and long-session rows are indexed, and run detail carries each row's
+  engine fields with the layer scorecard and diff-quality judge beside them. The replay form picks a
+  pack's rule-targeted or outcome set by name, version, digest and set. The definitive launch is held
+  to the engine's registered budget and is refused until the engine registers one. (#1208)
+
+- Studio can now pre-register a draft test before running it, as an opt-in. The registration fixes
+  the draft's checkpoint, its base commit, the whole task set and pack, the trials per task, the model
+  and the change worth detecting, is filled in from the engine's pre-registration template and checked
+  by its gate, and is refused when the trials cannot detect that change at the repository's declared
+  variance, with the engine's minimum detectable effect and the trials that would. A registration
+  backs one run: the run that matches it exactly may read "helped" or "worse" by the evidence
+  standard's decision rule, any deviation leaves it exploratory, a second run under it is refused,
+  and any edit to the draft makes it stale. `citizen draft test NAME --register` takes the same path. (#1211)
+
+- A replay can now build its harness arm from a draft's configuration: `cost_bench.py replay --harness-config` installs the configuration in the arm's image once it resolves strictly against the tag, copies a primitive root from outside the checkout into the image without its host path, refuses a configuration it cannot apply with a named reason, and records the configuration digest on every harness row; an inherited or empty configuration leaves the plain harness arm. (#1269)
+
+- Every paid Studio run and every draft apply, rollback or recovery now needs a person at the Mac. The command grader asks about each one started from `citizen` in every permission mode, refusing it in `auto` and `bypassPermissions` with an approval code for that exact command; the confirm marker does not count. Then the CLI, and the Studio's own spend routes, check the request and then ask macOS for Touch ID or the login password, in a dialog that names the spend or the draft, before they spend or apply, and refuse with `person_confirmation_required` when that is declined or cannot be shown (off macOS, without a desktop session, or in Codex). A confirmation token, revision, flag, file or environment variable alone no longer starts one. Activity records each confirmation, even with the decision log switched off. (#1271)
+
+- The Touch ID or login-password dialog that guards a paid Studio run, an apply, a rollback or a recovery now comes from Model Citizen, with its own icon, and its reason line says who is asking, what will happen and why: "Model Citizen wants to ..., so ...", or "Model Citizen Studio" when the request came through the Studio. A small helper app is compiled and ad-hoc signed on your Mac from source in the repository the first time it is needed, and its signature hash is checked before each use; without the developer tools the check asks through `osascript` as before. `scripts/presence_check.py` now says which program asked. (#1284)
+
+- `citizen sync` projects the cost stance's context reset point into Claude Code's auto-compaction settings when a cost variant sets `context_reset_at`. The hand-off point is 90% of it, unless the variant sets or inherits a hand-off point below the reset point. A value the user set is kept, with a warning. (#1292)
+
+- After an automatic compaction or a clear, the session start reseeds the context from this session's
+  own task store and newest pre-compaction snapshot, skipping another session's task store, so the
+  agent carries on from its saved next steps. (#1295)
+
 ### Changed
+
+- `/land` and `/close-out` now refresh the handoff at task end, then, in a Claude desktop session only, clear the session so the next prompt starts small and reseeded from it. (#749)
+
+- Added a deterministic Studio bundle experiment: the candidate browser stack is pinned by lockfile,
+  three fresh builds receive separate source extractions and npm caches, every emitted file is hashed,
+  and a push-only Linux workflow publishes the manifests and fails on any missing, extra or differing
+  output. The first three macOS arm64 builds are byte-identical; cross-OS evidence remains pending. (#963)
+
+- Testing a draft whose configuration was edited now starts a replay instead of refusing it. The edit applies to both harness arms, the draft's configuration to its arm and the one it was created with to the base's, from one snapshot taken at launch, so the pair differs by the edit alone; such a replay is exploratory and writes no history row. An unedited draft still runs source-only. The Studio relays the engine's named refusal with its reason and shows both configuration digests the engine measured. Evaluation tiers keep refusing an edited draft. (#1270)
+
+- The Studio now has an operational look: a 220 px navbar and a 52 px header naming the page, the
+  version and the page's CLI command, a white canvas, and hairline sections with compact tables in
+  place of cards. The Hub opens on one number strip. One muted teal accent remains; red, amber and
+  green mark status only. A matching dark theme and the one-column phone layout carry the same
+  density. The new look itself changes no route, data or workflow. (#1274)
+
+- With the opt-in context reset on, the cost stance's hand-off block asks the agent to save the task
+  store and progress and carry on instead of asking you to start a fresh session. A new PreCompact
+  hook writes a redacted, git-ignored snapshot before each automatic compaction. (#1293)
+
+- The Studio's pages are reorganized around the questions they answer: Home, Sessions, seven
+  Harness pages (Rules, Stances, Skills, Hooks, Roles, Workflows and Sources), each with an Efficacy
+  and a Settings tab, then Routines, Changes, Evals and Baseline. They replace the Hub, Configure,
+  Library, Experiments, Reports and Activity pages that this release's other Studio entries
+  describe, and an old address such as `/#/configure` or `/#/reports/rules` opens its new page. (#1318)
 
 - Listing and finding drafts reads draft state from the repository's git directory instead of
   running a git process in every registered worktree, so `citizen draft list` and the Studio's
   Changes inbox cost the same however many worktrees exist; a broken checkout that holds no draft
   no longer fails the listing, while a draft whose checkout git refuses still does. (#1370)
+
 - A draft rebase that stops on a conflict can now be finished with `citizen draft rebase NAME
   --continue`, which also adopts a rebase finished by hand, or abandoned with `--abort`; until then
   saving, rebasing again and discarding the draft are refused with that guidance. (#1373)
+
 - `citizen draft discard` and `citizen worktree remove` delete only what their check saw: tracked
   files through Git's own up-to-date check and the cache directories it found, each deleted whole,
   refusing a locked worktree or one holding an initialised submodule; a file that appeared outside
-  those directories after the check is kept and named while the worktree is still unregistered.
-  (#1380)
+  those directories after the check is kept and named while the worktree is still unregistered. (#1380)
+
 - Draft creation takes a repository-wide create lock and the Studio runs it on the request thread,
   so a slow create no longer holds every queued save, preview and run start, two creates of one
   name yield one draft and one refusal, a discard waits for the same lock, and the cleanup of a
   half-created draft leaves one alone while a create is still building it. (#1384)
 
+- The Gate's test step is now `python3 scripts/run_tests.py --clone`, which runs each test file in a process
+  of its own across a pool sized from the core count, the longest file first. A file that asserts a
+  CPU share or a wall-clock limit declares the serial lane in one marker line and runs after the pool
+  has drained, one at a time unless `--serial-jobs` widens the lane. The order comes from
+  `tests/durations.tsv`, which only `--record-durations` rewrites. A file recorded as longer than 20
+  seconds is heavy and only `--heavy-jobs` of those run at a time; one recorded as longer than 90
+  seconds runs as several jobs, each a part of its tests, with a class that has a fixture kept whole,
+  and a part that runs any number of tests but its own fails the run. The runner fails a file that runs
+  no tests, exits without a result or outlives its time limit, prints the whole output only for a
+  failing file, and ends with the summed test count and one command that reruns the failures. With
+  `--clone` the suite runs on a clone of the `HEAD` commit in a temporary folder that the runner
+  removes however the run ends, so its time no longer grows with the working trees registered in the
+  repository; it refuses to start when tracked files differ from `HEAD`, which means the Gate now
+  needs the work committed first. CI and the release workflow, already on a fresh clone, run the
+  runner without the flag. A test process is handed no Git identity, as a hosted runner has none, so a
+  test that commits without bringing one fails locally too. The summary says how many cores other work held at
+  the start and at the end, and the default pool gives up a worker for each. A file's result is read
+  from a report its own process writes, never from what it prints. Before the pool starts the runner
+  compiles the library, the hooks, the scripts and the test files once, in the tree it runs, so the
+  thousands of command starts in a run read bytecode instead of compiling; a clone run still leaves
+  the checkout as it was. `--slice I/N` runs one of N level shares of the files, and CI
+  deals the suite across five runners (seven under Python 3.9) that way, with `test` and `test-py39`
+  left as the summary checks that pass only when every share did. `--slice` is refused with
+  `--record-durations`, since every share must be dealt from the same recorded durations. (#1406)
+
+- The automatic context reset is opt-in: no shipped cost variant turns it on, so `balanced` and `frugal`
+  ask for a handoff and a fresh session past 400,000 and 200,000 tokens. Set `context_reset_at` in a
+  cost variant of your own to switch it on. (#1433)
+
+- The native qualification round is suspended as a release requirement from 2026-12-31, by one dated
+  switch in the compatibility catalog, until the qualification flow has been reassessed. A version
+  released meanwhile is tested but not natively qualified, and its catalog entry and release notes say so. (#1439)
+
 ### Fixed
 
-- A Studio draft test start that fails after its run was queued now binds its pre-registration to
-  that run, records the test with a deviation and names the run in its 500 answer, instead of
-  releasing the registration for reuse. (#1399)
+- The Studio now passes an automated WCAG 2.2 AA check on every screen at 320 px and up in both themes: status colours come from the design tokens, every focus stop shows the Studio focus ring, scrolling tables and logs are named keyboard stops, and the usage report no longer scrolls sideways on a phone. (#999)
+
+- The context-cap lint counts only the rules a sync would project for the effective configuration,
+  so a rule switched off, such as a core rule replaced by its fork, is no longer counted alongside
+  the fork. With nothing switched off the cap's figures are unchanged, and every stance still
+  counts at its longest variant. (#1272)
+
+- `harness usage` and the cost benchmarks now charge Claude Sonnet 5.5 cache reads at $0.10 per
+  million tokens, as Anthropic's pricing page states, where the price table had $0.20 and so
+  overstated every Sonnet 5.5 session that read its cache. Claude Haiku 5.5 is now priced too. Its
+  requests over 100,000 prompt tokens pay a higher rate, so the usage hook records each model's
+  largest prompt, and a Haiku 5.5 figure is priced only when every request in it stayed under that
+  line. Above it the figure is reported unpriced, never at the cheaper rate. (#1307)
+
+- `harness usage` now prices role-worker runs. A Claude Code worker is launched by a model alias
+  such as `opus`, and its usage row carried that alias, which matches no price, so most worker runs
+  reported no cost. The row now names the full model id the run used, read from the run's own result
+  envelope, and a helper model that ran beside it is charged at its own rate. Runs recorded before
+  this release reprice on the next session's sweep. (#1341)
+
+- Codex role workers (`harness role run <role> --runtime codex`) now record what they spent, so
+  `harness usage --by role` counts and prices them. The adapter read the token totals in the shape
+  Codex writes to its rollout transcripts, but `codex exec --json` reports them as the `usage`
+  object on its `turn.completed` event, so every completed Codex worker was recorded with unknown
+  totals and left unpriced. Runs recorded before this fix stay unpriced. (#1343)
+
+- The Studio's periods report now shows a setting that changes and later changes back as separate
+  periods. It kept one first-to-last span per value, so a return to an earlier value read as an
+  overlap and the periods in between were lost. An interruption of one or two sessions inside a
+  run of one value is still treated as a concurrent session, not a period. (#1368)
+
+- The Studio's Home digest and its context attention item now count only calls made in the last
+  day. Both picked sessions by when their transcript file was last written and summed the whole
+  session, so a long-running session reported calls, over-limit counts and cost from days earlier
+  as today's. (#1371)
+
+- Four Studio reports now say when an input could not be read instead of returning a clean-looking
+  answer. Trends reports an unreadable or malformed `product.json` instead of "no published
+  claim"; a paid eval records an error when its summarise step exits nonzero; Activity lists the
+  confirmation ledger as a failed source and retries it on the next page; and blank lines in a
+  ledger are charged to the Activity scan budget, so a file of newlines can no longer be read
+  without bound. (#1374)
+
+- The Studio's Changes inbox now marks a draft tested only when a test run for its current revision
+  has finished with success. A run still queued or running, one that failed, was cancelled or ended
+  any other way, and one the run store no longer holds or cannot read now leave the draft open, so
+  the Home page no longer reports such a draft as tested and waiting to be applied. (#1377)
+
+- The Studio's module save preview now shows a rule or stance as Codex receives it: that module's
+  own section of the generated `AGENTS.md`, where trailing whitespace is stripped, instead of the
+  raw source. A settings save retried with the same base revision and changes after another save has
+  landed now returns the original result instead of an idempotency conflict, as selection saves
+  already did. (#1379)
+
+- The Studio now reads the repository's worktree list with NUL-terminated records, so a worktree
+  whose path contains a newline is recognised as a target and an interrupted draft create left in
+  one is cleared, instead of a truncated path being matched. A git too old for that form falls back
+  to the previous list. A replay selection too large for the run catalog is now refused when it is
+  first read, rather than after its targets were resolved and a preview was built. (#1381)
+
+- Removing a Studio routine no longer reports success when launchd refuses to unload its agent.
+  The removal now fails with `launchd_refused` and keeps the agent file, so the routine still shows
+  as installed while launchd holds it. An agent launchd no longer holds, or a Mac with no
+  `launchctl` at all, is still removed as before. (#1382)
+
 - Review and apply no longer refuse a draft's new personal rule when the checkout's
   `personal-primitives` is already registered: the apply now moves that registration to the
   destination it writes the files to, and a rollback restores it. When that checkout folder holds
   files, both refuse `root-in-checkout` and ask you to move them to the destination first. (#1388)
+
 - Rollback and `citizen draft recover` no longer restore over a file whose permissions were changed
   after the apply: each apply and rollback journal row now records the mode it wrote as
   `applied_mode`, and a file with the written content but another mode is reported as a conflict.
   A file still at its prior content keeps a mode set since, while one still at the applied mode
   gets its prior mode back, so a rollback of a mode-only apply restores the bit. A row recorded
   before this change restores as before. (#1391)
+
 - `citizen draft recover`, `citizen draft apply` and the Studio's recover no longer undo a different
   interrupted apply than the one confirmed: one opened since is refused as `recovery-changed`,
   naming it, and nothing changes. `citizen draft recover` gains `--apply-id` and `--revision`, the
-  Studio's recover request carries both, and the review's `interrupted` object now has `revision`.
-  (#1395)
+  Studio's recover request carries both, and the review's `interrupted` object now has `revision`. (#1395)
+
+- A subagent spawn that the hooks allowed but Claude Code's auto-mode classifier then refused now
+  gives its fan-out cap reservation back at once, so re-issuing the spawn is no longer denied at the
+  cap for up to a minute. The harness registers the `PermissionDenied` event on Claude Code for this,
+  and a slot held by a subagent that actually started is never released. (#1396)
+
 - An apply or rollback whose finished row the apply journal could not record no longer reports
   success: it answers `unrecorded` (`journal-unavailable`, exit 1), and the new
   `citizen draft recover --complete` records it once every key and file it wrote still holds,
   refusing `not-fully-applied` otherwise. The Studio shows the `unrecorded` message. (#1398)
+
+- A Studio draft test start that fails after its run was queued now binds its pre-registration to
+  that run, records the test with a deviation and names the run in its 500 answer, instead of
+  releasing the registration for reuse. (#1399)
+
+- The Studio no longer hides a focused control under its pinned header. Tabbing back up a scrolled
+  page stopped the control at the top of the window, beneath the header; focus scrolling now stops
+  below the header's real height, at the widths where the header wraps too.
+
+  Staged lint no longer stops on a file name that is not valid text. A draft is no longer hidden by an
+  unreadable working tree listed after it. A rule or skill file removed while the module library is
+  being read is reported as missing instead of failing the read. A lint run's unfinished line is no
+  longer lost when a second reader follows the same run. Transcript indexes written by an older
+  version are rebuilt.
+
+  The module editor keeps newer text saveable. When a save finishes after you moved to another module,
+  the text you typed after pressing Save is kept on the checkpoint that save made, so coming back no
+  longer needs a reload that discards it. A reload that keeps text typed while it was reading checks
+  that text again, so Save is not left disabled until the next edit.
+
+  Bringing a section into view on the Experiments page no longer moves the page on its own afterwards.
+  An earlier section's pending correction is dropped when a newer one starts, and a section that has
+  left the page is not corrected. (#1406)
+
+- A resumed native acceptance run under a spend cap now counts a turn whose cost was never read at the
+  limit it was launched with, marked as assumed, instead of at zero. The resume is refused, naming the assumed
+  amount, when what is left cannot cover one more run. The cap covers everything its progress log
+  holds, including cases not selected this time, and a log is refused if it
+  holds an attempt of unknown cost and no recorded limit, or a routing declaration from an older version
+  or a run without a cap; an older log with rows but no routing declaration still resumes when every
+  row's spend is known or bounded. A turn that could not be logged, and so never launched, no longer
+  hides what the run did spend. (#1416)
+
+- The fan-out cap no longer counts a subagent that has handed back its report as still running. The result of the hand-back call lands in the subagent's transcript just after its stop, and the cap read that as the subagent running on, so a session that had used its cap's worth of subagents could start no more for three hours. (#1431)
+
+- The Studio no longer shows values it never recorded: Stances > Settings shows the configured variant, an applied draft that was never tested reads "Not tested", Home drops items once they are solved, an empty period is not shown as a drop, and a Harness page dates a value's last change by when it changed. A link lands on the section or page it names with the navigation in view, a draft can be discarded from Changes, an unsent Settings edit survives leaving the page, guided setup refuses the example identity, keyboard focus follows the action, and a draft save waits up to three seconds for the draft lock before it is refused. (#1441)
+
+- A Studio draft is no longer asked for a changelog fragment. Once a draft held a checkpoint that edited a core module, every later save in it was refused with the repository's own release rule, because the lint read the draft as a branch proposed to the project; a draft is a local change to your own harness and owes no fragment. The same refusal failed the test suite on `main`. (#1449)
 
 ## [0.15.0] — 2026-10-12
 

@@ -71,6 +71,12 @@ textarea:focus-visible {
   background: var(--studio-surface-raised);
 }
 
+/* The nav stays beside a page longer than the window, and scrolls by itself in a short one. The
+   phone strip below keeps its place at the top of the page. */
+@media (min-width: 48em) {
+  .studio-shell .studio-navbar { position: sticky; top: 0; height: 100dvh; align-self: start; overflow-y: auto; }
+}
+
 .brand {
   display: flex;
   min-height: var(--studio-nav-item-height);

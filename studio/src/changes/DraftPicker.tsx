@@ -1,22 +1,24 @@
 import { Button, Group, Select, Stack, Text, TextInput } from "@mantine/core";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { useDrafts } from "./api";
+import { latestRequest } from "./draftIdentity";
 import { draftExistsMessage, newDraftError, pickerOptions, type ChangesDraft } from "./model";
 
 /**
  * Create `name` through `create`, then select it. Resolves to "" on success, or to the refusal to
- * show; a name the picker can already see as invalid never reaches `create`.
+ * show; a name the picker can already see as invalid never reaches `create`. Once `wanted` is false
+ * another draft has been picked meanwhile, and the new one is only listed.
  */
 export async function createAndSelect(
   name: string, drafts: ChangesDraft[], create: (name: string) => Promise<ChangesDraft>,
-  onChange: (name: string) => void,
+  onChange: (name: string) => void, wanted: () => boolean = () => true,
 ): Promise<string> {
   const invalid = newDraftError(name, drafts);
   if (invalid) return invalid;
   try {
     const created = await create(name.trim());
-    onChange(created.name);
+    if (wanted()) onChange(created.name);
     return "";
   } catch (error) {
     if (!(error instanceof Error)) return "The draft could not be created.";
@@ -80,18 +82,29 @@ type Props = {
   /** The page creating the draft, shown as its source in Changes (for example `stances`). */
   source?: string;
   label?: string;
+  /** Says whether a draft being created is still wanted, on a page that can also open one elsewhere. */
+  watch?: () => () => boolean;
 };
 
 /** Pick an existing draft or create one, for any page that saves its edits as a draft. */
-export function DraftPicker({ value, onChange, source = "", label }: Props) {
+export function DraftPicker({ value, onChange, source = "", label, watch }: Props) {
   const { drafts, status, error, create } = useDrafts();
+  const picks = useRef(latestRequest()).current;
+  const shown = useRef<string | null>(value);
+  useEffect(() => {
+    shown.current = value;
+    return () => { shown.current = null; };
+  }, [value]);
   const [newName, setNewName] = useState("");
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState("");
 
   async function onCreate() {
     setCreating(true);
-    const refusal = await createAndSelect(newName, drafts, (name) => create(name, source), onChange);
+    const still = (watch ?? picks.watch)();
+    // With no page to say, another selection or a closed picker means it is not wanted.
+    const wanted = () => still() && (Boolean(watch) || shown.current === value);
+    const refusal = await createAndSelect(newName, drafts, (name) => create(name, source), onChange, wanted);
     setCreateError(refusal);
     if (!refusal) setNewName("");
     setCreating(false);
@@ -100,7 +113,7 @@ export function DraftPicker({ value, onChange, source = "", label }: Props) {
   return (
     <DraftPickerView
       createError={createError} creating={creating} drafts={drafts} error={error} label={label}
-      newName={newName} onChange={onChange} onCreate={() => void onCreate()}
+      newName={newName} onChange={(name) => { picks.ask(); onChange(name); }} onCreate={() => void onCreate()}
       onNewName={(name) => { setNewName(name); setCreateError(""); }} status={status} value={value}
     />
   );

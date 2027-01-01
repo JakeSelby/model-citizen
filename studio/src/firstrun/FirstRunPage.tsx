@@ -12,7 +12,7 @@ import { loadCatalog, startRun, streamRun } from "../experiments/api";
 import { commandFor, streamComplete, terminal, type FreeSuite, type RunUpdate } from "../experiments/model";
 import { loadOverview } from "../overview/api";
 import type { Overview } from "../overview/model";
-import { afterApply, beginSetup, loadStatus, saveIdentity } from "./flow";
+import { afterApply, beginSetup, identityStart, loadStatus, saveIdentity } from "./flow";
 import {
   checkEndedMessage, doctorPassed, errorMessage, FIRST_RUN_DRAFT, healthBadge, liveChangeNotice, nextStep, resumeStep, stepReachable,
   type FirstRunStatus, type StepId,
@@ -124,7 +124,9 @@ function IdentityStep({ draft, revision, onRevision, onDone }: {
     Promise.all([loadSchema(), loadDraft(draft)]).then(([schema, read]) => {
       if (!active) return;
       setFields(schema.sections.find((section) => section.id === "identity")?.fields ?? []);
-      setValues(read.values);
+      const start = identityStart(read);
+      setValues(start.values);
+      setChanges(start.changes);
       setMessage(read.status === "ready" ? "" : read.message);
     }).catch((reason: unknown) => {
       if (active) { setMessage(""); setError(errorMessage(reason)); }
@@ -172,6 +174,7 @@ function IdentityStep({ draft, revision, onRevision, onDone }: {
       ) : (
         <TextInput description={field.help} error={errors[field.path]} key={field.path} label={field.label}
           onChange={(event) => change(field.path, event.currentTarget.value)} required={field.required}
+          placeholder={typeof field.default === "string" ? field.default : undefined}
           value={String(values[field.path] ?? "")} />
       ))}
       <LiveMessages error={error} message={message} />

@@ -56,7 +56,7 @@ export async function readHookDraft(draft: string): Promise<DraftState> {
   const [selection, config] = await Promise.all([loadDraftSelection(draft), loadDraft(draft)]);
   if (selection.status !== "ready") throw new Error(selection.message);
   if (config.status !== "ready") throw new Error(config.message);
-  return { draft, revision: selection.draft.revision ?? config.draft.revision ?? "", controls: selection.controls, values: config.values };
+  return { draft, draft_id: selection.draft.draft_id, revision: selection.draft.revision ?? config.draft.revision ?? "", controls: selection.controls, values: config.values };
 }
 
 export async function loadSafetyLog(signal?: AbortSignal): Promise<ActivityEntry[]> {
@@ -171,6 +171,7 @@ export function HooksPage() {
     if (!draft || draft.draft !== name) throw new Error("Wait for the draft to load before saving.");
     await saveHookChanges(draft, changes);
     await reload();
+    return draft.draft_id;
   }
 
   const log = <Stack gap="xl">

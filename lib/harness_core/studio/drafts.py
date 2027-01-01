@@ -29,6 +29,7 @@ TAG = re.compile(r"^v[0-9][A-Za-z0-9._-]*$")
 # The Studio page a draft was started from, shown in the Changes inbox; empty when unknown.
 SOURCE = re.compile(r"^[a-z][a-z0-9-]{0,39}$")
 STATE_DIR = "agent-harness-draft"
+SAVE_LOCK_WAIT = 3.0  # seconds a save waits for the draft's writer lock before it is refused
 
 
 class DraftError(ValueError):
@@ -192,6 +193,14 @@ def _held(worktree: Path, blocking_timeout: Optional[float] = None):
 @contextlib.contextmanager
 def _locked(worktree: Path):
     with _held(worktree):
+        yield
+
+
+@contextlib.contextmanager
+def _save_locked(worktree: Path):
+    """The writer lock for a save and the reads it is built from. A status read may take the same
+    lock for the length of a few git calls, so wait that out before refusing as `busy`."""
+    with _held(worktree, blocking_timeout=SAVE_LOCK_WAIT):
         yield
 
 
@@ -501,7 +510,7 @@ def list_drafts(repo: Path) -> List[Dict[str, Any]]:
 def read_config(repo: Path, name: str) -> Dict[str, Any]:
     """Read one draft's private configuration under the draft writer lock."""
     worktree, _ = find(repo, name)
-    with _locked(worktree):
+    with _save_locked(worktree):
         state = _recover(worktree, _read_state(worktree))
         path = _paths(worktree)["config"]
         try:
@@ -520,7 +529,7 @@ def read_config(repo: Path, name: str) -> Dict[str, Any]:
 def locked_context(repo: Path, name: str):
     """Yield one revision/config snapshot while holding the draft writer lock."""
     worktree, _ = find(repo, name)
-    with _locked(worktree):
+    with _save_locked(worktree):
         state = _recover(worktree, _read_state(worktree))
         path = _paths(worktree)["config"]
         try:
@@ -614,7 +623,7 @@ def replay_config_request(
     if not request_identity:
         raise DraftError("invalid-idempotency-key", "a config request identity is required")
     worktree, _ = find(repo, name)
-    with _locked(worktree):
+    with _save_locked(worktree):
         state = _recover(worktree, _read_state(worktree))
         prior = state["idempotency"].get(idempotency_key)
         if prior is None or "request_identity" not in prior:
@@ -638,7 +647,7 @@ def replay_config_checkpoint(
         raise DraftError("invalid-config", "draft configuration must contain finite JSON values") from exc
     digest = _request_digest({}, content)
     worktree, _ = find(repo, name)
-    with _locked(worktree):
+    with _save_locked(worktree):
         state = _recover(worktree, _read_state(worktree))
         prior = state["idempotency"].get(idempotency_key)
         if prior is None:
@@ -1215,7 +1224,7 @@ def checkpoint(
         relative: _safe_target(worktree, relative, relative in safe_symlinks)
         for relative in files
     }
-    lock = contextlib.nullcontext() if _locked_worktree is not None else _locked(worktree)
+    lock = contextlib.nullcontext() if _locked_worktree is not None else _save_locked(worktree)
     with lock:
         state = _recover(worktree, _read_state(worktree))
         prior = state["idempotency"].get(idempotency_key)
@@ -1375,7 +1384,7 @@ def replay_request_response(
     if not idempotency_key or len(idempotency_key) > 200:
         raise DraftError("invalid-idempotency-key", "an idempotency key of 1 to 200 characters is required")
     worktree, _ = find(repo, name)
-    with _locked(worktree):
+    with _save_locked(worktree):
         state = _recover(worktree, _read_state(worktree))
         prior = state["idempotency"].get(idempotency_key)
         if prior is None:
@@ -1542,7 +1551,5 @@ def discard(
                 kept = remove_worktree(repo, worktree, state["branch"], state["revision"])
             except SystemExit as exc:
                 raise DraftError("discard-failed", str(exc)) from exc
-    result = {"discarded": state["name"], "draft_id": state["draft_id"], "branch": state["branch"]}
-    if kept:
-        result["kept"] = list(kept)
-    return result
+    return {"discarded": state["name"], "draft_id": state["draft_id"], "branch": state["branch"],
+            "kept": list(kept or [])}

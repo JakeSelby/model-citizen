@@ -630,6 +630,9 @@ development_status:
   ah-b215-a-start-error-raised-after-the-run-is-persisted: ready-for-dev
   ah-b216-the-fan-out-cap-counts-a-subagent-that-handed: ready-for-dev
   ah-b217-a-resumed-budgeted-acceptance-run-counts-an: ready-for-dev
+  ah-b218-studio-shows-wrong-data-and-dead-ends-found-by: ready-for-dev
+  ah-b219-a-studio-draft-that-edited-a-core-module-is: ready-for-dev
+  ah-b220-the-draft-fragment-exemption-misses-the-module: ready-for-dev
   ah-c001-refactor-rules-cap-always-loaded-context-at-200: done
   ah-c002-docs-positioning-line-comparison-rows-and: done
   ah-c003-docs-no-prerequisites-no-platform-statement-and: done
@@ -713,6 +716,10 @@ development_status:
   ah-c122-timing-tests-hold-on-a-loaded-machine: ready-for-dev
   ah-c123-run-the-gate-s-test-files-in-parallel-with-a: ready-for-dev
   ah-c124-ship-the-session-context-reset-off-by-default: ready-for-dev
+  ah-c125-chore-release-release-v0-16-0: ready-for-dev
+  ah-c126-suspend-the-native-qualification-round-as-a: ready-for-dev
+  ah-c127-chore-release-fold-the-changelog-for-0-16-0: ready-for-dev
+  ah-c128-release-v0-16-0-under-the-suspension-freeze: ready-for-dev
   ah-d001-docs-bmad-decide-the-builder-routing-follow-up: done
   ah-d003-decide-whether-the-credential-probe-names-the: done
   ah-d004-decide-whether-repeated-agent-pairs-get-an: done

@@ -142,6 +142,11 @@ def git(root, *argv):
                     "-c", "commit.gpgsign=false"] + list(argv), check=True, capture_output=True)
 
 
+def git_out(root, *argv):
+    return subprocess.run(["git", "-C", str(root)] + list(argv), check=True, capture_output=True,
+                          text=True).stdout.strip()
+
+
 class LintRuleTests(unittest.TestCase):
     """A throwaway repository whose `origin/main` is a local ref, so no network is involved."""
 
@@ -233,6 +238,63 @@ class LintRuleTests(unittest.TestCase):
                     self.assertEqual(changelog.findings(self.root, notes), [])
                 self.assertEqual(len(notes), 1)
                 self.assertIn("fragment rule skipped", notes[0])
+
+    def draft(self, name):
+        """A real Studio draft of the throwaway repository: (checkout, state after one checkpoint)."""
+        from harness_core.studio import drafts
+        held = Path(self.tmp.name + "-drafts")
+        held.mkdir(exist_ok=True)
+        self.addCleanup(lambda: subprocess.run(["rm", "-rf", str(held)], check=False))
+
+        def add(repo, worktree_name, branch, base):
+            git(repo, "worktree", "add", "-q", "-b", branch, str(held / worktree_name), base)
+            return held / worktree_name
+
+        def remove(repo, worktree, branch, _revision):
+            git(repo, "worktree", "remove", "--force", str(worktree))
+            git(repo, "branch", "-D", branch)
+
+        created = drafts.create(self.root, name, "installed", self.root / "no-config.json", add, remove)
+        # The checkpoint commits with whatever identity the repository has; a runner may have none.
+        git(self.root, "config", "user.name", "t")
+        git(self.root, "config", "user.email", "t")
+        saved = drafts.checkpoint(self.root, name, created["revision"], "edit",
+                                  files={"docs/a.md": b"edited in the draft\n"},
+                                  check_command=[sys.executable, "-c", "raise SystemExit(0)"])
+        return Path(created["path"]), saved
+
+    def test_a_studio_draft_is_never_asked_for_a_fragment(self):
+        from harness_core.studio import drafts
+        self.assertEqual(changelog.DRAFT_STATE[0], drafts.STATE_DIR)
+        worktree, saved = self.draft("edited")
+        self.assertNotEqual(saved["revision"], git_out(self.root, "rev-parse", "origin/main"))
+        self.assertEqual(changelog.DRAFT_STATE[1], drafts._paths(worktree)["state"].name)
+        self.assertTrue(changelog.is_studio_draft(worktree))
+        self.assertEqual(changelog.findings(worktree), [],
+                         "a draft checkpoint under a governed root owes no fragment")
+        # The same commit on a branch that is not a draft is still a contribution.
+        plain = Path(self.tmp.name + "-drafts") / "plain"
+        git(self.root, "worktree", "add", "-q", "-b", "topic", str(plain), saved["revision"])
+        self.assertFalse(changelog.is_studio_draft(plain))
+        self.assertFalse(changelog.is_studio_draft(self.root))
+        hits = changelog.findings(plain)
+        self.assertEqual(len(hits), 1)
+        self.assertIn("adds no fragment", hits[0])
+        # A copy of the draft, which the Studio's editor lints, holds none of the draft's state:
+        # the rule cannot tell by itself, so the caller says so.
+        copy = Path(self.tmp.name + "-drafts") / "copy"
+        git(self.root, "clone", "-q", "--no-hardlinks", str(worktree), str(copy))
+        git(copy, "update-ref", "refs/remotes/origin/main",
+            git_out(self.root, "rev-parse", "origin/main"))
+        self.assertFalse(changelog.is_studio_draft(copy))
+        self.assertIn("adds no fragment", changelog.findings(copy)[0])
+        self.assertEqual(changelog.findings(copy, draft=True), [])
+        self.assertEqual(len(changelog.findings(worktree, draft=False)), 1)
+        # Only the fragment requirement is lifted: a misnamed fragment in a draft is still refused.
+        write(worktree, "notes.md", "Not a fragment name.")
+        hits = changelog.findings(worktree)
+        self.assertEqual(len(hits), 1)
+        self.assertIn("is not named", hits[0])
 
     def lint(self):
         """`harness lint` in-process, printing, with the projection-drift check a bare tree would crash."""
