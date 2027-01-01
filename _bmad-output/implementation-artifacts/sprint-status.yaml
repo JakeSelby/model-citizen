@@ -725,6 +725,7 @@ development_status:
   ah-c129-record-that-model-citizen-owns-the-fleet: ready-for-dev
   ah-c130-reopen-the-release-freeze-after-v0-16-0: ready-for-dev
   ah-c131-open-the-0-16-1-candidate-and-fold-its-changelog: ready-for-dev
+  ah-c132-release-v0-16-1-under-the-suspension-freeze: ready-for-dev
   ah-d001-docs-bmad-decide-the-builder-routing-follow-up: done
   ah-d003-decide-whether-the-credential-probe-names-the: done
   ah-d004-decide-whether-repeated-agent-pairs-get-an: done
