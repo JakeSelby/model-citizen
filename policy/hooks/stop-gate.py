@@ -267,9 +267,15 @@ def gate_commands(root, heading=GATE_HEADING):
     if path is None:
         return []
     try:
-        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        source = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return []
+    return block_lines(source, heading)
+
+
+def block_lines(source, heading):
+    """The lines of the fenced block under `heading` in `source`, less blanks and comments."""
+    lines = source.splitlines()
     start = None
     for i, raw in enumerate(lines):
         if raw.strip().lower() == heading.lower():

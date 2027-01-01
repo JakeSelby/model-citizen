@@ -63,6 +63,7 @@ LABELS = {
     "usage-log": "Usage ledger",
     "validate-plan-card": "Plan has a Review Card",
     "workspace-session": "Workspace context",
+    "worktree-guard": "Edits stay in a worktree",
 }
 
 _REQUEST = threading.local()

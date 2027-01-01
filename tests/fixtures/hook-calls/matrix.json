@@ -45,6 +45,7 @@
   "usage-log",
   "validate-plan-card",
   "workspace-session",
+  "worktree-guard",
   "dispatcher"
  ],
  "calls": [

@@ -42,6 +42,7 @@ POLICIES = {
     "tier-spawns": "tier-agent-spawns.py",
     "stage-files": "stage-user-files.py",
     "intent-overlap": "intent-overlap.py",
+    "worktree-guard": "worktree-guard.py",
     "steer-polling": "steer-polling.py",
     "session-caps": "session-caps.py",
     "brief-guard": "brief-guard.py",

@@ -85,6 +85,8 @@ class SubagentClaimTests(test_intents.Base):
 
     def test_given_up_a_subagent_writing_into_the_parents_claim_in_its_worktree(self):
         # Parent and subagents share the session id, so the orchestrator's own claim passes too.
+        # `worktree-guard` answers for the primary checkout they are in, so it is off here.
+        self.config('{"hooks": {"worktree-guard": "off"}}')
         self.claim(self.main, "shared.py")
         self.assertEqual(self.edit(self.main, "builder-b"), {})
         self.assertEqual(self.edit(self.main, "builder-b"), {})
