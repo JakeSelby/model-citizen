@@ -273,9 +273,9 @@ again.
 
 ## Release status
 
-The 0.16.0 candidate is released under the suspension above: no native round runs for it, and
-Claude Code CLI on macOS and Linux read unqualified with the stated limitation. 0.15.0, the
-current release, qualifies those two targets from complete scripted records; #741's independent
+The 0.16.0 release was made under the suspension above: no native round ran for it, and
+Claude Code CLI on macOS and Linux read unqualified with the stated limitation. 0.15.0, the last
+natively qualified release, qualifies those two targets from complete scripted records; #741's independent
 hand comparisons were explicitly deferred, now to v0.17.0, and remain a catalog limitation. Codex CLI is not in its
 contract: it is admitted once a scripted qualification round agrees with a hand-driven one, so
 0.11.1 remains the last release qualifying it. The VS Code surfaces and Codex Desktop are unqualified previews. The architecture-viewer
