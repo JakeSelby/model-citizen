@@ -576,6 +576,28 @@ class DraftAuthoringTests(unittest.TestCase):
             self.assertIn("+Upstream after the fork.", upstream["diff"])
             self.assertNotIn("+A draft edit before the fork.", upstream["diff"])
 
+    def test_an_editor_save_after_a_draft_edit_of_a_core_module_is_not_asked_for_a_fragment(self):
+        # The editor lints a clone of the draft, which holds no draft state of its own.
+        with self.real_draft("authoring-editor-core") as (name, initial, _environment, _base):
+            worktree = drafts.find(ROOT, name)[0]
+            core_rule = "primitives/rules/" + FORKED + ".md"
+            edited = (worktree / core_rule).read_text(encoding="utf-8") + "\nA draft edit before the editor.\n"
+            first = drafts.checkpoint(ROOT, name, initial["revision"], "edit-core",
+                                      files={core_rule: edited.encode("utf-8")}, check_command=PASS)
+            added = module_authoring.save(ROOT, name, first["revision"], "first",
+                                          dict(_rule("first"), create_root=True))
+            self.assertTrue(added["saved"], added)
+            key = next(item["key"] for item in module_editing.list_modules(ROOT, name)
+                       if item["name"] == "first")
+            opened = module_editing.read(ROOT, name, key)
+            content = opened["content"] + "\nAn edit from the editor.\n"
+            shown = module_editing.preview(ROOT, name, key, content)
+            self.assertTrue(shown["valid"], shown)
+            self.assertEqual(shown["diagnostics"], [])
+            saved = module_editing.save(ROOT, name, key, added["result"]["revision"],
+                                        opened["source_digest"], "editor-after-core", content)
+            self.assertTrue(saved["saved"], saved)
+
     def test_manifest_checks_refuse_before_any_checkpoint(self):
         with self.real_draft("authoring-manifest") as (name, initial, _environment, _base):
             first = module_authoring.save(ROOT, name, initial["revision"], "first",
