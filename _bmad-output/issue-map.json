@@ -10505,6 +10505,19 @@
       "provenance": "authored"
     },
     {
+      "bmad_id": "AH-C129",
+      "github_number": 1438,
+      "github_url": "https://github.com/JakeSelby/model-citizen/issues/1438",
+      "title": "Record that Model Citizen owns the fleet: orchestration, the business agent model and a shared board",
+      "type": "chore",
+      "native_type": "Task",
+      "artifact_path": "_bmad-output/implementation-artifacts/AH-C129.md",
+      "parent_bmad_id": null,
+      "parent_github_number": null,
+      "lifecycle": "active",
+      "provenance": "authored"
+    },
+    {
       "bmad_id": "AH-C126",
       "github_number": 1439,
       "github_url": "https://github.com/JakeSelby/model-citizen/issues/1439",
