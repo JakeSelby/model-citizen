@@ -192,15 +192,17 @@ trust if prompted. [Start with the full guide](docs/getting-started.md).
 
 ## Release status
 
-**Release status:** `0.16.0` is the current stable release. The native qualification round is
-suspended as a release requirement (#1439), so `0.16.0` is tested but not natively qualified on the
-two required Claude Code CLI targets, macOS and Linux, listed below: it passed the repository's
-Gate, the hosted checks and the browser suites, and no native round ran for it. `0.15.0` is the
-last natively qualified release; its shared engine, adapters, configuration and hook decisions are
-qualified from complete scripted records on those same two targets, so if you need a natively
-qualified Claude Code floor, install that tag. The independent hand comparisons tracked by #741 were
+**Release status:** `0.16.1` is a release candidate for the first published release of its line.
+`0.16.0` was tagged on 2027-01-01 and never published, because the release workflow failed on its
+own runner setup (#1459); `0.16.1` carries 0.16.0's runtime source plus the worktree-guard hook (#1405). The
+native qualification round is suspended as a release requirement (#1439), so `0.16.1` will be
+released tested but not natively qualified on the two required Claude Code CLI targets, macOS and
+Linux, listed below. `0.15.0` is the current stable release and the last natively qualified release;
+its shared engine, adapters, configuration and hook decisions are qualified from complete scripted
+records on those same two targets, so if you need a natively qualified Claude Code floor, install
+that tag. The independent hand comparisons tracked by #741 were
 explicitly deferred, now to v0.17.0, and remain a stated limitation. The Codex CLI is outside the 0.15.0
-contract and 0.16.0's until a scripted qualification round agrees with a hand-driven
+contract and the 0.16.1 candidate's until a scripted qualification round agrees with a hand-driven
 one; `0.11.1` remains the last release qualified on the Codex CLI for macOS and Linux, so if you
 need a qualified Codex floor, install that tag.
 

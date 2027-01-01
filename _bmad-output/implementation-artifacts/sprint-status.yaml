@@ -634,6 +634,7 @@ development_status:
   ah-b219-a-studio-draft-that-edited-a-core-module-is: ready-for-dev
   ah-b220-the-draft-fragment-exemption-misses-the-module: ready-for-dev
   ah-b221-shell-browser-test-reads-focus-and-colours: ready-for-dev
+  ah-b222-the-release-workflow-fails-on-a-tag-its-job: ready-for-dev
   ah-c001-refactor-rules-cap-always-loaded-context-at-200: done
   ah-c002-docs-positioning-line-comparison-rows-and: done
   ah-c003-docs-no-prerequisites-no-platform-statement-and: done
@@ -723,6 +724,7 @@ development_status:
   ah-c128-release-v0-16-0-under-the-suspension-freeze: ready-for-dev
   ah-c129-record-that-model-citizen-owns-the-fleet: ready-for-dev
   ah-c130-reopen-the-release-freeze-after-v0-16-0: ready-for-dev
+  ah-c131-open-the-0-16-1-candidate-and-fold-its-changelog: ready-for-dev
   ah-d001-docs-bmad-decide-the-builder-routing-follow-up: done
   ah-d003-decide-whether-the-credential-probe-names-the: done
   ah-d004-decide-whether-repeated-agent-pairs-get-an: done

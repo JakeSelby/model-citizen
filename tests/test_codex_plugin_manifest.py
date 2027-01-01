@@ -29,6 +29,15 @@ class SharedMetadataTests(unittest.TestCase):
         self.assertEqual(CODEX["version"], version)
         self.assertEqual(CLAUDE["version"], version)
 
+    def test_the_studio_package_and_lockfile_carry_the_release_version(self):
+        # The Studio shows this version, and its committed bundle has it built in.
+        version = (REPO / "VERSION").read_text().strip()
+        package = json.loads((REPO / "studio" / "package.json").read_text())
+        lock = json.loads((REPO / "studio" / "package-lock.json").read_text())
+        self.assertEqual(package["version"], version)
+        self.assertEqual(lock["version"], version)
+        self.assertEqual(lock["packages"][""]["version"], version)
+
     def test_the_interface_names_the_same_plugin_and_policy(self):
         interface = CODEX["interface"]
         self.assertEqual(interface["displayName"], CLAUDE["displayName"])

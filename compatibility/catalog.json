@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "harness_version": "0.16.0",
-  "release_state": "released",
+  "harness_version": "0.16.1",
+  "release_state": "candidate",
   "required_cases": [
     "installation",
     "stance-switch",
@@ -200,7 +200,6 @@
     "With a token-only login (`CLAUDE_CODE_OAUTH_TOKEN`, as in CI and containers, including the Linux target image), an isolated role worker that a Claude Code session launches cannot authenticate: the client strips the token from its tool subprocesses, and the worker reports that it is not logged in. A client whose confined layers cannot run may then do their work in its own context, unconfined, as the 0.13.0 BMad integration suite observed. Qualification rounds launch their workers from the runner rather than from a client session, so they do not exercise this path. Tracked in #759.",
     "In the 0.13.0 and 0.13.1 qualifications cost-posture compared each role the cost variant does not change by its content, byte for byte, rather than by its link, so a role replaced by an identical copy would also pass; step 8 asks that every other role keeps its link. Tracked in #742.",
     "The v0.15.0 release reran all twelve scripted cases on both required Claude Code CLI targets at the frozen source. It retains v0.14.0's narrower scripted-only claim: #741's independent hand comparisons were moved to v0.16.0 and are not claimed here. On Linux the first full run recorded stance-switch as unverified: the delegation and voice links moved as required, but the client answered the voice comparison prompt with a table under both variants, so the replies could not tell them apart. A second full run at the same source passed all twelve cases and is the linked evidence.",
-    "The v0.16.0 release is tested but not natively qualified: the native qualification round has been suspended as a release requirement since 2026-12-31 (#1439), so no round ran for it. v0.15.0 is the last natively qualified release."
-  ],
-  "qualification_source_commit": "8dd1e0942059aa6b0326435dc8865e22fed29bdd"
+    "v0.16.0 was tagged on 2027-01-01 and never published, because the release workflow failed on its own runner setup (#1459); no native round ran for it. v0.16.1 carries 0.16.0's runtime source plus the worktree-guard hook (#1405) and is the candidate for the first published release of this line. v0.15.0 is the last natively qualified release."
+  ]
 }

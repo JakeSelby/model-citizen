@@ -265,3 +265,46 @@ class StableBranchTests(unittest.TestCase):
         self.assertIn("    needs: qualified-release", job)
         self.assertIn("    continue-on-error: true", job)
         self.assertIn('        run: python3 scripts/advance_stable.py "$GITHUB_REF_NAME"', job)
+
+
+class ReleaseGateEnvironmentTests(unittest.TestCase):
+    """The release gate runs the suite on a tag, so it needs the environment CI runs it in."""
+
+    def setUp(self):
+        self.ci = self.job("ci.yml", "test-slices")
+        self.release = self.job("release.yml", "qualified-release")
+
+    def job(self, workflow, name):
+        text = (REPO / ".github/workflows" / workflow).read_text(encoding="utf-8")
+        match = re.search(r"(?ms)^  " + re.escape(name) + r":\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)", text)
+        self.assertIsNotNone(match, "{} has no {} job".format(workflow, name))
+        return "".join(line for line in match.group(1).splitlines(True) if not line.lstrip().startswith("#"))
+
+    def step(self, job, opening):
+        steps = [step for step in re.split(r"(?m)^(?=      - )", job)[1:] if re.match("      - " + opening, step)]
+        self.assertEqual(len(steps), 1, "expected one step opening with " + opening)
+        return steps[0]
+
+    def test_the_gate_runs_on_the_same_image(self):
+        ci, release = (re.findall(r"(?m)^    runs-on: (\S+)$", job) for job in (self.ci, self.release))
+        self.assertEqual(len(ci), 1)
+        self.assertEqual(release, ci)
+
+    def test_the_gate_sets_up_the_same_python(self):
+        opening = r"uses: actions/setup-python@[0-9a-f]{40} # v\d"
+        self.assertEqual(self.step(self.release, opening), self.step(self.ci, opening))
+
+    def test_the_gate_allows_user_namespaces_before_it_runs_the_suite(self):
+        opening = "name: Allow unprivileged user namespaces\n"
+        step = self.step(self.ci, opening)
+        self.assertIn("sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0\n", step)
+        self.assertIn("unshare --map-current-user --net -- true\n", step)
+        self.assertEqual(self.step(self.release, opening), step)
+        self.assertLess(self.release.index(opening), self.release.index("scripts/run_tests.py"))
+
+    def test_the_gate_step_sets_the_same_network_namespace_switch(self):
+        for job, opening in ((self.ci, "name: Unit tests, share "), (self.release, "name: Verify source gates\n")):
+            with self.subTest(step=opening.strip()):
+                step = self.step(job, opening)
+                self.assertRegex(step, r'(?m)^        env:\n(?:          .*\n)*?          STUDIO_NETNS: "1"$')
+                self.assertIn("scripts/run_tests.py", step)

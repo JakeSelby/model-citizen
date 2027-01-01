@@ -6,6 +6,32 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.16.1] — 2027-01-01
+
+### Added
+
+- A new `worktree-guard` hook, on by default in every git repository, warns on a session's first edit
+  in a repository's primary checkout, naming `citizen worktree create`, and denies the next one.
+  Linked worktrees, ignored files, files outside a repository, a repository with no commit and the
+  root `.agent-harness/` directory are never affected. A repository opts
+  out, or lists paths that stay editable, in a fenced block under `## Worktree guard` in its agent
+  instructions; `citizen config set hooks.worktree-guard off` makes off your default. Shell writes
+  and Codex edits are not covered. A headless `claude -p` run, which is what a benchmark replay is, is
+  logged and not guarded: an edit that would be denied goes through as a `would-deny` row. (#1405)
+
+### Changed
+
+- The field scan no longer says outright that the project ships no agent loop and no always-on
+  daemon. Section 7 now says there is no agent loop of its own and no always-on daemon today, and
+  names what is planned after the Studio: a fleet that schedules and governs Claude Code and Codex
+  sessions, on your own machine first. Nothing in it is described as shipped. (#1354)
+
+### Fixed
+
+- The release workflow now runs its gates in the same environment as CI: the same runner image,
+  Python setup and user-namespace access. v0.16.0 was tagged but never published because that
+  environment was missing, so 0.16.1 is the first published release of this line. (#1459)
+
 ## [0.16.0] — 2027-01-01
 
 ### Added
