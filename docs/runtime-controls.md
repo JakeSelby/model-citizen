@@ -256,7 +256,8 @@ plans/**/*.md
 ```
 
 The block is read from the primary checkout as it is on disk. `bin/citizen config set
-hooks.worktree-guard off` switches the hook off for you in every repository.
+hooks.worktree-guard off` makes off your own default; a project or session selection can still switch
+the hook back on, and `bin/citizen selection` shows the value in effect.
 
 - **Shell writes are not covered.** Like `intent-overlap`, the hook sees the four edit tools only; a
   redirect or `sed -i` in the primary checkout passes it.

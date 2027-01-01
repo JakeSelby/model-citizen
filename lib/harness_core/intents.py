@@ -147,11 +147,19 @@ def overlap_variant(env=None):
 
 # ---- identity -------------------------------------------------------------------------------
 
+# What git exports to a hook. They outrank `-C`, so one inherited would name another repository.
+REPOSITORY_VARIABLES = frozenset(("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+                                  "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+                                  "GIT_NAMESPACE", "GIT_PREFIX"))
+
+
 def _run_git(cwd, *args):
-    """`(returncode, stdout)`, or `(None, "")` when git could not be run at all."""
+    """`(returncode, stdout)` in the repository holding `cwd`, or `(None, "")` when git could not
+    be run at all."""
+    env = {key: value for key, value in os.environ.items() if key not in REPOSITORY_VARIABLES}
     try:
         out = subprocess.run(["git", "-C", str(cwd)] + list(args), capture_output=True,
-                             text=True, timeout=5)
+                             text=True, timeout=5, env=env)
     except (OSError, subprocess.SubprocessError):
         return None, ""
     return out.returncode, out.stdout

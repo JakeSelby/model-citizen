@@ -88,9 +88,8 @@ def declaration(root, gate):
     path = gate.gate_file(root)
     if path is None:
         return gate.GATE_FILES[0], []
-    with open(str(path), "rb"):
-        pass
-    return path.name, gate.gate_commands(root, HEADING)
+    with open(str(path), encoding="utf-8", errors="replace") as stream:
+        return path.name, gate.block_lines(stream.read(), HEADING)
 
 
 def create_flags(root, intents):

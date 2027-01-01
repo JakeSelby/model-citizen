@@ -16,7 +16,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from isolation import isolate_home
 
@@ -130,6 +130,13 @@ class DefaultTests(Base):
     def test_the_target_decides_not_the_working_directory(self):
         self.assertWarned(self.edit(self.main / "app.py", cwd=self.linked))
         self.assertWarned(self.edit("app.py", session="T"))
+
+    def test_an_inherited_git_location_does_not_hide_the_checkout(self):
+        other = self.repository("other")
+        with patch.dict(os.environ, {"GIT_DIR": str(other / ".git"), "GIT_WORK_TREE": str(other)}):
+            self.assertWarned(self.edit(self.main / "app.py"))
+            self.assertDenied(self.edit(self.main / "app.py"))
+        self.assertEqual({r["checkout"] for r in self.rows()}, {str(self.main)})
 
     def test_a_link_into_the_checkout_is_an_edit_to_it(self):
         link = self.home / "app.py"
@@ -367,6 +374,28 @@ class FailOpenTests(Base):
         with patch("builtins.open", refuse):
             self.assertUnaffected(self.main / "app.py")
         self.assertWarned(self.edit(self.main / "app.py"))
+
+    def test_a_read_that_fails_after_the_file_opens_gets_no_decision(self):
+        (self.main / "AGENTS.md").write_text(block("off"))
+        real_open, real_read = open, Path.read_text
+
+        def failing_open(path, *args, **kwargs):
+            stream = real_open(path, *args, **kwargs)
+            if not str(path).endswith("AGENTS.md"):
+                return stream
+            stream.close()
+            broken = MagicMock()
+            broken.__enter__.return_value.read.side_effect = OSError(5, "Input/output error")
+            broken.__exit__.return_value = False
+            return broken
+
+        def failing_read(path, *args, **kwargs):
+            if path.name == "AGENTS.md":
+                raise OSError(5, "Input/output error")
+            return real_read(path, *args, **kwargs)
+
+        with patch("builtins.open", failing_open), patch.object(Path, "read_text", failing_read):
+            self.assertUnaffected(self.main / "app.py")
 
     def test_git_failing_gets_no_decision(self):
         real = intents._run_git
