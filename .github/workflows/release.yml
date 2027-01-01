@@ -9,11 +9,15 @@ permissions:
 
 jobs:
   qualified-release:
-    runs-on: ubuntu-latest
+    # The same environment as ci.yml's `test-slices`, which explains each choice. Change both together.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.x"
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version-file: .node-version
@@ -28,7 +32,16 @@ jobs:
         run: |
           test "$GITHUB_REF_NAME" = "v$(tr -d '\n' < VERSION)"
           python3 scripts/release_preflight.py
+      # See the same step in ci.yml for why the suite needs this.
+      - name: Allow unprivileged user namespaces
+        run: |
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          unshare --map-current-user --net -- true
       - name: Verify source gates
+        env:
+          STUDIO_NETNS: "1"
         run: |
           python3 bin/harness lint
           python3 scripts/run_tests.py
