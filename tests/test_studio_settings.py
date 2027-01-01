@@ -628,7 +628,7 @@ class DraftConfigurationOperationTests(unittest.TestCase):
                 return record
 
             with mock.patch.object(settings.drafts, "find", return_value=(Path(temporary), state)), \
-                    mock.patch.object(settings.drafts, "_locked", side_effect=locked), \
+                    mock.patch.object(settings.drafts, "_save_locked", side_effect=locked), \
                     mock.patch.object(settings.drafts, "_read_state", return_value=state), \
                     mock.patch.object(settings.drafts, "_recover", side_effect=step("recover", state)), \
                     mock.patch.object(settings.drafts, "_paths",
@@ -659,7 +659,7 @@ class DraftConfigurationOperationTests(unittest.TestCase):
             path.write_text('{"invalid":NaN}\n', encoding="utf-8")
             state = {"schema_version": 1, "revision": "a" * 40}
             with mock.patch.object(settings.drafts, "find", return_value=(Path(temporary), state)), \
-                    mock.patch.object(settings.drafts, "_locked", return_value=nullcontext()), \
+                    mock.patch.object(settings.drafts, "_save_locked", return_value=nullcontext()), \
                     mock.patch.object(settings.drafts, "_read_state", return_value=state), \
                     mock.patch.object(settings.drafts, "_recover", return_value=state), \
                     mock.patch.object(settings.drafts, "_paths", return_value={"config": path}):

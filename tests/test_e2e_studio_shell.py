@@ -1369,9 +1369,7 @@ class ExampleIdentity(ArrivalE2E):
         self.wait("__has('is still the example value; enter your own')", "the typed example was accepted", seconds=120)
         self.js("__setLabelValue('Name', 'Casey Example')")
         self.click("Save and continue")
-        # A status read can hold the draft for a moment, and the guide then asks to try again.
-        self.wait("__has('try again in a moment') && __buttonReady('Save and continue') && __click('Save and continue'),"
-                  " __has('Each pick previews its operative text')", "a real identity was refused", seconds=120)
+        self.wait("__has('Each pick previews its operative text')", "a real identity was refused", seconds=120)
 
 
 if __name__ == "__main__":
