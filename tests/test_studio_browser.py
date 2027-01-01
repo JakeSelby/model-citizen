@@ -29,7 +29,7 @@ GIT_EMAIL = "studio-qualification" + "@" + "example.invalid"
 sys.path.insert(0, str(REPO / "lib"))
 
 import draft_support  # noqa: E402
-from harness_core.studio import auth, state_root  # noqa: E402
+from harness_core.studio import auth, first_run, state_root  # noqa: E402
 
 
 def _contrast_ratio(foreground: str, background: str) -> float:
@@ -347,7 +347,25 @@ class StudioBrowserTests(unittest.TestCase):
             time.sleep(0.05)
         return reading
 
+    def _wait_for_first_run_answer(self):
+        """Home asks where the first run stands, and the answer can move the page to the guide."""
+        answered = ("performance.getEntriesByType('resource').some("
+                    "entry => entry.name.endsWith('/api/first-run') && entry.responseEnd > 0)")
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            if self.devtools.evaluate(answered):
+                return
+            time.sleep(0.05)
+        self.fail("Home's first-run read was not answered")
+
     def test_shell_routes_focuses_and_styles_under_the_production_csp(self):
+        # A fresh install is sent from Home to the guide once the server answers, so this home has
+        # a configuration. A draft in the repository would hide a missing one: no install that has
+        # drafts is fresh. The guide's own opening is tested in test_e2e_studio_shell.
+        config_path = self.home / ".config" / "agent-harness" / "config.json"
+        config_path.parent.mkdir(parents=True)
+        config_path.write_bytes((REPO / "config.example.json").read_bytes())
+        self.assertTrue(first_run.configured(self.home), "the test home is a fresh install")
         name, value = self.cookie.split("=", 1)
         self.devtools.call("Network.enable")
         self.devtools.call("Page.enable")
@@ -368,6 +386,7 @@ class StudioBrowserTests(unittest.TestCase):
         })
         self.devtools.call("Page.navigate", {"url": self.started["url"] + "#/not-a-route"})
         self._wait_for_shell()
+        self._wait_for_first_run_answer()
         # The hash changes before the redirected page renders. A skip link followed in between is
         # carried on to the new page's heading, so the page has to be there first.
         home = {"hash": "#/home", "title": "Home · Model Citizen Studio", "heading": "Home",
