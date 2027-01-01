@@ -1,5 +1,6 @@
 // The Rules page's data: Efficacy reads `/api/harness/periods?surface=rules`; Settings joins the
 // selection in force (`POST /api/selection`) with the rule-health report (`POST /api/rules/health`).
+import { lastSwitch } from "../../harness/model";
 import type { DraftChange, MetricColumn, PeriodRow, SettingField, SettingRow } from "../../harness/model";
 import type { RuleHealth, RuleRow, TryWithoutResult } from "../../reports/rules/model";
 import { tokensText, tryWithoutErrorMessage } from "../../reports/rules/model";
@@ -31,13 +32,10 @@ function healthRows(health: RuleHealth): Map<string, RuleRow> {
   return rows;
 }
 
-/** When the item's setting last changed, read from its periods: the start of its newest one. */
+/** When the item's setting last changed, and to what, read from its periods. */
 function lastChange(periods: PeriodRow[], unit: string): { at: string | null; to?: string } {
-  const own = periods.filter((row) => row.item_id === unit)
-    .sort((a, b) => a.period.start.localeCompare(b.period.start));
-  if (own.length < 2) return { at: null };
-  const latest = own[own.length - 1];
-  return { at: latest.period.start, to: latest.setting_label };
+  const latest = lastSwitch(periods.filter((row) => row.item_id === unit));
+  return latest ? { at: latest.period.start, to: latest.setting_label } : { at: null };
 }
 
 /**

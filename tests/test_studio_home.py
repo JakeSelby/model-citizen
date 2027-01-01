@@ -367,7 +367,8 @@ class HomeRouteTests(studio_security.StudioSecurityFixture):
         self.assertEqual(status, 200, body)
         self.assertEqual(headers.get_content_type(), "application/json")
         document = json.loads(body)
-        self.assertEqual(set(document), {"schema_version", "generated_at", "digest", "drift", "queue"})
+        self.assertEqual(set(document), {"schema_version", "generated_at", "digest", "drift", "queue",
+                                         "refreshing"})
         server.HOME.validate(document)
         self.assertEqual(set(document["queue"]), {"items", "total", "sources"})
         self.assertLessEqual(len(document["queue"]["items"]), attention.LIMIT)

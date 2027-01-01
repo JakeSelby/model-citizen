@@ -150,13 +150,20 @@ def _number(value: Any) -> Optional[float]:
     return float(value)
 
 
+def _no_sessions(metrics: Mapping[str, Any]) -> bool:
+    return _number(metrics.get("sessions")) == 0
+
+
 def metric_changes(before: Mapping[str, Any], after: Mapping[str, Any]) -> List[Dict[str, Any]]:
-    """One entry per metric either side reports; `delta` only when both are numbers."""
+    """One entry per metric either side reports; `delta` only when both are numbers and both
+    periods had a session, since a period nobody ran in did not drop to zero."""
+    empty = _no_sessions(before) or _no_sessions(after)
     out = []
     for key in sorted(set(before) | set(after)):
         a, b = _number(before.get(key)), _number(after.get(key))
         out.append({"key": key, "before": before.get(key), "after": after.get(key),
-                    "delta": round(b - a, 3) if a is not None and b is not None else None})
+                    "delta": (round(b - a, 3) if a is not None and b is not None
+                              and not empty else None)})
     return out
 
 
@@ -165,6 +172,8 @@ def _side(row: Mapping[str, Any]) -> Dict[str, Any]:
             "metrics": row["metrics"]}
     if "measuring_day" in row:
         side["measuring_day"] = row["measuring_day"]
+    if _no_sessions(row["metrics"]):
+        side["no_sessions"] = True
     return side
 
 
@@ -180,14 +189,15 @@ def _same_period(named: Mapping[str, Any], measured: Mapping[str, Any]) -> bool:
 def surface_boundaries(surface: str, *, days: int, home: Path,
                        now: Optional[dt.datetime] = None,
                        item: Optional[str] = None) -> List[Dict[str, Any]]:
-    """Each boundary on one surface: the period before it and the period after it, with the
-    boundary's source as `periods.py` names it (any string, read generically)."""
+    """Each setting change on one surface: the period before it and the period after it, with the
+    boundary's source as `periods.py` names it (any string, read generically). A recorded baseline
+    that kept the setting is no change: it only starts the period a later change is read against."""
     named = periods.periods(surface, item, days=days, home=home, now=now)
     measured = periods.efficacy_rows(surface, item, days=days, home=home, now=now)["rows"]
     out = []
     for index in range(1, min(len(named), len(measured))):
         prev, cur = named[index - 1], named[index]
-        if prev["unit"] != cur["unit"]:
+        if prev["unit"] != cur["unit"] or prev["value"] == cur["value"]:
             continue
         before, after = measured[index - 1], measured[index]
         if not (_same_period(prev, before) and _same_period(cur, after)):
@@ -337,6 +347,8 @@ def ready_items(home: Path, *, now: Optional[dt.datetime] = None,
         at = periods.parse_ts(boundary["at"])
         if at is None or boundary["after"]["status"] != "measured":
             continue
+        if boundary["before"].get("no_sessions") or boundary["after"].get("no_sessions"):
+            continue  # Nothing ran in one of the periods, so there is no result to read.
         ready = at + dt.timedelta(days=periods.WINDOW_DAYS)
         # A setting replaced before its window finished was never measured for the full window.
         ended = (boundary["after"].get("period") or {}).get("end")

@@ -51,6 +51,8 @@ export type HomeReport = {
   digest: Digest;
   drift: Drift;
   queue: Queue;
+  /** Slow reads whose older answer is shown while a fresh one runs. */
+  refreshing: string[];
 };
 
 export async function loadHome(signal?: AbortSignal): Promise<HomeReport> {
@@ -60,7 +62,8 @@ export async function loadHome(signal?: AbortSignal): Promise<HomeReport> {
     body = await response.json() as HomeReport & { error?: string };
   } catch { /* A non-JSON body is reported by status below. */ }
   if (!response.ok) throw new Error(body?.error ?? `Request failed (${response.status}).`);
-  if (!body || !body.digest || !body.drift || !body.queue || !Array.isArray(body.queue.items)) {
+  if (!body || !body.digest || !body.drift || !body.queue || !Array.isArray(body.queue.items)
+    || !Array.isArray(body.refreshing)) {
     throw new Error("The Home response is incomplete.");
   }
   return body;
@@ -70,6 +73,7 @@ export async function loadHome(signal?: AbortSignal): Promise<HomeReport> {
 export function stillChecking(report: HomeReport | undefined): boolean {
   if (!report) return false;
   return report.drift.status === "pending" || Object.values(report.queue.sources).includes("pending")
+    || report.refreshing.length > 0
     || (report.digest.status === "ready" && report.digest.indexing);
 }
 
@@ -79,5 +83,7 @@ export const homeQuery = {
   queryKey: ["home"] as const,
   queryFn: ({ signal }: { signal?: AbortSignal }) => loadHome(signal),
   staleTime: 30_000,
+  // What needs you may have been solved on the page you come from, so every visit asks again.
+  refetchOnMount: "always" as const,
   refetchInterval: (query: { state: { data?: HomeReport } }) => stillChecking(query.state.data) ? CHECK_AGAIN_MS : false,
 };

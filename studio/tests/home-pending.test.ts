@@ -20,6 +20,7 @@ const REPORT: HomeReport = {
   digest: { status: "unavailable", message: "no index" },
   drift: { status: "current", items: [], message: null },
   queue: { items: [], total: 0, sources: { drafts: "ok", drift: "ok", rules: "ok" } },
+  refreshing: [],
 };
 
 function wrap(node: ReturnType<typeof h>): string {
@@ -57,8 +58,13 @@ test("Home asks again while anything is still checking, and stops once it all la
   assert.equal(interval(undefined), false);
   assert.equal(stillChecking({ ...REPORT, drift: { ...REPORT.drift, status: "pending" } }), true);
   assert.equal(interval({ ...REPORT, queue: { ...REPORT.queue, sources: { rules: "pending" } } }), CHECK_AGAIN_MS);
+  assert.equal(interval({ ...REPORT, refreshing: ["drift"] }), CHECK_AGAIN_MS);
   const indexing = { ...REPORT, digest: { status: "ready", days: 1, basis: "", indexing: true, pending: 2, sessions: 0, calls: 0,
     cost: null, cost_complete: true, median_context: null, max_context: null, calls_over_warn: 0, calls_over_limit: 0,
     sessions_over_limit: 0, context_warn: 1, context_limit: 2 } } as HomeReport;
   assert.equal(interval(indexing), CHECK_AGAIN_MS);
+});
+
+test("every visit to Home asks again, however fresh its last answer is", () => {
+  assert.equal(homeQuery.refetchOnMount, "always");
 });

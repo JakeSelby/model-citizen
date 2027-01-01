@@ -875,7 +875,7 @@ class DraftTests(unittest.TestCase):
     def test_a_clean_discard_leaves_no_folder_branch_or_registration(self):
         _, path = self.cached_draft()
         result = drafts.discard(self.repo, "tone-down", harness._draft_remove_worktree)
-        self.assertNotIn("kept", result)
+        self.assertEqual(result["kept"], [])
         self.assertFalse(path.exists())
         self.assertNotIn(path.resolve(), self.registered())
         self.assertNotIn("draft/tone-down", self.git("branch", "--format=%(refname:short)").stdout.split())

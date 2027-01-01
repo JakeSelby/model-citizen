@@ -703,7 +703,7 @@ def _evals(kind: str) -> Callable[[Handler, Route], None]:
 # Phase B — Home: the daily digest and the attention queue (AH-S380, #1332).
 HOME = ResponseSchema("json-object", (
     ("schema_version", "integer"), ("generated_at", "string"), ("digest", "object"),
-    ("drift", "object"), ("queue", "object")))
+    ("drift", "object"), ("queue", "object"), ("refreshing", "array")))
 
 
 def _home(handler: Handler, route: Route) -> None:
@@ -2306,43 +2306,51 @@ def _first_run_error(handler: Handler, exc: "first_run.FirstRunError") -> None:
 
 
 CREATE_TIMEOUT = 120
+DISCARD_BUSY_WAIT = 15
 
 
-def _run_draft_create(repo_root: Path, draft: str, source: str = "",
-                      timeout: Optional[float] = None) -> str:
-    """Run `citizen draft create` itself, so the draft is the CLI's managed worktree.
+def _run_draft_cli(repo_root: Path, action: str, name: str, options: List[str],
+                   timeout: float) -> Tuple[Dict[str, object], str, str]:
+    """Run `citizen draft ACTION NAME`; its answer, or its refusal's code and message.
 
     The CLI runs in its own session, so a timeout stops its git children with it and the
     cleanup that follows never races a checkout still in progress.
     """
-    environment = _child_environment()
-    command = _cli_entry(repo_root) + ["draft", "create", draft, "--json"]
-    if source:
-        command += ["--source", source]
+    command = _cli_entry(repo_root) + ["draft", action, name, "--json"] + options
     try:
-        child = subprocess.Popen(command, cwd=str(repo_root), env=environment, stdout=subprocess.PIPE,
-                                 stderr=subprocess.PIPE, text=True, start_new_session=True)
+        child = subprocess.Popen(command, cwd=str(repo_root), env=_child_environment(),
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                 start_new_session=True)
     except OSError:
-        return "create-unavailable"
+        return {}, action + "-unavailable", ""
     try:
-        stdout, _stderr = child.communicate(timeout=CREATE_TIMEOUT if timeout is None else timeout)
+        stdout, _stderr = child.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
         try:
             os.killpg(child.pid, signal.SIGKILL)
         except OSError:
             pass
         child.communicate()
-        return "create-timeout"
+        return {}, action + "-timeout", ""
     try:
         payload = json.loads(stdout.strip().splitlines()[-1])
     except (IndexError, ValueError):
-        return "create-unavailable"
+        return {}, action + "-unavailable", ""
     if not isinstance(payload, dict):
-        return "create-unavailable"
+        return {}, action + "-unavailable", ""
     error = payload.get("error")
     if isinstance(error, dict):
-        return str(error.get("code") or "create-failed")
-    return ""
+        return {}, str(error.get("code") or action + "-failed"), str(error.get("message") or "")
+    return payload, "", ""
+
+
+def _run_draft_create(repo_root: Path, draft: str, source: str = "",
+                      timeout: Optional[float] = None) -> str:
+    """Run `citizen draft create` itself, so the draft is the CLI's managed worktree."""
+    _answer, failure, _reason = _run_draft_cli(
+        repo_root, "create", draft, ["--source", source] if source else [],
+        CREATE_TIMEOUT if timeout is None else timeout)
+    return failure
 
 
 def _clear_partial_draft(repo_root: Path, name: str) -> None:
@@ -2466,6 +2474,31 @@ def _changes_create(handler: Handler, route: Route) -> None:
     handler._json(200, payload)
 
 
+def _changes_discard(handler: Handler, route: Route) -> None:
+    """`citizen draft discard NAME`: the CLI decides, and its refusal is the reason sent back."""
+    request = _required_request(handler, ("draft",))
+    if request is None:
+        return
+    name = request["draft"]
+    if not isinstance(name, str) or not drafts.NAME.fullmatch(name):
+        handler._error(400, "invalid_request")
+        return
+    # On the request thread, as in `_first_run_start`; the CLI waits for the create lock itself. The
+    # page's own reads of the open draft hold its lock for a moment, so a busy one is asked again.
+    deadline = time.monotonic() + DISCARD_BUSY_WAIT
+    while True:
+        payload, failure, reason = _run_draft_cli(
+            handler.server.repo_root, "discard", name, [], drafts.CREATE_LOCK_TIMEOUT + CREATE_TIMEOUT)
+        if failure != "busy" or time.monotonic() >= deadline:
+            break
+        time.sleep(0.5)
+    if failure:
+        handler._error(429 if failure == "busy" else 409, failure, reason or None)
+        return
+    route.response_schema.validate(payload)
+    handler._json(200, payload)
+
+
 RULE_DRAFT_SOURCE = "rules"
 
 
@@ -2544,6 +2577,7 @@ SELECTION_REPORT = ResponseSchema("json-object", (("schema_version", "integer"),
                                                     ("commands", "object")))
 CONFIGURE_READ = ResponseSchema("json-object", (("status", "string"), ("message", "string"),
                                                   ("draft", "object"), ("values", "object"),
+                                                  ("example_identity", "array"),
                                                   ("warnings", "array")))
 CONFIGURE_PREVIEW = ResponseSchema("json-object", (("valid", "boolean"), ("errors", "array"),
                                                      ("warnings", "array"), ("changed", "array"),
@@ -2820,6 +2854,8 @@ DRAFT_TEST_VERDICTS = ResponseSchema("json-object", (("schema_version", "integer
                                                        ("unreadable_records", "integer")))
 CHANGES_DRAFTS = ResponseSchema("json-object", (("schema_version", "integer"), ("drafts", "array")))
 CHANGES_HISTORY = ResponseSchema("json-object", (("schema_version", "integer"), ("entries", "array")))
+DRAFT_DISCARDED = ResponseSchema("json-object", (("discarded", "string"), ("draft_id", "string"),
+                                                  ("branch", "string"), ("kept", "array")))
 DRAFT_DESCRIBED = ResponseSchema("json-object", (("draft_id", "string"), ("name", "string"),
                                                   ("path", "string"), ("branch", "string"),
                                                   ("base", "string"), ("base_revision", "string"),
@@ -2904,6 +2940,8 @@ ROUTES = RouteRegistry((
           _changes_drafts, None, cli_command=changes.CLI_COMMANDS["list"]),
     Route("POST", "/api/changes/drafts/create", "application/json", DRAFT_DESCRIBED,
           _changes_create, None, "application/json", changes.CLI_COMMANDS["create"]),
+    Route("POST", "/api/changes/drafts/discard", "application/json", DRAFT_DISCARDED,
+          _changes_discard, None, "application/json", changes.CLI_COMMANDS["discard"]),
     Route("GET", "/api/changes/history", "application/json", CHANGES_HISTORY,
           _changes_history, None, cli_command=changes.CLI_COMMANDS["history"]),
     Route("GET", "/api/library", "application/json", LIBRARY,

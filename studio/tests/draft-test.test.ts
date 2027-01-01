@@ -170,6 +170,6 @@ test("the panel renders its form, says what it still needs and is mounted on the
   assert.ok(html.includes("Verdicts by checkpoint"));
   // The disabled button's reason is stated before a task is chosen, in a polite live region.
   assert.match(html, /aria-live="polite"[^>]*>(?:(?!<\/div>).)*Choose at least one task\./);
-  const source = readFileSync(new URL("../src/configure/ConfigurePage.tsx", import.meta.url), "utf8");
-  assert.ok(source.includes("<DraftTest draft={loadedDraft} revision={baseRevision} />"));
+  const source = readFileSync(new URL("../src/changes/ChangesPage.tsx", import.meta.url), "utf8");
+  assert.ok(source.includes("<DraftTest draft={draft.name} revision={revision} />"));
 });

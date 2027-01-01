@@ -13,7 +13,7 @@ import {
 
 export const MODULES_PATH = "/harness/sources/modules";
 
-type LoadedDraft = { name: string; revision: string; roots: string[] };
+type LoadedDraft = { name: string; draft_id?: string; revision: string; roots: string[] };
 
 /** The Settings tab's state: read-only from the periods until a draft is loaded. */
 export function sourceSettings(
@@ -30,7 +30,7 @@ export function sourceSettings(
 export async function readSourcesDraft(requested: string): Promise<LoadedDraft> {
   const result = await loadDraft(requested);
   if (result.status !== "ready") throw new Error(result.message || "The draft is unavailable.");
-  return { name: result.draft.name ?? requested, revision: result.draft.revision ?? "", roots: draftRoots(result.values) };
+  return { name: result.draft.name ?? requested, draft_id: result.draft.draft_id, revision: result.draft.revision ?? "", roots: draftRoots(result.values) };
 }
 
 export function ModuleBrowserLink() {
@@ -54,6 +54,7 @@ export function SourcesPage() {
     if (!draft || draft.name !== name) throw new Error("Wait for the draft to load before saving.");
     await saveSourcesDraft(draft.name, draft.revision, draft.roots, changes);
     await reload();
+    return draft.draft_id;
   }
 
   const settings = sourceSettings({
