@@ -1157,7 +1157,9 @@ def note_bash_reason(note, grader, grade, verb, family, command, held, governed,
         if grade:
             note["grade"] = grade
         if held:
-            note["reason"] = grader.ROW_CONFIRMATION
+            # An unreadable line asks nobody: it is refused, and the row says what to do instead.
+            note["reason"] = (grader.ROW_UNCLEAR if note.get("cli_confirmation") == "unclear"
+                              else grader.ROW_CONFIRMATION)
             return
         ledger = decisions()
         if ledger is None:

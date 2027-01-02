@@ -4384,6 +4384,8 @@ ROW_GOVERNED = "The governance policy does not allow it unasked."
 ROW_UNVERIFIED = "No green gate run is recorded for the commit it pushes."
 ROW_CONFIRMATION = ("This spends money or changes the live configuration, so a person confirms it"
                     " each time.")
+ROW_UNCLEAR = ("A Studio spend or apply may be hidden in text that cannot be read exactly, so it was"
+               " refused; run the citizen command on its own.")
 
 
 def row_reason(grade, verb, family, command, ledger, extra=""):

@@ -146,6 +146,15 @@ class EveryDecisionIsLogged(Base):
         self.assertIn("a person confirms it", row["reason"])
         self.assertNotIn("approve ", row["reason"])
 
+    def test_a_line_that_cannot_be_read_exactly_records_its_own_reason(self):
+        command = "python3 -c \"print('citizen runs: how to start one')\""
+        decision, reason = self.run_hook(command, mode="auto")
+        self.assertEqual(decision, "deny")
+        row = self.rows()[-1]
+        self.assertEqual(row["cli_confirmation"], "unclear")
+        self.assertIn("cannot be read exactly", row["reason"])
+        self.assertNotIn("a person confirms it", row["reason"])
+
     def test_an_allowed_command_records_no_reason(self):
         self.run_hook("HARNESS_CONFIRMED=1 " + FORCE, mode="bypassPermissions")
         self.assertEqual([(r["deterministic_answer"], r["grade"], "reason" in r)
