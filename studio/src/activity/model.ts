@@ -64,12 +64,17 @@ export type ActivityFilters = {
   outcome: string;
 } & ActivityReach;
 
+export type ScanEnd = "since" | "oldest" | "";
+
 export type ActivityPage = {
   schema_version: number;
   entries: ActivityEntry[];
   next_cursor: string;
   /** When the oldest decision kept in the log was recorded, or "". */
   oldest: string;
+  /** What the decision scan read back to: the first day asked for, the oldest decision kept, or ""
+   * while older ones remain or some could not be read. */
+  end: ScanEnd;
   next_command: string;
   sources: ActivitySource[];
   filters: ActivityFilters;
@@ -90,10 +95,14 @@ export function gradeLabel(grade: string): string {
 }
 
 /** What the end of the list means, once nothing older is left to load. */
-export function endOfList(page: Pick<ActivityPage, "next_cursor" | "oldest" | "filters">): string {
-  if (page.next_cursor) return "";
-  if (page.filters.since) return `Read back to ${page.filters.since}, the first day asked for.`;
-  return page.oldest ? `Reached the oldest decision kept in the log, from ${page.oldest.slice(0, 10)}.` : "";
+export function endOfList(page: Pick<ActivityPage, "next_cursor" | "oldest" | "end" | "filters">): string {
+  return page.next_cursor ? "" : scanEnd(page.end, page.oldest, page.filters.since);
+}
+
+/** One sentence for where a finished scan stopped, or "" when it did not finish. */
+export function scanEnd(end: ScanEnd, oldest: string, since: string): string {
+  if (end === "since") return `Read back to ${since}, the first day asked for.`;
+  return end === "oldest" ? `Reached the oldest decision kept in the log, from ${oldest.slice(0, 10)}.` : "";
 }
 
 export function mergeEntries(current: ActivityEntry[], next: ActivityEntry[]): ActivityEntry[] {

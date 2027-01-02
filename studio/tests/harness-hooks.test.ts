@@ -76,7 +76,7 @@ function render(path: string, client: QueryClient): string {
 function seeded(entries: ActivityEntry[] = []): QueryClient {
   const client = new QueryClient();
   client.setQueryData(periodsQuery("hooks").queryKey, { surface: "hooks", rows: ROWS, note: NOTE });
-  client.setQueryData(safetyQuery.queryKey, { entries, complete: true, oldest: "", problem: "" });
+  client.setQueryData(safetyQuery.queryKey, { entries, complete: true, oldest: "", end: "", problem: "" });
   client.setQueryData(["configure-schema"], SCHEMA);
   return client;
 }
