@@ -277,8 +277,10 @@ log, [telemetry.md](telemetry.md#retention) its retention and switch). Every row
 its `input_sha256`, `runtime`, `harness_version`, `profile_fingerprint` and `schema_version`. The
 answer and the fields below are what each point adds, and what its evaluation reads.
 
-- **`grade-bash`**: `ask`, `deny` or `allow` on the command, with `grade`, `confirmed`,
+- **`grade-bash`**: `ask`, `deny` or `allow` on the command, with `grade`, `reason`, `confirmed`,
   `approval`, `timed_out` or `error` where they apply, and a later `ran` or `not_run` outcome row.
+  An `ask` or `deny` holds the `grade` and the `reason`: what kind of harm was matched. The reason
+  repeats the command's verb only when the row's `input` holds it, and never its target.
   A sample of allowed commands is written as `allow` rows with `sampled` and `sample_rate`. Each
   question to a decision provider is a `governance` row.
 - **`allow-readonly-bash`**: one `summary` row per session, written at SessionEnd, rather than a row

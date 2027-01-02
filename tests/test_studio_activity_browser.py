@@ -84,14 +84,15 @@ class StudioActivityBrowserTests(unittest.TestCase):
             for n in range(2, 12)] + ["EOF"]
         rows = [("hooks/grade-bash", "\n".join(script)),
                 ("hooks/allow-readonly-bash", "x" * 600), ("hooks/grade-bash", "make check")]
+        recorded = {"grade": 3, "reason": "Irreversible: this command rewrites remote history; "
+                                          "this cannot be undone."}
         newest_last = reversed(list(enumerate(rows)))
         (state / "decisions.jsonl").write_text("".join(json.dumps({
             "kind": "decision", "decision_id": "columns-%d" % n, "point": "grade-bash",
             "module": hook, "deterministic_answer": "deny", "input": command,
             "session_id": "session-columns", "ts": "2026-10-0%dT12:00:00Z" % (9 - n),
-            "detail": {"reason": "This command would rewrite history that other people have "
-                                 "already fetched, so it was refused."},
-        }) + "\n" for n, (hook, command) in newest_last), encoding="utf-8")
+            **(recorded if n < 2 else {}),
+        }, sort_keys=True) + "\n" for n, (hook, command) in newest_last), encoding="utf-8")
 
         self._open()
         self.devtools.call("Emulation.setDeviceMetricsOverride", {
@@ -122,6 +123,13 @@ class StudioActivityBrowserTests(unittest.TestCase):
             self.assertLessEqual(row["why"], 5, row)
             self.assertGreaterEqual(row["width"], 200, row)
             self.assertLess(row["height"], 160, row)
+        shown = self.devtools.evaluate(
+            "[..." + table + ".querySelectorAll('tbody tr')].map(row =>"
+            " [row.cells[0].innerText.split(/\\s*\\n\\s*/).join(' '), row.cells[3].innerText])")
+        self.assertEqual(shown, [
+            ["Blocked grade 3", recorded["reason"]], ["Blocked grade 3", recorded["reason"]],
+            # A row written before the hook recorded its reason.
+            ["Blocked", "grade-bash refused this command under the active guardrails."]])
         self.assertTrue(self.devtools.evaluate(
             "(region => region.scrollWidth <= region.clientWidth)(" + table
             + ".closest('[role=region]'))"), "the table scrolls sideways at 1280 px")

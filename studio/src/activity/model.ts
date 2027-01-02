@@ -89,6 +89,11 @@ export const EMPTY_FILTERS: ActivityFilters = {
   ...EMPTY_REACH,
 };
 
+/** The grade beside an outcome, or "" for a row recorded without one. */
+export function gradeLabel(grade: string): string {
+  return /^\d$/.test(grade) ? `grade ${grade}` : "";
+}
+
 /** What the end of the list means, once nothing older is left to load. */
 export function endOfList(page: Pick<ActivityPage, "next_cursor" | "oldest" | "end" | "filters">): string {
   return page.next_cursor ? "" : scanEnd(page.end, page.oldest, page.filters.since);

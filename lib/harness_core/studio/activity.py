@@ -516,7 +516,8 @@ def _decision_entry(row: Dict[str, object]) -> Optional[Dict[str, object]]:
         "kind": "decision",
         "title": title,
         "outcome": state,
-        "reason": _decision_reason(point, answer, detail),
+        "reason": _decision_reason(point, answer, row if point == "grade-bash" and
+                                   row.get("reason") else detail),
         "actor": row.get("runtime") if isinstance(row.get("runtime"), str) else "harness",
         "session": row.get("session_id") if isinstance(row.get("session_id"), str) else "",
         "repository": _repository(row, detail),

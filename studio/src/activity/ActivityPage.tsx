@@ -24,6 +24,7 @@ import {
   EMPTY_REACH,
   endOfList,
   evidenceLabel,
+  gradeLabel,
   mergeEntries,
   mergeSources,
   type ActivityEntry,
@@ -59,7 +60,10 @@ function ActivityRow({ entry, focused = false, onChanged, onRollback }: RowProps
           </Text>
           <Title mt="xs" order={2}>{entry.title}</Title>
         </div>
-        <StatusBadge tone={activityTone(entry.outcome)}>{entry.outcome}</StatusBadge>
+        <Group gap="xs">
+          {gradeLabel(entry.grade) ? <Text c="dimmed" size="xs">{gradeLabel(entry.grade)}</Text> : null}
+          <StatusBadge tone={activityTone(entry.outcome)}>{entry.outcome}</StatusBadge>
+        </Group>
       </Group>
       <Text mt="sm">{entry.reason}</Text>
       <dl className="activity-facts">

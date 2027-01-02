@@ -5,7 +5,7 @@ import { Link, useLocation, useSearchParams } from "react-router-dom";
 
 import { ActivityPage } from "../../activity/ActivityPage";
 import { loadActivity } from "../../activity/api";
-import { EMPTY_FILTERS, EMPTY_REACH, hasReach, type ActivityReach } from "../../activity/model";
+import { EMPTY_FILTERS, EMPTY_REACH, gradeLabel, hasReach, type ActivityReach } from "../../activity/model";
 import { ReachForm } from "../../activity/ReachForm";
 import { focusedEntry } from "../../activity/rollbackModel";
 import { EvidenceState } from "../../components/StudioKit";
@@ -164,6 +164,7 @@ export function SafetyLog({ page, reach = EMPTY_REACH }: { page: SafetyPage; rea
             {entries.map((entry) => <Table.Tr key={entry.id} data-outcome={entry.outcome}>
               <Table.Td>
                 <Badge className="harness-badge" variant="light" tt="none" color={entry.outcome === "refused" ? "red" : "yellow"}>{safetyLabel(entry.outcome)}</Badge>
+                {gradeLabel(entry.grade) && <Text size="xs" c="dimmed" className="harness-nowrap">{gradeLabel(entry.grade)}</Text>}
               </Table.Td>
               <Table.Td><Text size="sm"><time dateTime={entry.timestamp}>{utcMinute(entry.timestamp) || "Time unavailable"}</time></Text></Table.Td>
               <Table.Td>{entry.hook ? <Code>{entry.hook}</Code> : <Text size="sm" c="dimmed">built in</Text>}</Table.Td>
