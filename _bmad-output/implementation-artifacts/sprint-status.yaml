@@ -637,6 +637,7 @@ development_status:
   ah-b222-the-release-workflow-fails-on-a-tag-its-job: ready-for-dev
   ah-b223-studio-safety-log-a-multi-line-command-crushes: ready-for-dev
   ah-b224-studio-safety-log-a-cursor-into-an-unreadable: ready-for-dev
+  ah-b225-safety-log-a-refusal-graded-0-records-no-grade: ready-for-dev
   ah-c001-refactor-rules-cap-always-loaded-context-at-200: done
   ah-c002-docs-positioning-line-comparison-rows-and: done
   ah-c003-docs-no-prerequisites-no-platform-statement-and: done
