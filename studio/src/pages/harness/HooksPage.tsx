@@ -69,6 +69,7 @@ export async function loadSafetyLog(reach: ActivityReach = EMPTY_REACH, signal?:
     entries: worstFirst(pages.flatMap((page) => page.entries)),
     complete: pages.every((page) => !page.next_cursor),
     oldest: pages[0].oldest,
+    end: pages.every((page) => page.end === pages[0].end) ? pages[0].end : "",
     problem: (logs.find((log) => log.status === "failed") ?? logs.find((log) => log.status === "partial"))?.message ?? "",
   };
 }

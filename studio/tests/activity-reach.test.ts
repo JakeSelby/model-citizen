@@ -13,7 +13,7 @@ import { loadSafetyLog, safetyQuery, safetyQueryFor } from "../src/pages/harness
 import { safetyNote, type SafetyPage } from "../src/pages/harness/hooksModel.ts";
 
 const REACH = { since: "2026-10-01", until: "2026-10-02", search: "rm -rf" };
-const PAGE: SafetyPage = { entries: [], complete: true, oldest: "2026-09-01T08:00:00Z", problem: "" };
+const PAGE: SafetyPage = { entries: [], complete: true, oldest: "2026-09-01T08:00:00Z", end: "oldest", problem: "" };
 
 /** Every `/api/activity` body sent while `body` runs, each answered by `answer`. */
 async function withActivity(answer: (sent: Record<string, unknown>) => object, body: () => Promise<void>) {
@@ -50,18 +50,23 @@ test("the Safety log says when older actions remain and when the log could not b
     assert.equal(page.oldest, PAGE.oldest);
     assert.equal(page.problem, "warn message", "a failure outranks a partial read");
   });
-  assert.match(safetyNote({ ...PAGE, complete: false }, EMPTY_REACH), /Older ones remain/);
-  assert.equal(safetyNote({ ...PAGE, problem: "Ledger unreadable." }, EMPTY_REACH), "Ledger unreadable.");
+  const more = safetyNote({ ...PAGE, complete: false }, EMPTY_REACH);
+  assert.match(more, /Older ones remain: load them in the list below/, "a day of over 50 can still be paged");
+  assert.equal(safetyNote({ ...PAGE, end: "", problem: "Ledger unreadable." }, EMPTY_REACH), "Ledger unreadable.");
+  assert.equal(safetyNote({ ...PAGE, complete: false, problem: "1 malformed row skipped." }, EMPTY_REACH),
+    `1 malformed row skipped. ${more}`, "a read problem never hides what remains");
   assert.match(safetyNote(PAGE, EMPTY_REACH), /oldest decision kept in the log, from 2026-09-01\./);
-  assert.match(safetyNote(PAGE, REACH), /Read back to 2026-10-01/);
+  assert.match(safetyNote({ ...PAGE, end: "since" }, REACH), /Read back to 2026-10-01/);
+  assert.match(safetyNote(PAGE, REACH), /oldest decision kept/, "a From before the log names the log's own start");
 });
 
 test("the Activity list names the oldest decision only once nothing older is left", () => {
-  const page = { next_cursor: "", oldest: PAGE.oldest, filters: EMPTY_FILTERS };
+  const page = { next_cursor: "", oldest: PAGE.oldest, end: "oldest" as const, filters: EMPTY_FILTERS };
   assert.equal(endOfList({ ...page, next_cursor: "v1:20" }), "");
   assert.match(endOfList(page), /Reached the oldest decision kept in the log, from 2026-09-01\./);
-  assert.match(endOfList({ ...page, filters: { ...EMPTY_FILTERS, ...REACH } }), /Read back to 2026-10-01/);
-  assert.equal(endOfList({ ...page, oldest: "" }), "");
+  assert.match(endOfList({ ...page, end: "since", filters: { ...EMPTY_FILTERS, ...REACH } }), /Read back to 2026-10-01/);
+  assert.match(endOfList({ ...page, filters: { ...EMPTY_FILTERS, ...REACH } }), /Reached the oldest/);
+  assert.equal(endOfList({ ...page, end: "" }), "", "a scan that failed claims nothing");
 });
 
 test("a healthy source's message follows the newest page loaded", () => {

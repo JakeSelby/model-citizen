@@ -143,6 +143,113 @@ class RotatedFileTests(ReachCase):
         self.assertIn("Could not read decisions.jsonl.1.", self.message(page))
         self.assertEqual(len(page["entries"]), 6)
 
+    def test_an_unlistable_folder_is_a_partial_read_that_claims_no_end(self):
+        self.seed()
+        with mock.patch.object(activity.os, "listdir", side_effect=PermissionError("denied")):
+            page = self.query()
+        self.assertEqual(len(page["entries"]), 3)
+        self.assertEqual((page["sources"][0]["status"], page["end"]), ("partial", ""))
+        self.assertIn("Could not read the list of rotated files.", self.message(page))
+        self.assertNotIn("oldest", self.message(page))
+
+    def rotate(self, index):
+        for number in (3, 2, 1):
+            older = self.state / ("decisions.jsonl.%d" % number)
+            if older.exists():
+                os.replace(older, self.state / ("decisions.jsonl.%d" % (number + 1)))
+        os.replace(self.log, self.state / "decisions.jsonl.1")
+        self.write("decisions.jsonl", [decision(index, FIRST + dt.timedelta(days=9))])
+
+    def test_a_rotation_between_two_opens_hides_no_file(self):
+        self.seed()
+        original, rotations = activity._open_ledger, []
+
+        def racing(path):
+            if path.name == "decisions.jsonl.2" and not rotations:
+                rotations.append(True)
+                self.rotate(50)
+            return original(path)
+
+        with mock.patch.object(activity, "_open_ledger", racing):
+            page = self.query()
+        self.assertEqual(len(page["entries"]), 10)
+        self.assertEqual((page["sources"][0]["status"], page["end"]), ("current", "oldest"))
+
+    def test_a_log_that_never_stops_rotating_is_a_partial_read(self):
+        self.seed()
+        original, names = activity._open_ledger, iter(range(60, 90))
+
+        def racing(path):
+            if path.name == "decisions.jsonl.1":
+                self.rotate(next(names))
+            return original(path)
+
+        with mock.patch.object(activity, "_open_ledger", racing):
+            page = self.query()
+        self.assertEqual((page["sources"][0]["status"], page["end"]), ("partial", ""))
+        self.assertIn("kept rotating", self.message(page))
+
+    def test_files_that_start_with_the_same_row_are_both_read(self):
+        first = json.dumps(decision(0, FIRST)) + "\n"
+        for start in ("\n", first):
+            with self.subTest(start=start[:5]):
+                (self.state / "decisions.jsonl.1").write_text(
+                    start + json.dumps(decision(1, FIRST)) + "\n", encoding="utf-8")
+                self.log.write_text(start + json.dumps(decision(2, FIRST)) + "\n", encoding="utf-8")
+                entries, _last = self.every_page(limit=1)
+                self.assertEqual([c for c in self.commands(entries) if c != "command-0"],
+                                 ["command-2", "command-1"])
+
+    def test_an_earlier_releases_cursor_still_means_the_live_file(self):
+        self.seed()
+        offset = len((self.log.read_bytes()).split(b"\n", 1)[0]) + 1
+        for cursor in ("v1:%d" % offset, "v2:%d:0" % offset):
+            with self.subTest(cursor):
+                self.assertEqual(self.commands(self.query(cursor=cursor)["entries"])[:2],
+                                 ["command-6", "command-5"])
+        self.log.unlink()
+        with self.assertRaises(activity.ActivityError):
+            self.query(cursor="v1:%d" % offset)
+
+    def test_a_cursor_issued_past_an_unreadable_file_stays_in_its_own(self):
+        self.seed()
+        (self.state / "decisions.jsonl.2").unlink()
+        original = activity._open_ledger
+
+        def refuse(path):
+            if path.name == "decisions.jsonl.1":
+                raise PermissionError("denied")
+            return original(path)
+
+        with mock.patch.object(activity, "_open_ledger", refuse):
+            first = self.query(limit=2)
+        second = self.query(cursor=first["next_cursor"])
+        self.assertEqual(self.commands(second["entries"]),
+                         ["command-6", "command-5", "command-4", "command-3"])
+
+    def test_a_read_that_fails_part_way_never_claims_the_end(self):
+        self.seed()
+        confirmations = self.state / activity.CONFIRMATIONS
+        confirmations.write_text("".join(json.dumps({
+            "event": "studio.person-confirmed", "id": "c%d" % n, "ts": "2026-07-01T00:00:00Z",
+            "detail": {}}) + "\n" for n in range(9)), encoding="utf-8")
+        original = activity._reverse_lines
+        calls = []
+
+        def failing(stream, end):
+            calls.append(stream)
+            if len(calls) == 2:
+                raise OSError("disk")
+            return original(stream, end)
+
+        with mock.patch.object(activity, "_reverse_lines", failing):
+            page = self.query(limit=5)
+        self.assertEqual((page["sources"][0]["status"], page["end"]), ("failed", ""))
+        self.assertTrue(page["next_cursor"].startswith("v3:x:0:"), page["next_cursor"])
+        while page["next_cursor"]:
+            page = self.query(limit=5, cursor=page["next_cursor"])
+        self.assertEqual(page["end"], "", "a later page cannot know the lost rows were read")
+
     def test_every_ledger_file_is_closed(self):
         self.seed()
         opened = []
@@ -224,6 +331,27 @@ class DateAndSearchTests(ReachCase):
         self.assertEqual(self.commands(self.query(until="2026-08-01")["entries"]), ["command-2"])
         self.assertEqual(self.commands(self.query(since="2026-08-02")["entries"]),
                          ["command-3", "command-1"])
+
+    def test_one_out_of_order_row_does_not_end_a_date(self):
+        stamps = ("2026-08-02T00:00:01Z", "2026-08-01T23:54:59Z", "2026-08-02T00:00:03Z")
+        self.write("decisions.jsonl", [decision(n, FIRST, ts=ts) for n, ts in enumerate(stamps)])
+        page = self.query(since="2026-08-02")
+        self.assertEqual(self.commands(page["entries"]), ["command-2", "command-0"])
+
+    def test_one_row_dated_ahead_does_not_hide_the_rows_after_it(self):
+        rows = [decision(n, FIRST + dt.timedelta(minutes=n)) for n in range(4000)]
+        ahead = (FIRST + dt.timedelta(days=90)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        for n in range(0, 4000, 50):
+            rows[n]["ts"] = ahead
+        self.write("decisions.jsonl", rows)
+        entries, _last = self.every_page(until="2026-08-02", limit=100)
+        self.assertEqual(len(entries), len([row for row in rows[:2880] if row["ts"] != ahead]))
+
+    def test_the_end_is_the_kept_boundary_when_the_first_day_predates_it(self):
+        self.seed()
+        self.assertEqual(self.query(since="2026-07-01", outcome="refused")["end"], "oldest")
+        self.assertEqual(self.query(since="2026-08-20", outcome="refused")["end"], "since")
+        self.assertEqual(self.query(limit=1)["end"], "", "older rows remain")
 
     def test_undated_and_malformed_rows_do_not_stop_a_date(self):
         rows = [decision(n, FIRST + dt.timedelta(minutes=n)) for n in range(3000)]
