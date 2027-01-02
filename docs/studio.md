@@ -99,7 +99,8 @@ command, the command its evidence comes from, so every page can be repeated in a
     entry there is where it is rolled back. From, To and Command contains set how far back both
     lists look: whole UTC days, and text in the command, in any case. `citizen activity --since
     DAY --until DAY --search TEXT` takes the same. Both read the log's rotated files too, and say
-    when they have reached the oldest decision kept.
+    when they have reached the oldest decision kept. A command of several lines shows its
+    first line, with a button for the rest.
 
     ![Hooks on its Efficacy tab: each hook's fires, blocks, warnings and errors, and whether it is live or silent](images/studio/hooks.png)
   - **Roles** (`/#/harness/roles`, `citizen usage --by role`): which roles spawned, at what tier

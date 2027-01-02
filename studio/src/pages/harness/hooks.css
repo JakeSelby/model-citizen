@@ -1,0 +1,8 @@
+/* The Safety log: a long or multi-line command never narrows the columns that say what it was. */
+.safety-table .safety-when { min-width: 11rem; }
+.safety-table .safety-hook { min-width: 11rem; }
+.safety-table .safety-why { min-width: 15rem; }
+.safety-table .safety-action { width: 36%; min-width: 16rem; }
+/* The command takes its column's width and never sets it. */
+.safety-command { contain: inline-size; }
+.safety-command .code-view { max-height: 16rem; }

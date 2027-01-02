@@ -123,6 +123,17 @@ export function safetyNote(page: SafetyPage, reach: ActivityReach): string {
   return page.oldest ? `Read to the oldest decision kept in the log, from ${page.oldest.slice(0, 10)}.` : "";
 }
 
+const FIRST_LINE_LIMIT = 160;
+
+/** A command's first written line, shortened, and the label that offers the rest, "" when that is all. */
+export function commandPreview(command: string): { first: string; more: string } {
+  const lines = command.trimEnd().split("\n");
+  const line = (lines.find((item) => item.trim()) ?? "").trimEnd();
+  const first = line.length > FIRST_LINE_LIMIT ? `${line.slice(0, FIRST_LINE_LIMIT)}…` : line;
+  if (lines.length > 1) return { first, more: `Show all ${lines.length} lines` };
+  return { first, more: first === line ? "" : "Show the whole command" };
+}
+
 /** Decision-log entries only, one per id, worst outcome first and newest first within it. */
 export function worstFirst(entries: ActivityEntry[]): ActivityEntry[] {
   const unique = new Map<string, ActivityEntry>();

@@ -1,6 +1,6 @@
-import { Anchor, Badge, Box, Code, Group, Stack, Table, Text, Title } from "@mantine/core";
+import { Anchor, Badge, Box, Button, Code, Group, Stack, Table, Text, Title } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
 
 import { ActivityPage } from "../../activity/ActivityPage";
@@ -16,10 +16,11 @@ import { parseTab, type DraftChange, type MetricColumn, type PeriodRow } from ".
 import { useLoadedDraft } from "../../harness/selectedDraft";
 import {
   HOOK_METRICS, MODES_PATH, byLiveness, hookFields, SAFETY_OUTCOMES, SURFACE, livenessColor, livenessCounts,
-  livenessOf, modeChoices, nextModes, safetyLabel, safetyNote, settingRows, splitChanges, utcMinute, worstFirst,
+  livenessOf, commandPreview, modeChoices, nextModes, safetyLabel, safetyNote, settingRows, splitChanges, utcMinute, worstFirst,
   type DraftState, type SafetyPage,
 } from "./hooksModel";
 import { hookHref } from "./HookDetailPage";
+import "./hooks.css";
 
 const SAFETY_LIMIT = 50;
 
@@ -124,6 +125,20 @@ export function HookLinks({ rows }: { rows: PeriodRow[] }) {
   </Box>;
 }
 
+/** A command as its first line, with the rest behind a control. */
+function SafetyCommand({ command }: { command: string }) {
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  const { first, more } = commandPreview(command);
+  return <div className="safety-command">
+    {open
+      ? <pre id={id} className="code-view" role="region" aria-label="Whole command" tabIndex={0}><code>{command}</code></pre>
+      : <pre id={id} className="code-view"><code>{first}</code></pre>}
+    {more && <Button size="compact-xs" variant="subtle" aria-expanded={open} aria-controls={id}
+      onClick={() => setOpen(!open)}>{open ? "Show the first line" : more}</Button>}
+  </div>;
+}
+
 export function SafetyLog({ page, reach = EMPTY_REACH }: { page: SafetyPage; reach?: ActivityReach }) {
   const { entries } = page;
   const note = safetyNote(page, reach);
@@ -134,14 +149,14 @@ export function SafetyLog({ page, reach = EMPTY_REACH }: { page: SafetyPage; rea
     {entries.length === 0
       ? <EvidenceState kind="empty" title="Nothing blocked or warned">{hasReach(reach) ? "No blocked, asked or warned action matches these dates and this text." : "No hook refused, asked about or warned on an action in the log."}</EvidenceState>
       : <div className="harness-panel"><Box role="region" aria-label="Safety log entries" tabIndex={0} style={{ overflowX: "auto" }}>
-        <Table verticalSpacing="xs" aria-label="Safety log, worst first" miw={640} className="data-table harness-table">
+        <Table verticalSpacing="xs" aria-label="Safety log, worst first" className="data-table harness-table safety-table">
           <Table.Thead>
             <Table.Tr>
               <Table.Th scope="col">Outcome</Table.Th>
-              <Table.Th scope="col">When</Table.Th>
-              <Table.Th scope="col">Hook</Table.Th>
-              <Table.Th scope="col">Why</Table.Th>
-              {commands && <Table.Th scope="col">Action</Table.Th>}
+              <Table.Th scope="col" className="safety-when">When</Table.Th>
+              <Table.Th scope="col" className="safety-hook">Hook</Table.Th>
+              <Table.Th scope="col" className="safety-why">Why</Table.Th>
+              {commands && <Table.Th scope="col" className="safety-action">Action</Table.Th>}
             </Table.Tr>
           </Table.Thead>
           <Table.Tbody>
@@ -152,7 +167,7 @@ export function SafetyLog({ page, reach = EMPTY_REACH }: { page: SafetyPage; rea
               <Table.Td><Text size="sm"><time dateTime={entry.timestamp}>{utcMinute(entry.timestamp) || "Time unavailable"}</time></Text></Table.Td>
               <Table.Td>{entry.hook ? <Code>{entry.hook}</Code> : <Text size="sm" c="dimmed">built in</Text>}</Table.Td>
               <Table.Td><Text size="sm">{entry.reason}</Text></Table.Td>
-              {commands && <Table.Td>{entry.command ? <Code block>{entry.command}</Code> : null}</Table.Td>}
+              {commands && <Table.Td>{entry.command ? <SafetyCommand command={entry.command} /> : null}</Table.Td>}
             </Table.Tr>)}
           </Table.Tbody>
         </Table>
