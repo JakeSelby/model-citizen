@@ -4,7 +4,7 @@
   "native_type_projection": "labels-only",
   "generated_at": "2026-09-22",
   "next_ids": {
-    "bug": 226,
+    "bug": 228,
     "chore": 137,
     "decision": 16,
     "epic": 30,
@@ -10759,6 +10759,19 @@
       "type": "bug",
       "native_type": "Bug",
       "artifact_path": "_bmad-output/implementation-artifacts/AH-B225.md",
+      "parent_bmad_id": null,
+      "parent_github_number": null,
+      "lifecycle": "active",
+      "provenance": "authored"
+    },
+    {
+      "bmad_id": "AH-B227",
+      "github_number": 1489,
+      "github_url": "https://github.com/JakeSelby/model-citizen/issues/1489",
+      "title": "Flaky test: test_studio_qualification_bounds races a one-second suite timeout",
+      "type": "bug",
+      "native_type": "Bug",
+      "artifact_path": "_bmad-output/implementation-artifacts/AH-B227.md",
       "parent_bmad_id": null,
       "parent_github_number": null,
       "lifecycle": "active",

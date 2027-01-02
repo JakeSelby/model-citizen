@@ -77,12 +77,39 @@ def detached_sleeper():
 
 def fake_python(directory, marker):
     """Stands in for the suite's interpreter: starts a long-lived child, as a suite starts Chrome,
-    and copies the tracking directory's listing so the test can see the suite was tracked."""
+    and copies the tracking directory's listing so the test can see the suite was tracked.
+
+    The listing waits up to ten seconds for the suite's own entry, which `run_suite` writes after
+    the spawn; an untracked suite still lists what is there, and `.ready` is written last."""
     fake = Path(directory) / "python"
-    fake.write_text("#!/bin/sh\nsleep 300 &\necho $! > '{0}'\nls \"$HARNESS_STUDIO_TRACK_DIR\" "
-                    "> '{0}.tracked'\nwait\n".format(marker))
+    fake.write_text("#!/bin/sh\nsleep 300 &\necho $! > '{0}'\ntries=0\n"
+                    "until [ -e \"$HARNESS_STUDIO_TRACK_DIR/$$\" ] || [ $tries -ge 100 ]; do\n"
+                    "tries=$((tries + 1))\nsleep 0.1\ndone\n"
+                    "ls \"$HARNESS_STUDIO_TRACK_DIR\" > '{0}.tracked'\n"
+                    ": > '{0}.ready'\nwait\n".format(marker))
     fake.chmod(0o755)
     return fake
+
+
+def budget_from_ready(marker):
+    """Start a suite's time budget once `fake_python` has written its files.
+
+    On macOS the first run of a newly written executable was measured at about a second before
+    the script's first line, so a one-second budget counted from the spawn can kill it first.
+    """
+    ready = Path(str(marker) + ".ready")
+
+    class ReadyPopen(subprocess.Popen):
+        def communicate(self, input=None, timeout=None):
+            deadline = time.monotonic() + 20
+            while timeout is not None and not ready.exists():
+                # Not an AssertionError, which a test expecting the overrun would swallow.
+                if self.poll() is not None or time.monotonic() > deadline:
+                    raise RuntimeError("the fixture suite never became ready")
+                time.sleep(0.01)
+            return super().communicate(input, timeout)
+
+    return patch.object(MODULE.subprocess, "Popen", ReadyPopen)
 
 
 class SuiteBudgetTests(unittest.TestCase):
@@ -162,7 +189,8 @@ class ProcessCleanupTests(unittest.TestCase):
             fake = fake_python(temporary, marker)
             env = dict(os.environ, **{MODULE.TRACK_ENV: str(tracked)})
             started = time.monotonic()
-            with self.assertRaisesRegex(AssertionError, "exceeded 1 seconds"):
+            with budget_from_ready(marker), \
+                    self.assertRaisesRegex(AssertionError, "exceeded 1 seconds"):
                 MODULE.run_suite(str(fake), "test_never.py", env, timeout=1)
             self.assertLess(time.monotonic() - started, 30)
             wait_dead(self, int(marker.read_text()), "the suite's browser")
@@ -176,7 +204,7 @@ class ProcessCleanupTests(unittest.TestCase):
             marker = Path(temporary) / "child.pid"
             fake = fake_python(temporary, marker)
             env = dict(os.environ, **{MODULE.TRACK_ENV: str(tracked)})
-            with self.assertRaises(AssertionError):
+            with budget_from_ready(marker), self.assertRaises(AssertionError):
                 MODULE.run_suite(str(fake), "test_never.py", env, timeout=1)
             listed = Path(str(marker) + ".tracked").read_text().split()
             self.assertEqual(len(listed), 1)
