@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "state": "open",
-  "branch": null,
-  "commit": null,
+  "state": "frozen",
+  "branch": "release/v0.16.2",
+  "commit": "70bff201fe65643fb5190193359f210e66ed92d0",
   "note": "Set state to frozen with the release branch and the full commit it was cut at before a qualification round; run `harness freeze` to check drift and `harness freeze --merge-check REF` before merging into that branch."
 }

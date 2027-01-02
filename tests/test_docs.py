@@ -59,17 +59,17 @@ class ReadmeTests(unittest.TestCase):
     def test_status_and_native_evidence_limits_are_visible(self):
         prose = " ".join(README.split())
         self.assertIn("**Release status:**", prose)
-        self.assertIn("`0.16.2` is a release candidate", prose)
-        self.assertIn("`0.16.1` is the current stable release", prose)
+        self.assertIn("`0.16.2` is the current stable release", prose)
+        self.assertIn("`0.16.1` was the first published release of its line", prose)
         self.assertIn("`0.16.0` was tagged on 2027-01-01 and never published", prose)
-        self.assertIn("`0.16.1` is tested but not natively qualified", prose)
-        self.assertIn("`0.16.2` will be released tested but not natively qualified", prose)
+        self.assertIn("`0.16.2` is tested but not natively qualified", prose)
+        self.assertIn("no native round ran for it or for `0.16.1`", prose)
         self.assertIn("`0.15.0` is the last natively qualified release", prose)
         self.assertIn("two required Claude Code CLI targets", prose)
         self.assertIn("#741 were explicitly deferred, now to v0.17.0", prose)
         # The page must name the last qualified release rather than leave a reader to infer one.
         self.assertIn("`0.11.1` remains the last release qualified", prose)
-        # No native round runs for a release or candidate under the suspension, so no client reads qualified.
+        # A release made under the native round's suspension has no qualified client.
         self.assertNotIn("**Qualified:**", prose)
         self.assertIn("**Unqualified:**", prose)
         self.assertIn("Projection generation and unit tests are not proof", prose)
