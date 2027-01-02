@@ -76,7 +76,7 @@ function render(path: string, client: QueryClient): string {
 function seeded(entries: ActivityEntry[] = []): QueryClient {
   const client = new QueryClient();
   client.setQueryData(periodsQuery("hooks").queryKey, { surface: "hooks", rows: ROWS, note: NOTE });
-  client.setQueryData(safetyQuery.queryKey, entries);
+  client.setQueryData(safetyQuery.queryKey, { entries, complete: true, oldest: "", problem: "" });
   client.setQueryData(["configure-schema"], SCHEMA);
   return client;
 }
@@ -156,7 +156,7 @@ test("the Safety log shows blocked, asked and warned actions worst first", async
     return new Response(JSON.stringify(page), { status: 200 });
   }) as typeof fetch;
   try {
-    const loaded = await loadSafetyLog();
+    const { entries: loaded } = await loadSafetyLog();
     assert.deepEqual(asked, ["refused", "confirmation-required", "warn"]);
     assert.deepEqual(loaded.map((item) => item.outcome), ["refused", "confirmation-required", "warn"]);
   } finally { globalThis.fetch = original; }

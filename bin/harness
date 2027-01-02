@@ -49,7 +49,8 @@ guidance, and reports drift. Python 3.9+ with a bundled style-preserving TOML pa
     citizen home [--json]
     citizen sessions list [--days N] [--json] | show ID [--json]
     citizen harness skills [--days N] [--json]
-    citizen activity [--session ID] [--repository REPO] [--hook HOOK] [--outcome STATE] [--json]
+    citizen activity [--session ID] [--repository REPO] [--hook HOOK] [--outcome STATE]
+                     [--since DAY] [--until DAY] [--search TEXT] [--json]
     citizen --version
 
 `harness` is a supported alias for `citizen`: the same program under its earlier name.
@@ -5996,7 +5997,8 @@ def cmd_studio(args: argparse.Namespace) -> int:
 def cmd_activity(args: argparse.Namespace) -> int:
     request = {"limit": args.limit, "cursor": args.cursor,
                "session": args.session, "repository": args.repository,
-               "hook": args.hook, "outcome": args.outcome}
+               "hook": args.hook, "outcome": args.outcome,
+               "since": args.since, "until": args.until, "search": args.search}
     try:
         result = studio_activity.query(state_dir(), request)
     except studio_activity.ActivityError as exc:
@@ -8882,6 +8884,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--repository", default="", help="match a repository or counterparty")
     p.add_argument("--hook", default="", help="match a hook module")
     p.add_argument("--outcome", default="", help="match an activity outcome")
+    p.add_argument("--since", default="", help="first UTC day to show, as YYYY-MM-DD")
+    p.add_argument("--until", default="", help="last UTC day to show, as YYYY-MM-DD; starts there")
+    p.add_argument("--search", default="", help="match text in the command, in any case")
     p.add_argument("--limit", type=int, default=studio_activity.DEFAULT_LIMIT,
                    help="entries per page (1-%d)" % studio_activity.MAX_LIMIT)
     p.add_argument("--cursor", default="", help="opaque cursor from the prior page")

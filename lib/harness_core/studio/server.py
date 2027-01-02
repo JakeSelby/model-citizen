@@ -2671,6 +2671,7 @@ LIBRARY = ResponseSchema("json-object", (("schema_version", "integer"),
                                           ("modules", "array"), ("summary", "object")))
 ACTIVITY = ResponseSchema("json-object", (("schema_version", "integer"),
                                            ("entries", "array"),
+                                           ("oldest", "string"),
                                            ("next_cursor", "string"),
                                            ("next_command", "string"),
                                            ("sources", "array"),

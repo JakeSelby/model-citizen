@@ -994,5 +994,79 @@ class EfficacyFitFlow(support.StudioE2E):
         self.assertEqual(overflowing, {}, "scrollWidth, clientWidth per page: %r" % widths)
 
 
+def seed_safety_log(home) -> str:
+    """A decision log of 32 days over a live and a rotated file; returns its first day.
+
+    Day 1 holds one refusal, in the rotated file; 1,500 rows follow it, more than one unfiltered
+    page scans, with more than 50 newer refusals.
+    """
+    first = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=32)).replace(
+        hour=0, minute=0, second=0, microsecond=0)
+    rows = []
+    for n in range(1500):
+        refused = n == 3 or (n > 300 and n % 20 == 0)
+        rows.append(json.dumps({
+            "kind": "decision", "decision_id": "safety-%04d" % n, "point": "grade-bash",
+            "module": "hooks/grade-bash", "session_id": "session-safety", "runtime": "codex",
+            "deterministic_answer": "deny" if refused else "allow",
+            "input": "First-Day refusal" if n == 3 else "command-%04d" % n,
+            "ts": (first + datetime.timedelta(minutes=30 * n)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }) + "\n")
+    state = periods.state_dir(home)
+    state.mkdir(parents=True, exist_ok=True)
+    (state / "decisions.jsonl.1").write_text("".join(rows[:700]), encoding="utf-8")
+    (state / "decisions.jsonl").write_text("".join(rows[700:]), encoding="utf-8")
+    return first.strftime("%Y-%m-%d")
+
+
+class SafetyLogFlow(support.StudioE2E):
+    """#1469: a refusal from the log's first day, in a rotated file, is two interactions away."""
+
+    TABLE = "document.querySelector('table[aria-label=\"Safety log, worst first\"]')"
+    OLD = "First-Day refusal"
+
+    def tearDown(self):
+        if hasattr(self, "devtools"):
+            self.assert_no_network()
+        self.assert_no_model_calls()
+        super().tearDown()
+
+    def prepare_home(self):
+        self.first_day = seed_safety_log(self.home)
+
+    def wait_for_the_old_refusal_alone(self):
+        self.wait("%s?.querySelectorAll('tbody tr').length === 1 && %s.textContent.includes(%s)"
+                  % (self.TABLE, self.TABLE, json.dumps(self.OLD)),
+                  "the Safety log did not show the first day's refusal")
+
+    def test_a_date_or_a_search_reaches_the_first_day(self):
+        self.open("#/harness/hooks?tab=log")
+        self.wait("%s?.querySelectorAll('tbody tr').length === 50" % self.TABLE,
+                  "the Safety log did not load its newest 50", seconds=60)
+        self.assertNotIn(self.OLD, self.js("document.querySelector('main').textContent"))
+        self.assertTrue(self.js("__has('Older ones remain')"))
+        self.wait("__has(%s)" % json.dumps("The log goes back to %s." % self.first_day),
+                  "the form did not name the oldest day")
+
+        # Interaction 1: the day. Interaction 2: Show entries.
+        self.js("__setLabelValue('To (UTC)', %s)" % json.dumps(self.first_day))
+        self.click("Show entries")
+        self.wait_for_the_old_refusal_alone()
+        self.wait("(rows => rows.length === 25 && rows.every(time => time.dateTime.startsWith(%s)))"
+                  "([...document.querySelectorAll('.activity-row time')])" % json.dumps(self.first_day),
+                  "the Activity list did not start at the first day")
+        self.assertIn("--until " + self.first_day,
+                      self.js("document.querySelector('main').textContent"))
+
+        self.click("Clear dates and search")
+        self.wait("%s?.querySelectorAll('tbody tr').length === 50" % self.TABLE, "Clear kept the date")
+        self.js("__setLabelValue('Command contains', 'first-day')")
+        self.click("Show entries")
+        self.wait_for_the_old_refusal_alone()
+        self.wait("document.querySelector('[data-end-of-list]')?.textContent.includes(%s)"
+                  % json.dumps("Reached the oldest decision kept in the log, from " + self.first_day),
+                  "the page did not say it reached the oldest decision")
+
+
 if __name__ == "__main__":
     unittest.main()

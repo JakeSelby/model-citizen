@@ -96,7 +96,10 @@ command, the command its evidence comes from, so every page can be repeated in a
     which are firing, failing or silent. A hook's detail is at `/#/harness/hooks/HOOK`. Its third
     tab, `?tab=log`, is the log: blocked, asked and warned actions worst first, then hook
     decisions and governed changes newest first, as `citizen activity` queries them. An apply's
-    entry there is where it is rolled back.
+    entry there is where it is rolled back. From, To and Command contains set how far back both
+    lists look: whole UTC days, and text in the command, in any case. `citizen activity --since
+    DAY --until DAY --search TEXT` takes the same. Both read the log's rotated files too, and say
+    when they have reached the oldest decision kept.
 
     ![Hooks on its Efficacy tab: each hook's fires, blocks, warnings and errors, and whether it is live or silent](images/studio/hooks.png)
   - **Roles** (`/#/harness/roles`, `citizen usage --by role`): which roles spawned, at what tier

@@ -838,6 +838,7 @@ development_status:
   ah-s352-record-a-native-stop-payload-for-the-hook-replay: ready-for-dev
   ah-s354-a-real-boundary-for-destructive-commands-sandbox: ready-for-dev
   ah-s386-enforce-a-worktree-per-session-with-a-hook-not: ready-for-dev
+  ah-s387-studio-safety-log-older-entries-cannot-be: ready-for-dev
   ah-sp004-jev-count-the-labelled-decisions-existing: done
   ah-sp013-spike-architecture-which-harness-capabilities: backlog
   ah-sp014-licence-review-of-the-humanizer-skill-for-drafts: backlog

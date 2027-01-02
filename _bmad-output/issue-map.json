@@ -9,7 +9,7 @@
     "decision": 16,
     "epic": 30,
     "spike": 22,
-    "story": 387,
+    "story": 388,
     "task": 43
   },
   "items": [
@@ -10655,6 +10655,19 @@
       "type": "chore",
       "native_type": "Task",
       "artifact_path": "_bmad-output/implementation-artifacts/AH-C133.md",
+      "parent_bmad_id": null,
+      "parent_github_number": null,
+      "lifecycle": "active",
+      "provenance": "authored"
+    },
+    {
+      "bmad_id": "AH-S387",
+      "github_number": 1469,
+      "github_url": "https://github.com/JakeSelby/model-citizen/issues/1469",
+      "title": "Studio Safety log: older entries cannot be reached (no date jump or search)",
+      "type": "story",
+      "native_type": "Feature",
+      "artifact_path": "_bmad-output/implementation-artifacts/AH-S387.md",
       "parent_bmad_id": null,
       "parent_github_number": null,
       "lifecycle": "active",

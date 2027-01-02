@@ -43,17 +43,33 @@ export type ActivitySource = {
   message: string;
 };
 
+/** How far back to look: whole UTC days as YYYY-MM-DD, both included, and text in the command. */
+export type ActivityReach = { since: string; until: string; search: string };
+
+export const EMPTY_REACH: ActivityReach = { since: "", until: "", search: "" };
+
+export function hasReach({ since, until, search }: ActivityReach): boolean {
+  return Boolean(since || until || search.trim());
+}
+
+/** Why a reach cannot be asked for, or "". */
+export function reachError({ since, until }: ActivityReach): string {
+  return since && until && since > until ? "From must not be after To." : "";
+}
+
 export type ActivityFilters = {
   session: string;
   repository: string;
   hook: string;
   outcome: string;
-};
+} & ActivityReach;
 
 export type ActivityPage = {
   schema_version: number;
   entries: ActivityEntry[];
   next_cursor: string;
+  /** When the oldest decision kept in the log was recorded, or "". */
+  oldest: string;
   next_command: string;
   sources: ActivitySource[];
   filters: ActivityFilters;
@@ -65,7 +81,15 @@ export const EMPTY_FILTERS: ActivityFilters = {
   repository: "",
   hook: "",
   outcome: "",
+  ...EMPTY_REACH,
 };
+
+/** What the end of the list means, once nothing older is left to load. */
+export function endOfList(page: Pick<ActivityPage, "next_cursor" | "oldest" | "filters">): string {
+  if (page.next_cursor) return "";
+  if (page.filters.since) return `Read back to ${page.filters.since}, the first day asked for.`;
+  return page.oldest ? `Reached the oldest decision kept in the log, from ${page.oldest.slice(0, 10)}.` : "";
+}
 
 export function mergeEntries(current: ActivityEntry[], next: ActivityEntry[]): ActivityEntry[] {
   const seen = new Set(current.map(({ id }) => id));
@@ -87,7 +111,8 @@ export function mergeSources(
   return next.map((source) => {
     const existing = prior.get(source.id);
     if (!existing) return source;
-    return SOURCE_SEVERITY[existing.status] >= SOURCE_SEVERITY[source.status]
+    // A healthy source speaks for the newest page; a problem on any page stays in view.
+    return existing.status !== "current" && SOURCE_SEVERITY[existing.status] >= SOURCE_SEVERITY[source.status]
       ? existing
       : source;
   });
