@@ -5,7 +5,7 @@
   "generated_at": "2026-09-22",
   "next_ids": {
     "bug": 226,
-    "chore": 137,
+    "chore": 136,
     "decision": 16,
     "epic": 30,
     "spike": 22,
@@ -10746,19 +10746,6 @@
       "type": "bug",
       "native_type": "Bug",
       "artifact_path": "_bmad-output/implementation-artifacts/AH-B225.md",
-      "parent_bmad_id": null,
-      "parent_github_number": null,
-      "lifecycle": "active",
-      "provenance": "authored"
-    },
-    {
-      "bmad_id": "AH-C136",
-      "github_number": 1483,
-      "github_url": "https://github.com/JakeSelby/model-citizen/issues/1483",
-      "title": "Record the fleet rulings of 2027-01-02, the roadmap clean-out and the backlog audit",
-      "type": "chore",
-      "native_type": "Task",
-      "artifact_path": "_bmad-output/implementation-artifacts/AH-C136.md",
       "parent_bmad_id": null,
       "parent_github_number": null,
       "lifecycle": "active",
