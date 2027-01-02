@@ -106,6 +106,51 @@ class EveryDecisionIsLogged(Base):
         self.assertEqual(self.run_hook(FORCE)[0], "ask")
         self.assertEqual([r["deterministic_answer"] for r in self.rows()], ["ask"])
 
+    def test_an_ask_and_a_refusal_record_the_grade_and_the_reason(self):
+        for mode, answer in (("default", "ask"), ("bypassPermissions", "deny"), ("auto", "deny")):
+            with self.subTest(mode):
+                decision, _reason = self.run_hook(FORCE, mode=mode, session=mode)
+                self.assertEqual(decision, answer)
+                row = self.rows()[-1]
+                self.assertEqual(
+                    (row["grade"], row["reason"], row["schema_version"]),
+                    (3, "Irreversible: git push --force rewrites remote history; this cannot be"
+                        " undone.", 1))
+
+    def test_the_recorded_reason_reaches_the_activity_entry(self):
+        self.run_hook(FORCE, mode="bypassPermissions")
+        sys.path.insert(0, str(REPO / "lib"))
+        from harness_core.studio import activity
+        entry = activity.query(self.log.parent, {})["entries"][0]
+        self.assertEqual((entry["grade"], entry["reason"]), ("3", self.rows()[0]["reason"]))
+
+    def test_the_reason_holds_no_target_and_no_command_past_the_recorded_input(self):
+        ledger = grader._sibling("decisions.py", "reason_test_ledger")
+        verb = "git push --force"
+        self.assertIn(verb, grader.row_reason(3, verb, "git-history", FORCE, ledger))
+        padded = "true " * ledger.MAX_INPUT + FORCE
+        self.assertIn("this command", grader.row_reason(3, verb, "git-history", padded, ledger))
+        # A word the redaction would hide from a sampled row is not repeated either.
+        flagged = "tool --password opensesame"
+        self.assertNotIn("opensesame", grader.row_reason(3, flagged, None, flagged, ledger))
+        with mock.patch.object(ledger, "secret_shapes", return_value=None):
+            self.assertIn("this command", grader.row_reason(3, verb, None, FORCE, ledger))
+        self.run_hook(FORCE + "-branch-name", mode="bypassPermissions")
+        self.assertNotIn("branch-name", self.rows()[-1]["reason"])
+
+    def test_a_person_confirmed_command_records_why_and_no_approval_code(self):
+        command = "citizen draft apply tuning"
+        decision, reason = self.run_hook(command, mode="auto")
+        self.assertEqual(decision, "deny")
+        row = self.rows()[-1]
+        self.assertIn("a person confirms it", row["reason"])
+        self.assertNotIn("approve ", row["reason"])
+
+    def test_an_allowed_command_records_no_reason(self):
+        self.run_hook("HARNESS_CONFIRMED=1 " + FORCE, mode="bypassPermissions")
+        self.assertEqual([(r["deterministic_answer"], r["grade"], "reason" in r)
+                          for r in self.rows()], [("allow", 3, False)])
+
     def test_a_refusal_is_logged_when_the_output_filter_fails_after_it(self):
         decision, reason = self.run_hook(FORCE, mode="bypassPermissions", fault="filter")
         self.assertEqual(decision, "deny")

@@ -1151,15 +1151,32 @@ def evasion_deny(runtime, session_id, prompt):
     return None
 
 
+def note_bash_reason(note, grader, grade, verb, family, command, held, governed, unverified):
+    """Add the grade and the reason of an ask or a refusal to its row. Never raises."""
+    try:
+        if grade:
+            note["grade"] = grade
+        if held:
+            note["reason"] = grader.ROW_CONFIRMATION
+            return
+        ledger = decisions()
+        if ledger is None:
+            return
+        extra = grader.ROW_GOVERNED if governed is not None else (
+            grader.ROW_UNVERIFIED if unverified else "")
+        note["reason"] = grader.row_reason(grade, verb, family, command, ledger, extra)
+    except Exception:
+        pass
+
+
 def log_bash_decision(runtime, event, results, command=None, confirmed=False, note=None):
     """Record the permission answer the harness gave this command, when it gave one.
 
     Every `ask` and `deny` is a graded row, the one that offers an approval code included, and
     so is every command let through on a consumed approval, graded past the grader's deadline,
     or graded 3 at all, the one a `HARNESS_CONFIRMED=1` marker lets through included: `note`
-    carries those facts (`approval`, `timed_out`, `grade`, `confirmed`) onto the row. Otherwise an
-    approval is the harness declining to interrupt,
-    and "it ran" says nothing about whether declining was right; a refusal or a prompt is the
+    carries those facts (`approval`, `timed_out`, `grade`, `reason`, `confirmed`) onto the row.
+    Otherwise an approval is the harness declining to interrupt, and "it ran" says nothing about whether declining was right; a refusal or a prompt is the
     judgment a later label can grade. The row is written here rather than in `grade-bash.py`
     because this is where the answer is composed: the grader's threshold, the permission mode
     and plan-mode investigation all fold together into one answer, and only one is given.
@@ -1500,6 +1517,7 @@ def _dispatch(runtime, payload):
             # the second is not, and the autonomy stance still outranks both when it already asked.
             plan = readonly and investigating(runtime, event)
             held = confirming is not None and confirming[0] != "pass"
+            plan_ask = False
             if readonly and grade == 0 and not held:
                 results.append({"hookSpecificOutput": {"permissionDecision": "allow"}})
                 tallied = ("plan-read-only" if plan else "read-only", "allow")
@@ -1509,10 +1527,13 @@ def _dispatch(runtime, payload):
                 tallied = ("plan-investigation", "allow")
             elif plan and not asked and not held and not confirmed and grade == 2:
                 tallied = ("plan-ask", "ask")
+                plan_ask = True
                 results.append({"hookSpecificOutput": {"permissionDecision": "ask",
                     "permissionDecisionReason": "This reaches past the workspace, so it is execution rather than "
                     "planning. Plan mode widens investigation, not the build. "
                     + classifier.reason(grade, verb, target, family, variant)}})
+            if grading and (asked or held or plan_ask):
+                note_bash_reason(note, grader, grade, verb, family, raw, held, governed, unverified)
             # The answer is logged even when the output filter fails after it: a refusal the log
             # does not hold is one no later label can grade. `main` answers that failure with
             # its own refusal, so the row records the refusal, not the answer composed above,
@@ -1528,6 +1549,7 @@ def _dispatch(runtime, payload):
                     failed = dict(note, error=type(exc).__name__)
                     if failed.get("approval") == "offered":
                         del failed["approval"]
+                    failed.pop("reason", None)
                     log_bash_decision(runtime, event,
                                       [{"hookSpecificOutput": {"permissionDecision": "deny"}}],
                                       command, confirmed, failed)

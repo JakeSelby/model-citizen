@@ -162,6 +162,15 @@ test("the Safety log shows blocked, asked and warned actions worst first", async
   } finally { globalThis.fetch = original; }
 });
 
+test("the Safety log shows a recorded reason with its grade, and no grade where none was recorded", () => {
+  const html = render("/harness/hooks?tab=log", seeded([
+    entry("a", "refused", "2026-10-12T10:00:00Z", { grade: "3", reason: "Irreversible: this command drops data." }),
+  ]));
+  assert.match(html, /Blocked[\s\S]*?grade 3[\s\S]*?Irreversible: this command drops data\./);
+  const older = render("/harness/hooks?tab=log", seeded([entry("b", "refused", "2026-10-12T10:00:00Z", { grade: "unknown" })]));
+  assert.doesNotMatch(older, /grade unknown/);
+});
+
 test("a multi-line command shows its first line and offers the rest", () => {
   const heredoc = ["python3 - <<'EOF'", ...Array.from({ length: 10 }, (_, n) => `row ${n}`), "EOF"].join("\n");
   assert.deepEqual(commandPreview(heredoc), { first: "python3 - <<'EOF'", more: "Show all 12 lines" });

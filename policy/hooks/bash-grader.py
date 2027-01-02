@@ -4380,6 +4380,26 @@ def reason(grade, verb, target, family, variant):
         grade, LABELS[grade], phrase or "this command", clause, PLAIN[grade], HOOK, variant)
 
 
+ROW_GOVERNED = "The governance policy does not allow it unasked."
+ROW_UNVERIFIED = "No green gate run is recorded for the commit it pushes."
+ROW_CONFIRMATION = ("This spends money or changes the live configuration, so a person confirms it"
+                    " each time.")
+
+
+def row_reason(grade, verb, family, command, ledger, extra=""):
+    """`reason` for the decision log: the same clause, holding no more of the command than the row.
+
+    The target is left out, and the verb is kept only when the row's own capped `input` holds each
+    of its words and `redact` finds nothing in it to hide. `ledger` is `decisions.py`."""
+    shapes = ledger.secret_shapes() if verb else None
+    kept = command[:ledger.MAX_INPUT]
+    named = (shapes is not None and all(word in kept for word in verb.split())
+             and ledger.redact(verb, shapes) == verb)
+    text = "%s: %s %s; %s." % (LABELS[grade].capitalize(), verb if named else "this command",
+                              CLAUSES.get(family) or GENERIC[grade], PLAIN[grade])
+    return text + (" " + extra if extra else "")
+
+
 # ------------------------------------------------------------------ governance
 
 GOVERNANCE_POINT = "governance"

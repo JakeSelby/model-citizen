@@ -9,7 +9,7 @@
     "decision": 16,
     "epic": 30,
     "spike": 22,
-    "story": 388,
+    "story": 389,
     "task": 43
   },
   "items": [
@@ -10681,6 +10681,19 @@
       "type": "bug",
       "native_type": "Bug",
       "artifact_path": "_bmad-output/implementation-artifacts/AH-B223.md",
+      "parent_bmad_id": null,
+      "parent_github_number": null,
+      "lifecycle": "active",
+      "provenance": "authored"
+    },
+    {
+      "bmad_id": "AH-S388",
+      "github_number": 1471,
+      "github_url": "https://github.com/JakeSelby/model-citizen/issues/1471",
+      "title": "Studio Safety log: record and show the specific reason a command was refused",
+      "type": "story",
+      "native_type": "Feature",
+      "artifact_path": "_bmad-output/implementation-artifacts/AH-S388.md",
       "parent_bmad_id": null,
       "parent_github_number": null,
       "lifecycle": "active",
