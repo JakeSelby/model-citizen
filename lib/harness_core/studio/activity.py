@@ -38,7 +38,8 @@ OLDER_RUN = 500
 PROBE_ROWS = 20
 OPEN_TRIES = 3
 LIVE = "decisions.jsonl"
-# What a cursor names in place of a decision file: no older row, or older rows that were not read.
+# In a cursor, `-` stands for a decision file when no older row is left, and a leading `x` says an
+# earlier page passed rows it could not read.
 DONE, LOST = "-", "x"
 MAX_OWNERSHIP_BYTES = 8 * 1024 * 1024
 FILTERS = ("session", "repository", "hook", "outcome")
@@ -62,6 +63,12 @@ def default_state_root(home: Optional[Path] = None) -> Path:
     root = Path(home) if home is not None else Path(
         os.environ.get("HARNESS_HOME") or os.environ.get("HOME") or Path.home())
     return root / ".local" / "state" / "agent-harness"
+
+
+class Unread(NamedTuple):
+    """Decision files a page could not read: the newest one's rotation number, and a name for them."""
+    number: int
+    text: str
 
 
 class Ledger(NamedTuple):
@@ -97,6 +104,12 @@ def _open_ledger(path: Path) -> Ledger:
         raise
 
 
+def _number(name: str) -> int:
+    """A decision file's rotation number, 0 for the live file."""
+    suffix = name[len(LIVE) + 1:]
+    return int(suffix) if suffix else 0
+
+
 def _rotated_paths(live: Path) -> List[Path]:
     """`live`'s rotated files, newest first. Raises OSError when the folder cannot be listed."""
     prefix = live.name + "."
@@ -108,14 +121,14 @@ def _rotated_paths(live: Path) -> List[Path]:
     return [live.with_name(prefix + str(number)) for number in sorted(numbers)]
 
 
-def _open_ledgers(live: Path, opened: List[Ledger]) -> Tuple[List[str], str]:
+def _open_ledgers(live: Path, opened: List[Ledger]) -> Tuple[List[Unread], str]:
     """Fill `opened` with the live file and its rotated files, newest first; return what else
     could not be read, and why the live file could not, or "".
 
     Every file is opened before any is read, so a later rotation moves no row under the page. A
     rotation between two opens can hide a file, so the set is opened again until it holds still.
     """
-    unread = []  # type: List[str]
+    unread = []  # type: List[Unread]
     for _attempt in range(OPEN_TRIES):
         for ledger in opened:
             ledger.stream.close()
@@ -123,10 +136,10 @@ def _open_ledgers(live: Path, opened: List[Ledger]) -> Tuple[List[str], str]:
         unread, failure, settled = _open_once(live, opened)
         if settled:
             return unread, failure
-    return unread + ["every rotated file, because the log kept rotating"], failure
+    return unread + [Unread(0, "every rotated file, because the log kept rotating")], failure
 
 
-def _open_once(live: Path, opened: List[Ledger]) -> Tuple[List[str], str, bool]:
+def _open_once(live: Path, opened: List[Ledger]) -> Tuple[List[Unread], str, bool]:
     """One pass of `_open_ledgers`, and whether no file moved while it ran."""
     unread, failure = [], ""
     seen = {}  # type: Dict[Path, int]
@@ -134,7 +147,7 @@ def _open_once(live: Path, opened: List[Ledger]) -> Tuple[List[str], str, bool]:
         rotated = _rotated_paths(live)
     except OSError:
         rotated = None
-        unread.append("the list of rotated files")
+        unread.append(Unread(1, "the list of rotated files"))
     for path in ([live] if live.exists() else []) + (rotated or []):
         try:
             ledger = _open_ledger(path)
@@ -142,7 +155,7 @@ def _open_once(live: Path, opened: List[Ledger]) -> Tuple[List[str], str, bool]:
             if path == live:
                 failure = str(exc)
             else:
-                unread.append(path.name)
+                unread.append(Unread(_number(path.name), path.name))
             continue
         if not ledger.size or ledger.inode in seen.values():
             ledger.stream.close()
@@ -176,7 +189,7 @@ def _cursor(value: str, ledgers: List[Ledger], confirmations_size: int) -> Tuple
     """(decision position, confirmation ledger end) a page reads back from.
 
     `v3:KEY:N:M` names a decision file by its key and an offset in each ledger; `-` is past the
-    oldest row, and `x` is past rows an earlier page could not read. `v1:N` and `v2:N:M` are no
+    oldest row, and a leading `x` marks rows an earlier page passed without reading. `v1:N` and `v2:N:M` are no
     longer issued; their decision offset is in the live file, as it was when they were.
     """
     if not value:
@@ -192,8 +205,9 @@ def _cursor(value: str, ledgers: List[Ledger], confirmations_size: int) -> Tuple
         elif parts[0] == "v3" and len(parts) == 4:
             offset, confirmed = int(parts[2]), int(parts[3])
             keys = [ledger.key for ledger in ledgers]
-            index = keys.index(parts[1]) if parts[1] in keys else None
-            if index is None and (parts[1] not in (DONE, LOST) or offset):
+            key = parts[1][len(LOST):] if parts[1].startswith(LOST) else parts[1]
+            index = keys.index(key) if key in keys else None
+            if index is None and (key not in (DONE, "") or offset):
                 raise ActivityError("activity cursor names a decision file that is gone")
         else:
             raise ValueError(value)
@@ -221,10 +235,18 @@ def _confirmed_end(value: str, confirmations_size: int) -> int:
 
 def _cursor_text(ledgers: List[Ledger], position: Position, confirmed: int, lost: bool) -> str:
     """The cursor that resumes at `position` and `confirmed`, or "" when nothing is older. `lost`
-    marks decisions this page or an earlier one could not read."""
+    marks decisions this page or an earlier one passed without reading."""
+    mark = LOST if lost else ""
     if position is not None:
-        return "v3:%s:%d:%d" % (ledgers[position[0]].key, position[1], confirmed)
-    return "v3:%s:0:%d" % (LOST if lost else DONE, confirmed) if confirmed > 0 else ""
+        return "v3:%s%s:%d:%d" % (mark, ledgers[position[0]].key, position[1], confirmed)
+    return "v3:%s:0:%d" % (mark or DONE, confirmed) if confirmed > 0 else ""
+
+
+def _passed(unread: List[Unread], ledgers: List[Ledger], position: Position) -> bool:
+    """Whether resuming at `position` skips an unread file. One older than the file there is not
+    skipped: the next page tries it again."""
+    resumes = None if position is None else _number(ledgers[position[0]].name)
+    return any(resumes is None or item.number < resumes for item in unread)
 
 
 # Confirmations a person gave with the decision log switched off (`presence.CONSENT_LEDGER`).
@@ -703,7 +725,7 @@ class _Scan:
 def _oldest(ledgers: List[Ledger]) -> str:
     """The time of the oldest decision kept, or "" when none can be read."""
     for ledger in reversed(ledgers):
-        found = _dated_row(ledger.stream, 0, ledger.size)
+        found = _dated_row(ledger.stream, 0, ledger.size, PROBE_ROWS)
         if found is not None:
             return dt.datetime.fromtimestamp(found[1], dt.timezone.utc).strftime(
                 "%Y-%m-%dT%H:%M:%SZ")
@@ -722,13 +744,16 @@ def _end(scan: _Scan, reach: Reach, oldest: str, complete: bool) -> str:
     return "oldest" if oldest else ""
 
 
-def _decision_source(scan: _Scan, unread: List[str], oldest: str, end: str) -> Dict[str, object]:
+def _decision_source(scan: _Scan, unread: List[Unread], lost: bool, oldest: str,
+                     end: str) -> Dict[str, object]:
     notes = []
     if scan.malformed:
         notes.append("%d malformed row%s skipped." % (
             scan.malformed, "" if scan.malformed == 1 else "s"))
     if unread:
-        notes.append("Could not read %s." % ", ".join(unread))
+        notes.append("Could not read %s." % ", ".join(item.text for item in unread))
+    if lost:
+        notes.append("An earlier page could not read some decisions, so they are not listed.")
     status = "partial" if notes else "current"
     if scan.limited:
         notes.append("Decision ledger page scan limit reached; continue with the returned cursor.")
@@ -780,15 +805,15 @@ def _query(state_root: Path, request: Dict[str, object],
     except OSError as exc:
         failure = str(exc)
         scan.next = None
-    lost = bool(failure or unread) or cursor_text.startswith("v3:%s:" % LOST)
-    end = _end(scan, reach, oldest, not lost)
+    lost = cursor_text.startswith("v3:" + LOST)
+    end = _end(scan, reach, oldest, not (lost or failure or unread))
     if failure:
         decision_source = {"id": "decision-log", "status": "failed", "message": failure}
     elif not ledgers and not unread:
         decision_source = {"id": "decision-log", "status": "empty",
                            "message": "No decisions have been recorded."}
     else:
-        decision_source = _decision_source(scan, unread, oldest, end)
+        decision_source = _decision_source(scan, unread, lost, oldest, end)
     entries = [item for _place, item in scan.found]
     decision_next, confirmation_next = scan.next, 0
     if confirmations_size:
@@ -824,7 +849,8 @@ def _query(state_root: Path, request: Dict[str, object],
         entries = kept
     else:
         entries.sort(key=lambda item: (str(item["timestamp"]), str(item["id"])), reverse=True)
-    next_cursor = _cursor_text(ledgers, decision_next, confirmation_next, lost)
+    next_cursor = _cursor_text(ledgers, decision_next, confirmation_next, lost or bool(failure)
+                               or _passed(unread, ledgers, decision_next))
     return {
         "schema_version": SCHEMA_VERSION,
         "entries": entries,

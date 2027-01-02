@@ -226,6 +226,29 @@ class RotatedFileTests(ReachCase):
         second = self.query(cursor=first["next_cursor"])
         self.assertEqual(self.commands(second["entries"]),
                          ["command-6", "command-5", "command-4", "command-3"])
+        self.assertEqual((second["sources"][0]["status"], second["end"]), ("current", "oldest"),
+                         "the file is older than the cursor, so the second page read it")
+
+    def test_a_later_page_remembers_a_file_an_earlier_one_passed_unread(self):
+        self.seed()
+        original = activity._open_ledger
+
+        def refuse(path):
+            if path.name == "decisions.jsonl.1":
+                raise PermissionError("denied")
+            return original(path)
+
+        with mock.patch.object(activity, "_open_ledger", refuse):
+            page = self.query(limit=4)
+        self.assertEqual(self.commands(page["entries"])[-1], "command-2")
+        seen = 0
+        while page["next_cursor"]:
+            page = self.query(limit=1, cursor=page["next_cursor"])
+            seen += 1
+            self.assertEqual((page["sources"][0]["status"], page["end"]), ("partial", ""))
+            self.assertIn("An earlier page could not read some decisions", self.message(page))
+            self.assertNotIn("oldest", self.message(page))
+        self.assertEqual(seen, 2)
 
     def test_a_read_that_fails_part_way_never_claims_the_end(self):
         self.seed()
@@ -346,6 +369,14 @@ class DateAndSearchTests(ReachCase):
         self.write("decisions.jsonl", rows)
         entries, _last = self.every_page(until="2026-08-02", limit=100)
         self.assertEqual(len(entries), len([row for row in rows[:2880] if row["ts"] != ahead]))
+
+    def test_the_oldest_day_is_not_taken_from_a_first_row_dated_ahead(self):
+        stamps = ("2026-10-30T00:00:00Z", "2026-08-01T00:00:00Z", "2026-08-02T00:00:00Z")
+        self.write("decisions.jsonl", [decision(n, FIRST, ts=ts) for n, ts in enumerate(stamps)])
+        page = self.query(until="2026-08-02")
+        self.assertEqual(self.commands(page["entries"]), ["command-2", "command-1"])
+        self.assertEqual((page["oldest"], page["end"]), ("2026-08-01T00:00:00Z", "oldest"))
+        self.assertIn("oldest kept row, 2026-08-01", self.message(page))
 
     def test_the_end_is_the_kept_boundary_when_the_first_day_predates_it(self):
         self.seed()
