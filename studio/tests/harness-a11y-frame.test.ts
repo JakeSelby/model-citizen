@@ -27,7 +27,7 @@ const SETTINGS: SettingRow[] = [{
 function render(element: ReactElement, path = "/"): string {
   const client = new QueryClient();
   client.setQueryData(periodsQuery("hooks").queryKey, { surface: "hooks", rows: [] });
-  client.setQueryData(safetyQuery.queryKey, []);
+  client.setQueryData(safetyQuery.queryKey, { entries: [], complete: true, oldest: "", end: "", problem: "" });
   return renderToStaticMarkup(h(MantineProvider, {}, h(QueryClientProvider, { client },
     h(MemoryRouter, { initialEntries: [path] }, element))));
 }

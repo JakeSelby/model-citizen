@@ -159,7 +159,7 @@ function hooksClient(): QueryClient {
     item_id: "grade-bash", item_label: "Command grader", setting_label: "on", period: { start: "2026-09-12T12:00:00Z", end: null },
     status: "measured", window_days: 7, metrics: { fires: 5, liveness: "erroring" },
   }] });
-  client.setQueryData(safetyQuery.queryKey, []);
+  client.setQueryData(safetyQuery.queryKey, { entries: [], complete: true, oldest: "", end: "", problem: "" });
   return client;
 }
 

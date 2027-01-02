@@ -213,7 +213,7 @@ class ActivityTests(unittest.TestCase):
             self.assertLessEqual(total, 2 * activity.READ_CHUNK)
         self.assertEqual(len(first["entries"]), 20)
         self.assertEqual(len(second["entries"]), 20)
-        self.assertTrue(first["next_cursor"].startswith("v1:"))
+        self.assertTrue(first["next_cursor"].startswith("v3:"))
         self.assertFalse({item["id"] for item in first["entries"]}
                          & {item["id"] for item in second["entries"]})
         self.assertTrue(reads)
@@ -222,7 +222,7 @@ class ActivityTests(unittest.TestCase):
         with mock.patch.object(activity, "_entry", wraps=activity._entry) as normalized:
             no_match = self.query(limit=20, session="never-recorded")
         self.assertEqual(no_match["entries"], [])
-        self.assertTrue(no_match["next_cursor"].startswith("v1:"))
+        self.assertTrue(no_match["next_cursor"].startswith("v3:"))
         self.assertEqual(normalized.call_count, activity.MAX_SCAN_ROWS)
         source = next(item for item in no_match["sources"] if item["id"] == "decision-log")
         self.assertIn("scan limit reached", source["message"])
@@ -240,7 +240,7 @@ class ActivityTests(unittest.TestCase):
         with mock.patch.object(activity, "_entry", wraps=activity._entry) as normalized:
             result = self.query(session="never-recorded")
         self.assertEqual(result["entries"], [])
-        self.assertTrue(result["next_cursor"].startswith("v1:"))
+        self.assertTrue(result["next_cursor"].startswith("v3:"))
         self.assertGreater(normalized.call_count, 0)
         self.assertLess(normalized.call_count, len(rows))
         self.assertLess(normalized.call_count, activity.MAX_SCAN_ROWS)
@@ -260,7 +260,7 @@ class ActivityTests(unittest.TestCase):
         self.assertEqual(failed["sources"][2]["status"], "failed")
         self.assertIn("denied", failed["sources"][2]["message"])
         self.assertEqual([entry["kind"] for entry in failed["entries"]], ["decision"])
-        self.assertEqual(failed["next_cursor"], "v2:0:%d" % size)
+        self.assertEqual(failed["next_cursor"], "v3:-:0:%d" % size)
         retried = self.query(cursor=failed["next_cursor"])
         self.assertEqual([entry["kind"] for entry in retried["entries"]], ["person-confirmed"])
         self.assertEqual(retried["sources"][2], {"id": "confirmation-ledger", "status": "current",
@@ -277,7 +277,7 @@ class ActivityTests(unittest.TestCase):
         with mock.patch.object(activity, "MAX_SCAN_BYTES", 64 * 1024):
             first = self.query()
             self.assertEqual(first["entries"], [])
-            self.assertTrue(first["next_cursor"].startswith("v1:"))
+            self.assertTrue(first["next_cursor"].startswith("v3:"))
             self.assertIn("scan limit reached", first["sources"][0]["message"])
             second = self.query(cursor=first["next_cursor"])
             self.assertEqual([entry["kind"] for entry in second["entries"]], ["decision"])
@@ -288,7 +288,7 @@ class ActivityTests(unittest.TestCase):
             confirmations.write_bytes(self.confirmation().encode("utf-8") + blanks)
             first = self.query()
             self.assertEqual(first["entries"], [])
-            self.assertTrue(first["next_cursor"].startswith("v2:0:"))
+            self.assertTrue(first["next_cursor"].startswith("v3:-:0:"))
             second = self.query(cursor=first["next_cursor"])
             self.assertEqual([entry["kind"] for entry in second["entries"]], ["person-confirmed"])
             self.assertEqual(second["next_cursor"], "")

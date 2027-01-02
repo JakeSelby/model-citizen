@@ -11,7 +11,7 @@ import {
   TextInput,
   Title,
 } from "@mantine/core";
-import { type FormEvent, useEffect, useRef, useState } from "react";
+import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 
 import { CodeView, CommandChip, EvidenceState, StatusBadge } from "../components/StudioKit";
@@ -21,12 +21,15 @@ import {
   ActivityRequestGate,
   continuationLabel,
   EMPTY_FILTERS,
+  EMPTY_REACH,
+  endOfList,
   evidenceLabel,
   mergeEntries,
   mergeSources,
   type ActivityEntry,
   type ActivityFilters,
   type ActivityPage as ActivityPayload,
+  type ActivityReach,
 } from "./model";
 import { RollbackPanel, RollbackResultRegion } from "./Rollback";
 import { focusedEntry, isFocused, missingFocus, rollbackTarget, type RollbackNotice } from "./rollbackModel";
@@ -104,9 +107,13 @@ export function ActivityTimeline({ payload, focus = "", onChanged, onRollback }:
   </Stack>;
 }
 
-/** `embedded` renders the heading as an h2 for a page that already owns the h1. */
-export function ActivityPage({ embedded = false }: { embedded?: boolean } = {}) {
-  const [filters, setFilters] = useState<ActivityFilters>(EMPTY_FILTERS);
+/**
+ * `embedded` renders the heading as an h2 for a page that already owns the h1. `reach` is the dates
+ * and command text the host page's `ReachForm` asks for, added to this list's own filters.
+ */
+export function ActivityPage({ embedded = false, reach = EMPTY_REACH }: { embedded?: boolean; reach?: ActivityReach } = {}) {
+  const [listFilters, setFilters] = useState<ActivityFilters>(EMPTY_FILTERS);
+  const filters = useMemo(() => ({ ...listFilters, ...reach }), [listFilters, reach]);
   const [draftFilters, setDraftFilters] = useState<ActivityFilters>(EMPTY_FILTERS);
   const [payload, setPayload] = useState<ActivityPayload | null>(null);
   const [error, setError] = useState("");
@@ -257,6 +264,7 @@ export function ActivityPage({ embedded = false }: { embedded?: boolean } = {}) 
         <section aria-label="Activity list" className="activity-list" ref={list} tabIndex={-1}>
           <ActivityTimeline focus={focus} onChanged={() => void refresh()} onRollback={setNotice} payload={payload} />
         </section>
+        {endOfList(payload) ? <Text c="dimmed" size="sm" data-end-of-list>{endOfList(payload)}</Text> : null}
         {payload.next_cursor ? <Button loading={loadingMore} onClick={() => void loadOlder()} variant="default">
           {continuationLabel(payload.entries)}
         </Button> : null}

@@ -43,17 +43,38 @@ export type ActivitySource = {
   message: string;
 };
 
+/** How far back to look: whole UTC days as YYYY-MM-DD, both included, and text in the command. */
+export type ActivityReach = { since: string; until: string; search: string };
+
+export const EMPTY_REACH: ActivityReach = { since: "", until: "", search: "" };
+
+export function hasReach({ since, until, search }: ActivityReach): boolean {
+  return Boolean(since || until || search.trim());
+}
+
+/** Why a reach cannot be asked for, or "". */
+export function reachError({ since, until }: ActivityReach): string {
+  return since && until && since > until ? "From must not be after To." : "";
+}
+
 export type ActivityFilters = {
   session: string;
   repository: string;
   hook: string;
   outcome: string;
-};
+} & ActivityReach;
+
+export type ScanEnd = "since" | "oldest" | "";
 
 export type ActivityPage = {
   schema_version: number;
   entries: ActivityEntry[];
   next_cursor: string;
+  /** When the oldest decision kept in the log was recorded, or "". */
+  oldest: string;
+  /** What the decision scan read back to: the first day asked for, the oldest decision kept, or ""
+   * while older ones remain or some could not be read. */
+  end: ScanEnd;
   next_command: string;
   sources: ActivitySource[];
   filters: ActivityFilters;
@@ -65,7 +86,19 @@ export const EMPTY_FILTERS: ActivityFilters = {
   repository: "",
   hook: "",
   outcome: "",
+  ...EMPTY_REACH,
 };
+
+/** What the end of the list means, once nothing older is left to load. */
+export function endOfList(page: Pick<ActivityPage, "next_cursor" | "oldest" | "end" | "filters">): string {
+  return page.next_cursor ? "" : scanEnd(page.end, page.oldest, page.filters.since);
+}
+
+/** One sentence for where a finished scan stopped, or "" when it did not finish. */
+export function scanEnd(end: ScanEnd, oldest: string, since: string): string {
+  if (end === "since") return `Read back to ${since}, the first day asked for.`;
+  return end === "oldest" ? `Reached the oldest decision kept in the log, from ${oldest.slice(0, 10)}.` : "";
+}
 
 export function mergeEntries(current: ActivityEntry[], next: ActivityEntry[]): ActivityEntry[] {
   const seen = new Set(current.map(({ id }) => id));
@@ -87,7 +120,8 @@ export function mergeSources(
   return next.map((source) => {
     const existing = prior.get(source.id);
     if (!existing) return source;
-    return SOURCE_SEVERITY[existing.status] >= SOURCE_SEVERITY[source.status]
+    // A healthy source speaks for the newest page; a problem on any page stays in view.
+    return existing.status !== "current" && SOURCE_SEVERITY[existing.status] >= SOURCE_SEVERITY[source.status]
       ? existing
       : source;
   });

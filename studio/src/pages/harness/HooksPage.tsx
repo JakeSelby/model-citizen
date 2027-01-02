@@ -1,10 +1,12 @@
 import { Anchor, Badge, Box, Code, Group, Stack, Table, Text, Title } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
+import { useState } from "react";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
 
 import { ActivityPage } from "../../activity/ActivityPage";
 import { loadActivity } from "../../activity/api";
-import { EMPTY_FILTERS, type ActivityEntry } from "../../activity/model";
+import { EMPTY_FILTERS, EMPTY_REACH, hasReach, type ActivityReach } from "../../activity/model";
+import { ReachForm } from "../../activity/ReachForm";
 import { focusedEntry } from "../../activity/rollbackModel";
 import { EvidenceState } from "../../components/StudioKit";
 import { loadDraft, loadDraftSelection, loadSchema, saveDraft, saveDraftSelection } from "../../configure/api";
@@ -14,8 +16,8 @@ import { parseTab, type DraftChange, type MetricColumn, type PeriodRow } from ".
 import { useLoadedDraft } from "../../harness/selectedDraft";
 import {
   HOOK_METRICS, MODES_PATH, byLiveness, hookFields, SAFETY_OUTCOMES, SURFACE, livenessColor, livenessCounts,
-  livenessOf, modeChoices, nextModes, safetyLabel, settingRows, splitChanges, utcMinute, worstFirst,
-  type DraftState,
+  livenessOf, modeChoices, nextModes, safetyLabel, safetyNote, settingRows, splitChanges, utcMinute, worstFirst,
+  type DraftState, type SafetyPage,
 } from "./hooksModel";
 import { hookHref } from "./HookDetailPage";
 
@@ -59,17 +61,26 @@ export async function readHookDraft(draft: string): Promise<DraftState> {
   return { draft, draft_id: selection.draft.draft_id, revision: selection.draft.revision ?? config.draft.revision ?? "", controls: selection.controls, values: config.values };
 }
 
-export async function loadSafetyLog(signal?: AbortSignal): Promise<ActivityEntry[]> {
+export async function loadSafetyLog(reach: ActivityReach = EMPTY_REACH, signal?: AbortSignal): Promise<SafetyPage> {
   const pages = await Promise.all(SAFETY_OUTCOMES.map((outcome) =>
-    loadActivity({ ...EMPTY_FILTERS, outcome }, "", SAFETY_LIMIT, signal)));
-  return worstFirst(pages.flatMap((page) => page.entries));
+    loadActivity({ ...EMPTY_FILTERS, ...reach, outcome }, "", SAFETY_LIMIT, signal)));
+  const logs = pages.flatMap((page) => page.sources.filter((source) => source.id === "decision-log"));
+  return {
+    entries: worstFirst(pages.flatMap((page) => page.entries)),
+    complete: pages.every((page) => !page.next_cursor),
+    oldest: pages[0].oldest,
+    end: pages.every((page) => page.end === pages[0].end) ? pages[0].end : "",
+    problem: (logs.find((log) => log.status === "failed") ?? logs.find((log) => log.status === "partial"))?.message ?? "",
+  };
 }
 
-export const safetyQuery = {
-  queryKey: ["hooks-safety-log"] as const,
-  queryFn: ({ signal }: { signal?: AbortSignal }) => loadSafetyLog(signal),
+export const safetyQueryFor = (reach: ActivityReach) => ({
+  queryKey: ["hooks-safety-log", reach] as const,
+  queryFn: ({ signal }: { signal?: AbortSignal }) => loadSafetyLog(reach, signal),
   staleTime: 30_000,
-};
+});
+
+export const safetyQuery = safetyQueryFor(EMPTY_REACH);
 
 /** Hooks' columns, with liveness as a badge coloured like the summary's. */
 export const HOOK_COLUMNS: MetricColumn[] = HOOK_METRICS.map((column) => column.key === "liveness"
@@ -114,13 +125,15 @@ export function HookLinks({ rows }: { rows: PeriodRow[] }) {
   </Box>;
 }
 
-export function SafetyLog({ entries }: { entries: ActivityEntry[] }) {
+export function SafetyLog({ page, reach = EMPTY_REACH }: { page: SafetyPage; reach?: ActivityReach }) {
+  const { entries } = page;
+  const note = safetyNote(page, reach);
   const commands = entries.some((entry) => entry.command);
   return <Stack gap="xs" component="section" aria-label="Safety log">
     <Title order={2} size="h4">Safety log</Title>
-    <Text size="sm" c="dimmed">Blocked, asked and warned actions from the decision log, worst first.</Text>
+    <Text size="sm" c="dimmed">Blocked, asked and warned actions from the decision log, worst first, up to {SAFETY_LIMIT} of each.{note ? ` ${note}` : ""}</Text>
     {entries.length === 0
-      ? <EvidenceState kind="empty" title="Nothing blocked or warned">No hook refused, asked about or warned on an action in the recent log.</EvidenceState>
+      ? <EvidenceState kind="empty" title="Nothing blocked or warned">{hasReach(reach) ? "No blocked, asked or warned action matches these dates and this text." : "No hook refused, asked about or warned on an action in the log."}</EvidenceState>
       : <div className="harness-panel"><Box role="region" aria-label="Safety log entries" tabIndex={0} style={{ overflowX: "auto" }}>
         <Table verticalSpacing="xs" aria-label="Safety log, worst first" miw={640} className="data-table harness-table">
           <Table.Thead>
@@ -156,7 +169,8 @@ export function HooksPage() {
   const tab = !searchParams.get("tab") && focus ? "log" : parseTab(searchParams);
   const periods = usePeriods(SURFACE);
   const schema = useQuery({ queryKey: ["configure-schema"], queryFn: loadSchema, staleTime: 300_000 });
-  const safety = useQuery({ ...safetyQuery, enabled: tab === "log" });
+  const [reach, setReach] = useState<ActivityReach>(EMPTY_REACH);
+  const safety = useQuery({ ...safetyQueryFor(reach), enabled: tab === "log" });
   const { draft, loading: draftLoading, error: draftError, reload } = useLoadedDraft(readHookDraft);
   const rows = periods.data?.rows ?? [];
   const choices = modeChoices(schema.data ?? null);
@@ -175,14 +189,15 @@ export function HooksPage() {
   }
 
   const log = <Stack gap="xl">
+    <ReachForm reach={reach} oldest={safety.data?.oldest} onReach={setReach} />
     {safety.isPending
       ? <EvidenceState kind="loading" title="Reading the Safety log">Blocked and warned actions from the decision log.</EvidenceState>
       : safety.isError
         ? <EvidenceState kind="error" title="The Safety log could not be read">{safety.error.message}</EvidenceState>
-        : <SafetyLog entries={safety.data} />}
+        : <SafetyLog page={safety.data} reach={reach} />}
     {/* The Activity timeline keeps Studio changes, their rollback and the `?apply=` links into
         them until that flow has a page of its own. */}
-    <ActivityPage embedded />
+    <ActivityPage embedded reach={reach} />
   </Stack>;
 
   return <HarnessPage surface={SURFACE} title="Hooks" itemNoun="Hook"
