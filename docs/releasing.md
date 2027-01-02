@@ -276,14 +276,15 @@ again.
 
 ## Release status
 
-v0.16.0 was tagged on 2027-01-01 and never published, because the release workflow failed on its own
-runner setup (#1459). 0.16.1 carries 0.16.0's runtime source plus the worktree-guard hook (#1405) and is the
-first published release of the line. It was made under the suspension
-above: no native round ran for it, and Claude Code CLI on macOS and Linux read unqualified with the
-stated limitation. 0.15.0, the last natively qualified release, qualifies those two targets from complete scripted records; #741's independent
+0.16.2 is a candidate: 0.16.1 plus three fixes to the Studio's Safety log (#1469, #1470, #1471). It is to
+be released under the suspension above: no native round runs for it, and Claude Code CLI on macOS and
+Linux read unqualified. 0.16.1, the current stable release, was made under the same suspension. It is
+the first published release of the line, because v0.16.0 was tagged on 2027-01-01 and never published
+when the release workflow failed on its own runner setup (#1459). 0.15.0, the
+last natively qualified release, qualifies those two targets from complete scripted records; #741's independent
 hand comparisons were explicitly deferred, now to v0.17.0, and remain a catalog limitation. Codex CLI is not in its
 contract: it is admitted once a scripted qualification round agrees with a hand-driven one, so
 0.11.1 remains the last release qualifying it. The VS Code surfaces and Codex Desktop are unqualified previews. The architecture-viewer
 integration is also a preview for a separately installed implementation, with no bundled viewer
 or distribution-clearance claim. The release is identified by the exact commit carrying the
-immutable `v0.16.1` tag. Never bypass the release preflight.
+immutable `v0.16.2` tag. Never bypass the release preflight.
