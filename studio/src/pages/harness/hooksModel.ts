@@ -1,6 +1,6 @@
 // The Hooks page's data: liveness and figures from the `hooks` surface, the Safety log from the
 // decision log's refusals, prompts and warnings, and the per-hook settings a draft can change.
-import type { ActivityEntry, ActivityReach } from "../../activity/model";
+import { scanEnd, type ActivityEntry, type ActivityReach, type ScanEnd } from "../../activity/model";
 import type { SelectionControls } from "../../configure/api";
 import type { ConfigureSchema } from "../../configure/model";
 import type { DraftChange, MetricColumn, PeriodRow, SettingField, SettingRow } from "../../harness/model";
@@ -111,16 +111,17 @@ export type SafetyPage = {
   complete: boolean;
   /** When the oldest decision kept in the log was recorded, or "". */
   oldest: string;
+  /** What every outcome's scan read back to, or "". */
+  end: ScanEnd;
   /** What the log could not read, or "". */
   problem: string;
 };
 
 /** The Safety log's answer to "is this all of it?". */
 export function safetyNote(page: SafetyPage, reach: ActivityReach): string {
-  if (page.problem) return page.problem;
-  if (!page.complete) return "Older ones remain: set To to an earlier day to see them.";
-  if (reach.since) return `Read back to ${reach.since}, the first day asked for.`;
-  return page.oldest ? `Read to the oldest decision kept in the log, from ${page.oldest.slice(0, 10)}.` : "";
+  const rest = page.complete ? scanEnd(page.end, page.oldest, reach.since)
+    : "Older ones remain: load them in the list below, or set To to an earlier day.";
+  return [page.problem, rest].filter(Boolean).join(" ");
 }
 
 const FIRST_LINE_LIMIT = 160;

@@ -460,7 +460,7 @@ class HarnessEmptyAndLogFlows(HarnessChangesBase):
                 self.wait_text("Each %s gets a row once a session has run under its setting." % noun)
         self.js("location.hash = '#/harness/hooks?tab=log'")
         self.wait_text("Nothing blocked or warned", "the empty Safety log said nothing")
-        self.assertTrue(self.has("No hook refused, asked about or warned on an action in the recent log."))
+        self.assertTrue(self.has("No hook refused, asked about or warned on an action in the log."))
         self.wait_text("No activity matches")
 
         self.js("location.hash = '#/harness/hooks/no-such-hook'")
