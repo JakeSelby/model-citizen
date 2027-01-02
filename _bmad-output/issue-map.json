@@ -4,7 +4,7 @@
   "native_type_projection": "labels-only",
   "generated_at": "2026-09-22",
   "next_ids": {
-    "bug": 223,
+    "bug": 224,
     "chore": 134,
     "decision": 16,
     "epic": 30,
@@ -10668,6 +10668,19 @@
       "type": "story",
       "native_type": "Feature",
       "artifact_path": "_bmad-output/implementation-artifacts/AH-S387.md",
+      "parent_bmad_id": null,
+      "parent_github_number": null,
+      "lifecycle": "active",
+      "provenance": "authored"
+    },
+    {
+      "bmad_id": "AH-B223",
+      "github_number": 1470,
+      "github_url": "https://github.com/JakeSelby/model-citizen/issues/1470",
+      "title": "Studio Safety log: a multi-line command crushes the other columns",
+      "type": "bug",
+      "native_type": "Bug",
+      "artifact_path": "_bmad-output/implementation-artifacts/AH-B223.md",
       "parent_bmad_id": null,
       "parent_github_number": null,
       "lifecycle": "active",

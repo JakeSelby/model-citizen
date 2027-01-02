@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
 """Rendered Activity keeps evidence safe, pageable and phone-width usable."""
+import json
 import unittest
 from unittest import mock
 
@@ -73,6 +74,68 @@ class StudioActivityBrowserTests(unittest.TestCase):
         self._wait("document.body.textContent.includes('forced failure')",
                    "Activity did not report a failed filter request")
         self.assertEqual(self.devtools.evaluate("document.querySelectorAll('.activity-row').length"), 0)
+
+    def test_a_multi_line_command_leaves_the_other_safety_columns_readable(self):
+        """#1470: at 1280 px a 12-line command keeps Hook on two lines at most and Why readable."""
+        state = self.home / ".local" / "state" / "agent-harness"
+        state.mkdir(parents=True, exist_ok=True)
+        script = ["python3 - <<'EOF'"] + [
+            "print('row %02d of a script whose lines are long enough to fill a wide column')" % n
+            for n in range(2, 12)] + ["EOF"]
+        rows = [("hooks/grade-bash", "\n".join(script)),
+                ("hooks/allow-readonly-bash", "x" * 600), ("hooks/grade-bash", "make check")]
+        newest_last = reversed(list(enumerate(rows)))
+        (state / "decisions.jsonl").write_text("".join(json.dumps({
+            "kind": "decision", "decision_id": "columns-%d" % n, "point": "grade-bash",
+            "module": hook, "deterministic_answer": "deny", "input": command,
+            "session_id": "session-columns", "ts": "2026-10-0%dT12:00:00Z" % (9 - n),
+            "detail": {"reason": "This command would rewrite history that other people have "
+                                 "already fetched, so it was refused."},
+        }) + "\n" for n, (hook, command) in newest_last), encoding="utf-8")
+
+        self._open()
+        self.devtools.call("Emulation.setDeviceMetricsOverride", {
+            "width": 1280, "height": 800, "deviceScaleFactor": 1, "mobile": False,
+        })
+        self.devtools.evaluate("location.hash = '#/harness/hooks?tab=log'")
+        table = "document.querySelector('table[aria-label=\"Safety log, worst first\"]')"
+        self._wait(table + "?.querySelectorAll('tbody tr').length === 3",
+                   "the Safety log did not load its rows")
+        measure = """[...TABLE.querySelectorAll('tbody tr')].map(row => {
+          const lines = (node) => {
+            const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+            const tops = new Set();
+            while (walker.nextNode()) {
+              const range = document.createRange();
+              range.selectNodeContents(walker.currentNode);
+              for (const rect of range.getClientRects()) tops.add(Math.round(rect.top));
+            }
+            return tops.size;
+          };
+          const [, when, hook, why] = row.cells;
+          return { when: lines(when), hook: lines(hook), why: lines(why), width: why.offsetWidth,
+                   height: row.offsetHeight };
+        })""".replace("TABLE", table)
+        for row in self.devtools.evaluate(measure):
+            self.assertEqual(row["when"], 1, row)
+            self.assertLessEqual(row["hook"], 2, row)
+            self.assertLessEqual(row["why"], 5, row)
+            self.assertGreaterEqual(row["width"], 200, row)
+            self.assertLess(row["height"], 160, row)
+        self.assertTrue(self.devtools.evaluate(
+            "(region => region.scrollWidth <= region.clientWidth)(" + table
+            + ".closest('[role=region]'))"), "the table scrolls sideways at 1280 px")
+        self.assertNotIn("row 11", self.devtools.evaluate(table + ".textContent"))
+
+        press = ("[..." + table + ".querySelectorAll('button')]"
+                 ".find(node => node.textContent === '%s').click()")
+        self.devtools.evaluate(press % "Show all 12 lines")
+        self._wait(table + ".textContent.includes('row 11')", "the control did not show the rest")
+        opened = self.devtools.evaluate(measure)[0]
+        self.assertLessEqual(opened["hook"], 2, opened)
+        self.assertGreaterEqual(opened["width"], 200, opened)
+        self.devtools.evaluate(press % "Show the first line")
+        self._wait("!" + table + ".textContent.includes('row 11')", "the control did not close")
 
 
 if __name__ == "__main__":

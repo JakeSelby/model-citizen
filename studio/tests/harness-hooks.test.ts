@@ -14,7 +14,7 @@ import { HarnessFrame } from "../src/harness/HarnessPage.tsx";
 import type { DraftChange, PeriodRow } from "../src/harness/model.ts";
 import { HooksPage, loadSafetyLog, safetyQuery, saveHookChanges, type HookDraftApi } from "../src/pages/harness/HooksPage.tsx";
 import {
-  HOOK_FIELDS, HOOK_METRICS, NO_MODE, byLiveness, hookFields, livenessCounts, modeChoices, settingRows, splitChanges, utcMinute, worstFirst,
+  HOOK_FIELDS, HOOK_METRICS, NO_MODE, byLiveness, commandPreview, hookFields, livenessCounts, modeChoices, settingRows, splitChanges, utcMinute, worstFirst,
   type DraftState,
 } from "../src/pages/harness/hooksModel.ts";
 
@@ -160,6 +160,19 @@ test("the Safety log shows blocked, asked and warned actions worst first", async
     assert.deepEqual(asked, ["refused", "confirmation-required", "warn"]);
     assert.deepEqual(loaded.map((item) => item.outcome), ["refused", "confirmation-required", "warn"]);
   } finally { globalThis.fetch = original; }
+});
+
+test("a multi-line command shows its first line and offers the rest", () => {
+  const heredoc = ["python3 - <<'EOF'", ...Array.from({ length: 10 }, (_, n) => `row ${n}`), "EOF"].join("\n");
+  assert.deepEqual(commandPreview(heredoc), { first: "python3 - <<'EOF'", more: "Show all 12 lines" });
+  assert.deepEqual(commandPreview(`\n${heredoc}`).first, "python3 - <<'EOF'", "a blank first line is passed over");
+  assert.deepEqual(commandPreview("make check\n"), { first: "make check", more: "" });
+  assert.deepEqual(commandPreview("x".repeat(400)), { first: `${"x".repeat(160)}…`, more: "Show the whole command" });
+  const html = render("/harness/hooks?tab=log", seeded([
+    entry("a", "refused", "2026-10-12T10:00:00Z", { command: heredoc }),
+  ]));
+  assert.match(html, /aria-expanded="false"[^>]*>.*Show all 12 lines/);
+  assert.ok(!html.includes("row 9"), "the rest waits behind the control");
 });
 
 test("Settings shows each hook's switch and mode, read-only until a draft is loaded", () => {
