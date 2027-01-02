@@ -192,17 +192,17 @@ trust if prompted. [Start with the full guide](docs/getting-started.md).
 
 ## Release status
 
-**Release status:** `0.16.2` is a release candidate: `0.16.1` plus three fixes to the Studio's Safety
-log (#1469, #1470, #1471). `0.16.1` is the current stable release and the first published release of its line;
+**Release status:** `0.16.2` is the current stable release: `0.16.1` plus three fixes to the Studio's Safety
+log (#1469, #1470, #1471). `0.16.1` was the first published release of its line;
 `0.16.0` was tagged on 2027-01-01 and never published, because the release workflow failed on its
 own runner setup (#1459). The native qualification round is suspended as a release requirement
-(#1439), so `0.16.1` is tested but not natively qualified on the two required Claude Code CLI
-targets, macOS and Linux, listed below, and `0.16.2` will be released tested but not natively
-qualified on them too. `0.15.0` is the last natively qualified release; its shared engine, adapters, configuration
+(#1439), so `0.16.2` is tested but not natively qualified on the two required Claude Code CLI
+targets, macOS and Linux, listed below: it passed the repository's Gate, the hosted checks and the
+browser suites, and no native round ran for it or for `0.16.1`. `0.15.0` is the last natively qualified release; its shared engine, adapters, configuration
 and hook decisions are qualified from complete scripted records on those same two targets, so if
 you need a natively qualified Claude Code floor, install that tag. The independent hand comparisons tracked by #741 were
 explicitly deferred, now to v0.17.0, and remain a stated limitation. The Codex CLI is outside the 0.15.0
-contract, 0.16.1's and the 0.16.2 candidate's until a scripted qualification round agrees with a hand-driven
+contract, 0.16.1's and 0.16.2's until a scripted qualification round agrees with a hand-driven
 one; `0.11.1` remains the last release qualified on the Codex CLI for macOS and Linux, so if you
 need a qualified Codex floor, install that tag.
 

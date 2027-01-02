@@ -276,9 +276,9 @@ again.
 
 ## Release status
 
-0.16.2 is a candidate: 0.16.1 plus three fixes to the Studio's Safety log (#1469, #1470, #1471). It is to
-be released under the suspension above: no native round runs for it, and Claude Code CLI on macOS and
-Linux read unqualified. 0.16.1, the current stable release, was made under the same suspension. It is
+0.16.2 is 0.16.1 plus three fixes to the Studio's Safety log (#1469, #1470, #1471). It was made
+under the suspension above: no native round ran for it, and Claude Code CLI on macOS and Linux read
+unqualified with the stated limitation. 0.16.1 was made under the same suspension. It was
 the first published release of the line, because v0.16.0 was tagged on 2027-01-01 and never published
 when the release workflow failed on its own runner setup (#1459). 0.15.0, the
 last natively qualified release, qualifies those two targets from complete scripted records; #741's independent
