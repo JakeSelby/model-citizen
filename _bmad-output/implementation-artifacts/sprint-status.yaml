@@ -5,7 +5,7 @@
 # depth check. backlog: any other open item. An open epic is in-progress when any child
 # is done, ready or in progress, and backlog otherwise.
 
-generated: "2027-01-01"
+generated: "2027-01-02"
 project: agent-harness
 project_key: AH
 tracking_system: github-issues
@@ -636,6 +636,8 @@ development_status:
   ah-b221-shell-browser-test-reads-focus-and-colours: ready-for-dev
   ah-b222-the-release-workflow-fails-on-a-tag-its-job: ready-for-dev
   ah-b223-studio-safety-log-a-multi-line-command-crushes: ready-for-dev
+  ah-b224-studio-safety-log-a-cursor-into-an-unreadable: ready-for-dev
+  ah-b225-safety-log-a-refusal-graded-0-records-no-grade: ready-for-dev
   ah-c001-refactor-rules-cap-always-loaded-context-at-200: done
   ah-c002-docs-positioning-line-comparison-rows-and: done
   ah-c003-docs-no-prerequisites-no-platform-statement-and: done
@@ -728,6 +730,7 @@ development_status:
   ah-c131-open-the-0-16-1-candidate-and-fold-its-changelog: ready-for-dev
   ah-c132-release-v0-16-1-under-the-suspension-freeze: ready-for-dev
   ah-c133-reopen-the-release-freeze-after-v0-16-1: ready-for-dev
+  ah-c134-open-the-0-16-2-candidate-and-fold-its-changelog: ready-for-dev
   ah-d001-docs-bmad-decide-the-builder-routing-follow-up: done
   ah-d003-decide-whether-the-credential-probe-names-the: done
   ah-d004-decide-whether-repeated-agent-pairs-get-an: done

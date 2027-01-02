@@ -6,6 +6,29 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.16.2] — 2027-01-02
+
+#1469 and #1471 add `citizen activity` options and optional fields in its JSON output and in the
+decision log, which `docs/compatibility-policy.md` classes as a minor release; the maintainer chose to
+ship them in this patch release.
+
+### Fixed
+
+- The Studio's Safety log and Activity list can reach older entries. From, To and Command contains set
+  how far back both look, and `citizen activity` takes the same as `--since`, `--until` and `--search`.
+  The scan now continues into the log's rotated files, which it never read before, and the page names
+  the oldest day it kept. A page filtered by outcome, date or command text reads the whole default
+  retention at once instead of 1,000 rows at a time. (#1469)
+
+- A command of several lines no longer takes the Safety log's whole width on the Studio's Hooks page.
+  When, Hook and Why keep a readable width, and the Action column shows the command's first line with a
+  button that opens the rest. (#1470)
+
+- The Safety log says why a command was stopped. `grade-bash` now records the grade and the kind of harm
+  on the decision log row of every refusal and ask, and the Studio shows them in place of one general
+  sentence. The reason never repeats more of the command than the row already holds. Rows written
+  earlier keep the general sentence. (#1471)
+
 ## [0.16.1] — 2027-01-01
 
 ### Added

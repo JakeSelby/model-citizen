@@ -1,6 +1,6 @@
 {
   "name": "model-citizen-studio",
-  "version": "0.16.1",
+  "version": "0.16.2",
   "private": true,
   "type": "module",
   "packageManager": "npm@1\u0030.9.8",
